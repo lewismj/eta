@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CATEGORICAL, divergingScale, hexToRgb, oklabToRgb, rampAt, rgbToHex, rgbToOklab, sequentialScale, seriesColor,
+  CATEGORICAL, divergingScale, heatScale, hexToRgb, oklabToRgb, rampAt, rgbToHex, rgbToOklab, sequentialScale, seriesColor,
   symmetricExtent,
 } from './color';
 
@@ -34,6 +34,21 @@ describe('rampAt', () => {
   it('passes through interior stops', () => {
     const stops = ['#000000', '#3987e5', '#ffffff'];
     expect(rgbToHex(rampAt(stops, 0.5))).toBe('#3987e5');
+  });
+});
+
+describe('heatScale', () => {
+  it('spans indigo to yellow with lightness rising in every theme', () => {
+    const s = heatScale(0, 10);
+    expect(rgbToHex(s.color(0))).toBe('#41049d');
+    expect(rgbToHex(s.color(10))).toBe('#f0f921');
+    const ls = s.legend(9).map(lightness);
+    for (let i = 1; i < ls.length; i++) expect(ls[i]).toBeGreaterThan(ls[i - 1]);
+  });
+  it('handles a zero-width domain and clamps outside it', () => {
+    const s = heatScale(5, 5);
+    expect(s.color(5).every(Number.isFinite)).toBe(true);
+    expect(rgbToHex(heatScale(0, 1).color(-3))).toBe('#41049d');
   });
 });
 

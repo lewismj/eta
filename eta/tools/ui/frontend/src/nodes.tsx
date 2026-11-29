@@ -6,6 +6,7 @@ import { formatValue } from './format';
 import { Plot } from './chart/Plot';
 import { Heatmap } from './chart/Heatmap';
 import { Surface } from './chart/Surface';
+import { Dag } from './chart/Dag';
 import { Slider, Select, Toggle } from './inputs';
 import { Table } from './Table';
 
@@ -114,6 +115,7 @@ const registry: Record<string, Component<NodeProps>> = {
   plot: Plot,
   heatmap: Heatmap,
   surface: Surface,
+  dag: Dag,
   table: Table,
   slider: Slider,
   select: Select,

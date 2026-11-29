@@ -53,6 +53,13 @@
   --accent-soft: rgba(142, 168, 192, 0.18);
   --highlight: #fb8aa7;
 
+  /* Causal graph: edge sign follows the diverging scale (risk up = warm) */
+  --dag-pos: #e66767;
+  --dag-neg: #3987e5;
+  --dag-neutral: var(--text-muted);
+  --dag-driver: var(--accent);
+  --dag-outcome: var(--series-4);
+
   /* Shape & motion */
   --radius-s: 6px;
   --radius-m: 10px;
@@ -64,6 +71,8 @@
 
   /* Type */
   --font-ui: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  /* Figures (a terminal-style theme can switch this to a monospace face) */
+  --font-num: var(--font-ui);
   --fs-xs: 11px;
   --fs-s: 12px;
   --fs-m: 13px;
@@ -98,6 +107,8 @@
   --accent-ink: #000000;
   --accent-soft: rgba(149, 168, 184, 0.25);
   --highlight: #9e5b72;
+  --dag-pos: #e34948;
+  --dag-neg: #2a78d6;
 }
 
 * {
@@ -123,6 +134,7 @@ body {
 }
 
 .num {
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
 }
 
@@ -874,4 +886,196 @@ body {
 .row > .fixed-height {
   flex: 1 1 0;
   min-width: 0;
+}
+
+/* ---------------------------------------------------------- causal graph */
+
+.dag-area {
+  cursor: default;
+}
+.dag-svg {
+  overflow: visible;
+  user-select: none;
+}
+
+.dag-edge {
+  color: var(--dag-neutral);
+  transition: opacity var(--t-med) var(--ease-out);
+}
+.dag-edge.pos {
+  color: var(--dag-pos);
+}
+.dag-edge.neg {
+  color: var(--dag-neg);
+}
+.dag-edge path {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+.dag-edge-base {
+  opacity: 0.5;
+  transition: stroke-width var(--t-med) var(--ease-out);
+}
+.dag-edge.neutral .dag-edge-base {
+  opacity: 0.45;
+  stroke-dasharray: 3 4;
+}
+.dag-edge-flow {
+  stroke-width: 1.5px;
+  stroke-dasharray: 2 12;
+  opacity: 0.95;
+  animation: dag-flow linear infinite;
+}
+@keyframes dag-flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+.dag-edge-surge {
+  stroke-dasharray: 0.18 1;
+  stroke-dashoffset: 1.18;
+  opacity: 0;
+  filter: drop-shadow(0 0 4px currentColor);
+}
+.dag-edge-label {
+  fill: var(--text-secondary);
+  font-family: var(--font-num);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: var(--surface-chart);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.dag-node {
+  outline: none;
+  transition: opacity var(--t-med) var(--ease-out);
+}
+.dag-box {
+  fill: var(--surface-raised);
+  stroke: var(--border-strong);
+  stroke-width: 1px;
+  rx: var(--radius-s);
+  transition:
+    stroke var(--t-fast) var(--ease-out),
+    stroke-width var(--t-fast) var(--ease-out);
+}
+.dag-tag {
+  fill: var(--border-strong);
+}
+.dag-node.driver .dag-tag {
+  fill: var(--dag-driver);
+}
+.dag-node.outcome .dag-tag {
+  fill: var(--dag-outcome);
+}
+.dag-node.outcome .dag-box {
+  stroke: var(--dag-outcome);
+}
+.dag-node.latent .dag-box {
+  fill: transparent;
+  stroke-dasharray: 4 3;
+}
+.dag-node.latent .dag-tag {
+  fill: transparent;
+}
+.dag-node.clickable {
+  cursor: pointer;
+}
+.dag-node.clickable:hover .dag-box,
+.dag-node:focus-visible .dag-box {
+  stroke: var(--accent);
+}
+.dag-node:focus-visible .dag-box {
+  stroke-width: 2px;
+}
+.dag-node.selected .dag-box {
+  stroke: var(--accent);
+  stroke-width: 2px;
+}
+.dag-node.selected .dag-tag {
+  fill: var(--accent);
+}
+.dag-halo {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2px;
+  rx: calc(var(--radius-s) + 3px);
+  opacity: 0;
+  filter: drop-shadow(0 0 6px var(--accent));
+  pointer-events: none;
+}
+.dag-label {
+  fill: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-anchor: middle;
+}
+.dag-value {
+  fill: var(--text-primary);
+  font-size: var(--fs-m);
+  font-weight: 600;
+  text-anchor: middle;
+}
+.dag-node.latent .dag-value {
+  fill: var(--text-muted);
+  font-weight: 500;
+  font-style: italic;
+}
+.dag-delta {
+  font-family: var(--font-num);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-anchor: end;
+  animation: dag-delta 2.6s var(--ease-out) forwards;
+}
+.dag-delta.up {
+  fill: var(--dag-pos);
+}
+.dag-delta.down {
+  fill: var(--dag-neg);
+}
+@keyframes dag-delta {
+  0% {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  12%,
+  70% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.dag-svg.focusing .dag-node:not(.lit),
+.dag-svg.focusing .dag-edge:not(.lit) {
+  opacity: 0.22;
+}
+
+.dag-tip {
+  max-width: 280px;
+}
+.dag-tip-note {
+  margin-top: 6px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dag-edge-flow {
+    animation: none;
+  }
+  .dag-delta {
+    animation: none;
+  }
 }

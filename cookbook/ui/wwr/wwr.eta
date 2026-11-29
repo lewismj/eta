@@ -1,17 +1,27 @@
 ;;; wwr.eta -- Wrong-way risk explorer: the std.ui end-goal demo.
 ;;;
-;;; Every panel is a view of the same model (wwr-model.eta). Change an
-;;; assumption and the book re-prices: the exposure profile morphs, the CVA
-;;; bars re-rank and slide, the elasticity heatmap recolours and the table
-;;; updates. Selecting a counterparty anywhere (bars, heatmap, table)
-;;; selects it everywhere.
+;;; One view, every panel a view of the same model (wwr-model.eta). Change
+;;; an assumption and the book re-prices: a pulse runs through the causal
+;;; graph, the exposure profile and 3D surface morph, the CVA bars re-rank,
+;;; the elasticity heatmap recolours and the table updates. Click a macro
+;;; driver in the graph to intervene on it. Selecting a counterparty
+;;; anywhere (bars, heatmap, table) selects it everywhere.
 ;;;
-;;; Run:  etai cookbook/ui/wwr/wwr.eta
-;;;       etai cookbook/ui/wwr/wwr.eta --ui window     (standalone window)
+;;; Machine learning (wwr-ml.eta) runs a little on every UI tick, so it
+;;; animates: torch calibrates the 90 betas (they fly onto the diagonal and
+;;; the loss curve draws), and a DR-learner (std.causal) estimates the oil
+;;; shock effect per counterparty from confounded history as it arrives.
+;;; Learned betas can then price the whole book.
+;;;
+;;; Run:  etai --path stdlib cookbook/ui/wwr/wwr.eta
+;;;       etai --ui window --path stdlib cookbook/ui/wwr/wwr.eta   (standalone window)
 
 (module wwr-app
-  (import std.core std.collections std.ui std.chart wwr-model)
+  (import std.core std.collections std.ui std.chart wwr-model wwr-ml)
   (begin
+
+    (define epochs-per-tick 5)
+    (define days-per-tick 8)
 
     (define state
       (ui:state
@@ -29,8 +39,23 @@
         "none"
         'shock
         0.0
-        'view
-        "profile"))
+        ;; machine learning
+        'calib
+        (calibration-new 7)
+        'calib-runs
+        0
+        'calib-running
+        #f
+        'use-learned
+        #f
+        'learned
+        #f
+        'study
+        (study-new 11)
+        'study-runs
+        0
+        'study-running
+        #f))
 
     (defun assumptions-of (s)
       (hash-map
@@ -47,7 +72,9 @@
         'shock
         (ui:get s 'shock)
         'rate
-        0.0325))
+        0.0325
+        'betas
+        (and (ui:get s 'use-learned) (ui:get s 'learned))))
 
     (defun assumptions-key (s)
       (list
@@ -56,14 +83,25 @@
         (ui:get s 'mpor)
         (ui:get s 'threshold)
         (ui:get s 'driver)
-        (ui:get s 'shock)))
+        (ui:get s 'shock)
+        (ui:get s 'use-learned)
+        (ui:get s 'calib-runs)))
 
     ;; ------------------------------------------------------------------
-    ;; Book results, recomputed only when an assumption changes (selecting
-    ;; a counterparty re-renders without re-pricing the book).
+    ;; Results, recomputed only when their inputs change: ML ticks and
+    ;; selection re-render without re-pricing.
     ;; ------------------------------------------------------------------
 
-    (define cache (vector #f #f))
+    (defun memo (cache key compute)
+      (if (equal? (vector-ref cache 0) key)
+        (vector-ref cache 1)
+        (let ((v (compute)))
+          (vector-set! cache 0 key)
+          (vector-set! cache 1 v)
+          v)))
+
+    (define book-cache (vector #f #f))
+    (define cp-cache (vector #f #f))
 
     (defun compute-book (a)
       (let* ((rows (portfolio-results a))
@@ -79,19 +117,78 @@
           'wwr
           (total 'wwr))))
 
-    (defun book (s)
-      (let ((key (assumptions-key s)))
-        (if (equal? (vector-ref cache 0) key)
-          (vector-ref cache 1)
-          (let ((b (compute-book (assumptions-of s))))
-            (vector-set! cache 0 key)
-            (vector-set! cache 1 b)
-            b))))
+    (defun book (s) (memo book-cache (assumptions-key s) (lambda () (compute-book (assumptions-of s)))))
+
+    ;; Profile, surface and causal graph of the selected counterparty.
+    (defun cp-results (s cp-name)
+      (memo
+        cp-cache
+        (cons cp-name (assumptions-key s))
+        (lambda ()
+          (let ((cp (cp-ref cp-name)) (a (assumptions-of s)))
+            (hash-map
+              'profile
+              (exposure-profile cp a)
+              'surface
+              (exposure-surface cp a)
+              'graph
+              (causal-graph cp a)
+              'hedges
+              (hedges cp a))))))
 
     (defun top-by (rows k n)
       (take n (sort (lambda (a b) (> (hash-map-ref a k) (hash-map-ref b k))) rows)))
 
+    ;; The `n` largest by `k`, always including the selected counterparty
+    ;; (it replaces the smallest of the top `n` when it would not make it).
+    (defun top-with-selected (rows k n cp)
+      (let ((top (top-by rows k n)))
+        (if (member cp (map (lambda (r) (hash-map-ref r 'name)) top))
+          top
+          (let
+            loop
+            ((rs rows))
+            (cond ((null? rs) top)
+              ((equal? (hash-map-ref (car rs) 'name) cp)
+               (top-by (cons (car rs) (take (- n 1) top)) k n))
+              (else (loop (cdr rs))))))))
+
     (defun select-cp (s) (lambda (name) (ui:set! s 'cp name)))
+
+    ;; ------------------------------------------------------------------
+    ;; Machine learning: run, pause and resume; the tick advances it.
+    ;; ------------------------------------------------------------------
+
+    (defun toggle-calibration! (s)
+      (cond ((ui:get s 'calib-running) (ui:set! s 'calib-running #f))
+        ((calibration-done? (ui:get s 'calib))
+         (ui:update! s 'calib-runs (lambda (n) (+ n 1)))
+         (ui:set! s 'use-learned #f)
+         (ui:set! s 'calib (calibration-new (+ 7 (ui:get s 'calib-runs))))
+         (ui:set! s 'calib-running #t))
+        (else (ui:set! s 'calib-running #t))))
+
+    (defun use-learned! (s on)
+      (when on (ui:set! s 'learned (calibration-betas (ui:get s 'calib))))
+      (ui:set! s 'use-learned on))
+
+    (defun toggle-study! (s)
+      (cond ((ui:get s 'study-running) (ui:set! s 'study-running #f))
+        ((study-done? (ui:get s 'study))
+         (ui:update! s 'study-runs (lambda (n) (+ n 1)))
+         (ui:set! s 'study (study-new (+ 11 (ui:get s 'study-runs))))
+         (ui:set! s 'study-running #t))
+        (else (ui:set! s 'study-running #t))))
+
+    (defun tick! (s)
+      (when (ui:get s 'calib-running)
+        (let ((c (calibration-step (ui:get s 'calib) epochs-per-tick)))
+          (ui:set! s 'calib c)
+          (when (calibration-done? c) (ui:set! s 'calib-running #f))))
+      (when (ui:get s 'study-running)
+        (let ((st (study-step (ui:get s 'study) days-per-tick)))
+          (ui:set! s 'study st)
+          (when (study-done? st) (ui:set! s 'study-running #f)))))
 
     ;; ------------------------------------------------------------------
     ;; Panels
@@ -137,19 +234,11 @@
           (ui:kv
             (list (cons "Independent CVA" (hash-map-ref b 'base)) (cons "Wrong-way add-on" addon))
             'format
-            "usd")
-          (ui:text
-            (string-append
-              "Hull-White one-factor copula: exposure conditional on default at t "
-              "is shifted by -rho * InvNormal(PD(t)).")
-            'muted
-            #t))))
+            "usd"))))
 
     (defun assumptions-panel (s b)
       (let ((coll (ui:get s 'collateralised)))
         (ui:panel
-          'width
-          300
           'title
           "Assumptions"
           (ui:slider
@@ -172,7 +261,7 @@
             'value
             (ui:get s 'driver)
             'on-change
-            (lambda (v) (ui:set! s 'driver v)))
+            (lambda (v) (choose-driver! s v)))
           (ui:slider
             "Shock size"
             'min
@@ -197,9 +286,60 @@
           (ui:divider)
           (book-summary b))))
 
+    (defun ml-panel (s)
+      (let* ((c (ui:get s 'calib))
+             (st (ui:get s 'study))
+             (calib-on (ui:get s 'calib-running))
+             (study-on (ui:get s 'study-running))
+             (epoch (number->string (calibration-epoch c)))
+             (days (number->string (study-observed st))))
+        (ui:panel
+          'title
+          "Machine learning"
+          (ui:button
+            (cond (calib-on (string-append "Pause training - epoch " epoch))
+              ((calibration-done? c) "Retrain betas (torch)")
+              ((> (calibration-epoch c) 1) "Resume training")
+              (else "Calibrate betas (torch)"))
+            'variant
+            (if calib-on "default" "primary")
+            'on-click
+            (lambda (ev) (toggle-calibration! s)))
+          (if (and (calibration-done? c) (not calib-on))
+            (ui:toggle
+              "Price the book with learned betas"
+              'value
+              (ui:get s 'use-learned)
+              'on-change
+              (lambda (v) (use-learned! s v)))
+            #f)
+          (ui:kv
+            (list
+              (cons "Epoch" (string-append epoch " / " (number->string calibration-epochs)))
+              (cons "Max beta error" (calibration-max-error c)))
+            'format
+            "num")
+          (ui:divider)
+          (ui:button
+            (cond (study-on (string-append "Pause study - day " days))
+              ((study-done? st) "Rerun causal study")
+              ((> (study-observed st) 24) "Resume causal study")
+              (else "Run causal study"))
+            'variant
+            (if study-on "default" "primary")
+            'on-click
+            (lambda (ev) (toggle-study! s)))
+          (ui:kv
+            (list
+              (cons "Days observed" (string-append days " / " (number->string study-days)))
+              (cons "Naive RMSE" (study-rmse st 'naive))
+              (cons "DR-learner RMSE" (study-rmse st 'dr)))
+            'format
+            "num"))))
+
     (defun profile-plot (s cp-name)
       (let* ((cp (cp-ref cp-name))
-             (p (exposure-profile cp (assumptions-of s)))
+             (p (hash-map-ref (cp-results s cp-name) 'profile))
              (ts (hash-map-ref p 'times)))
         (chart:plot
           'title
@@ -240,15 +380,17 @@
           (chart:line ts (hash-map-ref p 'ene) 'label "Expected negative exposure" 'key "ene"))))
 
     (defun surface-plot (s cp-name)
-      (let* ((sf (exposure-surface (cp-ref cp-name) (assumptions-of s))))
+      (let ((sf (hash-map-ref (cp-results s cp-name) 'surface)))
         (chart:surface
           (hash-map-ref sf 'times)
           (hash-map-ref sf 'quantiles)
           (hash-map-ref sf 'z)
           'title
-          (string-append "Exposure distribution conditional on default - " cp-name)
+          "Exposure | default"
           'subtitle
-          "Quantile of exposure by time; drag to orbit"
+          "Quantiles by time; drag to orbit"
+          'scale
+          "heat"
           'x
           (chart:axis "Years" 'format "num")
           'y
@@ -256,22 +398,107 @@
           'z
           (chart:axis "Exposure" 'format "usd"))))
 
-    (defun view-switch (s)
-      (ui:row
-        'flex
-        0
-        (ui:button
-          "Exposure profile"
-          'variant
-          (if (equal? (ui:get s 'view) "profile") "primary" "default")
-          'on-click
-          (lambda (ev) (ui:set! s 'view "profile")))
-        (ui:button
-          "Exposure surface (3D)"
-          'variant
-          (if (equal? (ui:get s 'view) "surface") "primary" "default")
-          'on-click
-          (lambda (ev) (ui:set! s 'view "surface")))))
+    ;; Choosing a driver applies its shock (10% by default when the shock is
+    ;; zero, which would otherwise change nothing).
+    (defun choose-driver! (s id)
+      (ui:set! s 'driver id)
+      (when (and (not (equal? id "none")) (= (ui:get s 'shock) 0)) (ui:set! s 'shock 0.1)))
+
+    ;; Clicking a driver in the graph intervenes on it; clicking the active
+    ;; driver again removes the intervention.
+    (defun intervene! (s id)
+      (if (equal? id (ui:get s 'driver)) (ui:set! s 'driver "none") (choose-driver! s id)))
+
+    (defun causal-panel (s cp-name)
+      (let ((g (hash-map-ref (cp-results s cp-name) 'graph)))
+        (chart:dag
+          (hash-map-ref g 'nodes)
+          (hash-map-ref g 'edges)
+          'title
+          (string-append "Causal mechanism - " cp-name)
+          'subtitle
+          (if (ui:get s 'use-learned)
+            "Edge betas learned by torch; click a driver to intervene"
+            "Click a driver to intervene; hover to trace paths")
+          'selected
+          (ui:get s 'driver)
+          'selectable
+          drivers
+          'on-select
+          (lambda (id) (intervene! s id)))))
+
+    ;; Learned against true betas: training moves every point onto the diagonal.
+    (defun calibration-plot (s)
+      (let ((c (ui:get s 'calib)))
+        (chart:plot
+          'title
+          "Beta calibration (torch)"
+          'subtitle
+          "Learned vs true: oil, USD 10y, EUR/USD"
+          'x
+          (chart:axis "True beta" 'format "num" 'min -0.8 'max 3.2)
+          'y
+          (chart:axis "Learned beta" 'format "num" 'min -0.8 'max 3.2)
+          (chart:line (list -0.8 3.2) (list -0.8 3.2) 'label "Truth" 'width 1 'slot 3 'key "truth")
+          (map2
+            (lambda (d i)
+              (chart:points
+                (calibration-points c d)
+                'x
+                'true
+                'y
+                'learned
+                'key
+                'name
+                'label
+                'name
+                'slot
+                i))
+            drivers
+            (iota 3)))))
+
+    ;; Every epoch has a slot from the start (#f until trained), so the lines
+    ;; keep their length and only the new segments fade in.
+    (defun loss-series (trace pick)
+      (let ((v (make-vector calibration-epochs #f)))
+        (for-each
+          (lambda (e) (vector-set! v (- (car e) 1) (/ (log (pick e)) (log 10.0))))
+          trace)
+        v))
+
+    (defun loss-plot (s)
+      (let ((trace (calibration-trace (ui:get s 'calib)))
+            (epochs (list->vector (iota calibration-epochs 1))))
+        (chart:plot
+          'title
+          "Training loss"
+          'subtitle
+          "Mean squared error, log scale"
+          'height
+          270
+          'x
+          (chart:axis "Epoch" 'format "int" 'min 0 'max calibration-epochs)
+          'y
+          (chart:axis "log10 MSE" 'format "num" 'min -3.0 'max 0.5)
+          (chart:line epochs (loss-series trace cadr) 'label "Training" 'key "train")
+          (chart:line epochs (loss-series trace caddr) 'label "Validation" 'key "valid"))))
+
+    ;; Estimated against true effect per counterparty: the DR-learner
+    ;; converges on the diagonal; the confounded naive estimate sits above it.
+    (defun study-plot (s)
+      (let* ((st (ui:get s 'study)) (rows (study-results st)))
+        (chart:plot
+          'title
+          "Causal ML: oil-shock effect"
+          'subtitle
+          "Blue: DR-learner (std.causal). Orange: naive difference"
+          'x
+          (chart:axis "True effect on log hazard" 'format "num" 'min 0.0 'max 0.32)
+          'y
+          (chart:axis "Estimate" 'format "num" 'min -0.05 'max 0.45)
+          (chart:line (list 0.0 0.32) (list 0.0 0.32) 'label "Truth" 'width 1 'slot 3 'key "truth")
+          (chart:points rows 'x 'true 'y 'dr 'key 'name 'label 'name 'slot 0)
+          (chart:points rows 'x 'true 'y 'naive 'key 'name 'label 'name 'slot 1))))
 
     (define table-columns
       '((name "Counterparty")
@@ -282,8 +509,11 @@
         (hazard "Hazard" "pct")
         (beta-oil "Oil beta" "num")))
 
+    (define hedge-columns
+      '((hedge "Hedge") (sensitivity "CVA move" "usd") (per "Per") (notional "Notional" "usd")))
+
     (defun book-charts (s b cp)
-      (let* ((top (top-by (hash-map-ref b 'rows) 'wwr 12))
+      (let* ((top (top-with-selected (hash-map-ref b 'rows) 'wwr 10 cp))
              (top-names (map (lambda (r) (hash-map-ref r 'name)) top))
              (elastic (map (lambda (name) (cdr (assoc name (hash-map-ref b 'elastic)))) top-names)))
         (ui:column
@@ -293,7 +523,7 @@
             'title
             "CVA by counterparty"
             'subtitle
-            "Top 12 with wrong-way risk"
+            "Largest CVAs with wrong-way risk; the selected one is always shown"
             'x
             (chart:axis "CVA" 'format "usd")
             (chart:bars
@@ -312,13 +542,22 @@
             'title
             "CVA elasticity to macro shocks"
             'subtitle
-            "d log CVA / d shock"
+            "Sensitivity, not size: % change in CVA per 1% shock"
             'format
             "num"
             'selected-row
             cp
             'on-select
-            (lambda (row col) (ui:set! s 'cp row))))))
+            (lambda (row col) (ui:set! s 'cp row)))
+          (ui:table
+            (hash-map-ref (cp-results s cp) 'hedges)
+            hedge-columns
+            'key
+            'hedge
+            'title
+            (string-append "Hedge alternatives - " cp)
+            'height
+            200))))
 
     (defun view (s)
       (let* ((b (book s)) (cp (ui:get s 'cp)) (rows (hash-map-ref b 'rows)))
@@ -326,24 +565,37 @@
           "Wrong-way risk explorer"
           'id
           "eta.cookbook.wwr"
+          'window-width
+          1760
+          'window-height
+          1000
           (ui:row
-            (assumptions-panel s b)
+            (ui:column 'width 300 (assumptions-panel s b) (ml-panel s))
             (ui:column
-              (view-switch s)
-              (if (equal? (ui:get s 'view) "surface") (surface-plot s cp) (profile-plot s cp))
-              (ui:table
-                rows
-                table-columns
-                'key
-                'name
-                'selected
-                cp
-                'title
-                "Counterparties"
+              (ui:row 'height 300 'flex 0 (causal-panel s cp) (surface-plot s cp))
+              (ui:row 'height 290 'flex 0 (profile-plot s cp) (calibration-plot s) (study-plot s))
+              (ui:row
                 'height
-                300
-                'on-select
-                (lambda (row) (ui:set! s 'cp (hash-map-ref row 'name)))))
+                270
+                'flex
+                0
+                (loss-plot s)
+                (ui:column
+                  'flex
+                  2
+                  (ui:table
+                    rows
+                    table-columns
+                    'key
+                    'name
+                    'selected
+                    cp
+                    'title
+                    "Counterparties"
+                    'height
+                    270
+                    'on-select
+                    (lambda (row) (ui:set! s 'cp (hash-map-ref row 'name)))))))
             (book-charts s b cp)))))
 
-    (ui:run view state)))
+    (ui:run view state 'on-tick tick! 'tick-ms 100)))

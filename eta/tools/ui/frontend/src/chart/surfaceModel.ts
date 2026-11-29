@@ -18,6 +18,8 @@ export interface SurfaceSpec {
   x: AxisSpec;
   y: AxisSpec;
   z: AxisSpec;
+  /** Colour ramp: 'sequential' (one hue, default) or 'heat' (multi-hue). */
+  scale: 'sequential' | 'heat';
 }
 
 function axis(v: unknown): AxisSpec {
@@ -32,7 +34,10 @@ const f64 = (v: unknown) => Float64Array.from(toNumbers(v) as ArrayLike<number>)
 
 export function parseSurface(p: Record<string, unknown>): SurfaceSpec {
   const xs = f64(p.xs), ys = f64(p.ys), zs = f64(p.zs);
-  return { xs, ys, zs, nx: xs.length, ny: ys.length, x: axis(p.x), y: axis(p.y), z: axis(p.z) };
+  return {
+    xs, ys, zs, nx: xs.length, ny: ys.length, x: axis(p.x), y: axis(p.y), z: axis(p.z),
+    scale: p.scale === 'heat' ? 'heat' : 'sequential',
+  };
 }
 
 export function validateSurface(s: SurfaceSpec): string | null {

@@ -335,48 +335,6 @@ if(ETA_UI_WINDOW)
     target_compile_definitions(eta_ui_sidecar PRIVATE ETA_UI_HAS_WINDOW=1 _WIN32_WINNT=0x0A00)
 endif()
 
-# std.ui demo package: the wrong-way-risk explorer compiled to .etac with
-# one-click launchers (demo/wwr). `cmake --build <dir> --target eta_ui_demo`;
-# also installed with releases under <prefix>/demo/wwr.
-set(ETA_UI_DEMO_SRC "${ETA_REPO_ROOT_DIR}/cookbook/ui/wwr")
-set(ETA_UI_DEMO_OUT "${CMAKE_BINARY_DIR}/demo/wwr")
-set(ETA_UI_DEMO_TEMPLATES "${ETA_LAYOUT_ROOT_DIR}/tools/ui/demo")
-add_custom_command(
-    OUTPUT "${ETA_UI_DEMO_OUT}/wwr.etac" "${ETA_UI_DEMO_OUT}/wwr-model.etac"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${ETA_UI_DEMO_OUT}"
-    COMMAND $<TARGET_FILE:etac> --path "${ETA_STDLIB_SOURCE_DIR}" -O --no-debug
-            "${ETA_UI_DEMO_SRC}/wwr-model.eta" -o "${ETA_UI_DEMO_OUT}/wwr-model.etac"
-    COMMAND $<TARGET_FILE:etac> --path "${ETA_STDLIB_SOURCE_DIR}" -O --no-debug
-            "${ETA_UI_DEMO_SRC}/wwr.eta" -o "${ETA_UI_DEMO_OUT}/wwr.etac"
-    WORKING_DIRECTORY "${ETA_UI_DEMO_SRC}"
-    DEPENDS etac eta_stdlib_etac eta_ui_sidecar
-            "${ETA_UI_DEMO_SRC}/wwr.eta" "${ETA_UI_DEMO_SRC}/wwr-model.eta"
-    COMMENT "Compiling the std.ui wrong-way-risk demo"
-    VERBATIM)
-set(DEMO_TITLE "Eta - Wrong-way risk explorer")
-set(DEMO_MAIN "wwr.etac")
-set(ETA_STDLIB_BUILD_DIR "${ETA_STDLIB_SOURCE_DIR}")
-if(WIN32)
-    file(TO_NATIVE_PATH "${ETA_STDLIB_SOURCE_DIR}" ETA_STDLIB_BUILD_DIR)
-endif()
-set(_eta_demo_launchers)
-foreach(_cfg_ext IN ITEMS cmd sh)
-    set(_eta_demo_name "Run WWR Demo.${_cfg_ext}")
-    if(_cfg_ext STREQUAL "sh")
-        set(_eta_demo_name "run-wwr-demo.sh")
-    endif()
-    # The etai path differs per generator configuration, so generate at build time.
-    set(ETAI_BUILD_PATH "$<TARGET_FILE:etai>")
-    configure_file("${ETA_UI_DEMO_TEMPLATES}/run-demo.${_cfg_ext}.in"
-                   "${CMAKE_BINARY_DIR}/demo-templates/${_eta_demo_name}.in" @ONLY)
-    file(GENERATE OUTPUT "${ETA_UI_DEMO_OUT}/${_eta_demo_name}"
-                  INPUT "${CMAKE_BINARY_DIR}/demo-templates/${_eta_demo_name}.in")
-    list(APPEND _eta_demo_launchers "${ETA_UI_DEMO_OUT}/${_eta_demo_name}")
-endforeach()
-add_custom_target(eta_ui_demo ALL DEPENDS "${ETA_UI_DEMO_OUT}/wwr.etac" "${ETA_UI_DEMO_OUT}/wwr-model.etac")
-install(DIRECTORY "${CMAKE_BINARY_DIR}/demo/" DESTINATION demo OPTIONAL
-        PATTERN "*.sh" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
-
 # std.ui front end: a Vite/TypeScript bundle written into the eta-ui sidecar
 # package (packages/stdlib/native/ui/web) so it ships with the runtime.
 # Needs Node.js + npm at build time only; nothing JS-related runs at run time.

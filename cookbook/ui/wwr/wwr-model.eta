@@ -9,6 +9,8 @@
 ;;;
 ;;; Credit. Flat hazard lambda_i, scaled by macro shocks through the
 ;;; counterparty's betas: lambda = lambda_0 exp(beta . shock). Recovery R_i.
+;;; The 'betas assumption (30 lists of 3, in counterparty order) replaces
+;;; the true betas, e.g. with ones learned by wwr-ml.
 ;;;
 ;;; Wrong-way risk (Hull & White one-factor Gaussian copula). Default at t
 ;;; means the credit latent Y equals q(t) = Phi^-1(PD(t)). With exposure
@@ -32,6 +34,7 @@
     cp-name
     cp-ref
     driver-beta
+    cp-beta
     normal-cdf
     normal-pdf
     expected-positive
@@ -46,7 +49,9 @@
     surface-quantiles
     elasticity
     elasticity-matrix
-    portfolio-results)
+    portfolio-results
+    causal-graph
+    hedges)
   (begin
 
     ;; ------------------------------------------------------------------
@@ -158,9 +163,22 @@
         'shock
         0.0
         'rate
-        0.0325))
+        0.0325
+        'betas
+        #f))
 
     (defun assumption (a key) (hash-map-ref a key (hash-map-ref default-assumptions key #f)))
+
+    ;; Beta used for pricing: the 'betas override when given, else the true one.
+    (defun cp-beta (cp a driver)
+      (let ((learned (assumption a 'betas)))
+        (if learned
+          (let ((b (list-ref learned (- (hash-map-ref cp 'id) 1))))
+            (cond ((equal? driver "oil") (list-ref b 0))
+              ((equal? driver "usd-10y") (list-ref b 1))
+              ((equal? driver "eur-usd") (list-ref b 2))
+              (else 0.0)))
+          (driver-beta cp driver))))
 
     ;; ------------------------------------------------------------------
     ;; Pricing
@@ -169,7 +187,7 @@
     (defun shocked-hazard (cp a)
       (*
         (hash-map-ref cp 'hazard)
-        (exp (* (driver-beta cp (assumption a 'driver)) (assumption a 'shock)))))
+        (exp (* (cp-beta cp a (assumption a 'driver)) (assumption a 'shock)))))
 
     ;; Mean, standard deviation and threshold of the exposed quantity at t.
     (defun exposure-moments (cp a t)
@@ -288,7 +306,7 @@
                 'recovery
                 (hash-map-ref cp 'recovery)
                 'beta-oil
-                (driver-beta cp "oil")
+                (cp-beta cp a "oil")
                 'base
                 base
                 'wwr
@@ -297,4 +315,178 @@
                 (- wwr base)
                 'addon-pct
                 (if (> base 0.0) (/ (- wwr base) base) 0.0))))
-          counterparties)))))
+          counterparties)))
+
+    ;; ------------------------------------------------------------------
+    ;; Causal mechanism, for the UI graph
+    ;; ------------------------------------------------------------------
+    ;;
+    ;; The structure this model actually prices, with live values for one
+    ;; counterparty: macro shocks move the hazard through the betas, the
+    ;; hazard sets the default probability, the copula's systemic factor
+    ;; links the timing of default to the level of exposure (strength rho),
+    ;; and CVA combines default and exposure. Drivers are the intervention
+    ;; points: setting a shock is do(driver = shock).
+
+    (defun mean-of (v) (/ (foldl + 0.0 (vector->list v)) (vector-length v)))
+
+    (defun causal-graph (cp a)
+      (let* ((rho (assumption a 'rho))
+             (lam (shocked-hazard cp a))
+             (driver (assumption a 'driver))
+             (coll (assumption a 'collateralised))
+             (ee (mean-of (hash-map-ref (exposure-profile cp a) 'wwr)))
+             (driver-node
+               (lambda (d label)
+                 (hash-map
+                   'id
+                   d
+                   'label
+                   label
+                   'value
+                   (if (equal? d driver) (assumption a 'shock) 0.0)
+                   'format
+                   "pct"
+                   'group
+                   "driver"
+                   'note
+                   "Macro shock. Click to intervene: do(driver = shock), sized by the Shock slider.")))
+             (nodes
+               (append
+                 (map2 driver-node drivers driver-labels)
+                 (list
+                   (hash-map
+                     'id
+                     "factor"
+                     'label
+                     "Systemic factor"
+                     'group
+                     "latent"
+                     'note
+                     "Latent credit factor Y of the one-factor Gaussian copula: it decides when default happens, and through rho how large exposure is then.")
+                   (hash-map
+                     'id
+                     "hazard"
+                     'label
+                     "Hazard"
+                     'value
+                     lam
+                     'format
+                     "pct"
+                     'note
+                     "Default intensity: base hazard scaled by exp(beta * shock).")
+                   (hash-map
+                     'id
+                     "default"
+                     'label
+                     "Default by 5y"
+                     'value
+                     (- 1.0 (exp (- (* lam horizon))))
+                     'format
+                     "pct"
+                     'note
+                     "Probability from the hazard; timing from the systemic factor.")
+                   (hash-map
+                     'id
+                     "exposure"
+                     'label
+                     "EE | default"
+                     'value
+                     ee
+                     'format
+                     "usd"
+                     'note
+                     "Expected exposure conditional on default, averaged over the 5-year horizon."))
+                 (if coll
+                   (list
+                     (hash-map
+                       'id
+                       "csa"
+                       'label
+                       "MPoR (days)"
+                       'value
+                       (assumption a 'mpor-days)
+                       'format
+                       "int"
+                       'group
+                       "control"
+                       'note
+                       "CSA: exposure is the move over the margin period of risk, above the threshold."))
+                   '())
+                 (list
+                   (hash-map
+                     'id
+                     "cva"
+                     'label
+                     "CVA (WWR)"
+                     'value
+                     (cva cp a rho)
+                     'format
+                     "usd"
+                     'group
+                     "outcome"
+                     'note
+                     "(1 - R) * sum of discounted EE | default times default probability per period."))))
+             (edges
+               (append
+                 (map
+                   (lambda (d) (hash-map 'from d 'to "hazard" 'weight (cp-beta cp a d) 'label "beta"))
+                   drivers)
+                 (list
+                   (list "hazard" '-> "default")
+                   (list "factor" '-> "default")
+                   (hash-map 'from "factor" 'to "exposure" 'weight rho 'label "rho"))
+                 (if coll (list (list "csa" '-> "exposure")) '())
+                 (list (list "default" '-> "cva") (list "exposure" '-> "cva")))))
+        (hash-map 'nodes nodes 'edges edges)))
+
+    ;; ------------------------------------------------------------------
+    ;; Hedges
+    ;; ------------------------------------------------------------------
+    ;;
+    ;; Alternative hedges of one counterparty's CVA (WWR). Each macro driver
+    ;; is hedged with a linear instrument whose P&L is notional * shock, so
+    ;; the hedge notional equals dCVA/dshock = CVA * elasticity; its sign says
+    ;; which side to trade. The CDS hedge matches the CVA's sensitivity to the
+    ;; hazard with a par 5y CDS, whose value moves by (1 - R) * risky annuity
+    ;; per unit of hazard. In this model the drivers act only through the
+    ;; hazard, so the macro set and the CDS are alternatives, not a combined
+    ;; hedge.
+
+    (defun risky-annuity (lam r)
+      (let ((dt (/ horizon steps)))
+        (foldl (lambda (acc t) (+ acc (* dt (exp (- (* (+ r lam) t)))))) 0.0 (vector->list times))))
+
+    (defun hedges (cp a)
+      (let* ((rho (assumption a 'rho))
+             (base (cva cp a rho))
+             (macro
+               (lambda (d buy sell)
+                 (let ((dcva (* base (elasticity cp a d 0.1))))
+                   (hash-map
+                     'hedge
+                     (if (>= dcva 0.0) buy sell)
+                     'sensitivity
+                     (/ dcva 100.0)
+                     'per
+                     "1% move"
+                     'notional
+                     (abs dcva)))))
+             (lam (shocked-hazard cp a))
+             (bumped (hash-map-assoc cp 'hazard (+ (hash-map-ref cp 'hazard) 0.0001)))
+             (dcva-bp (- (cva bumped a rho) base))
+             (cds-bp
+               (* 0.0001 (- 1.0 (hash-map-ref cp 'recovery)) (risky-annuity lam (assumption a 'rate)))))
+        (list
+          (macro "oil" "Buy Brent futures" "Sell Brent futures")
+          (macro "usd-10y" "Pay fixed, USD 10y swap" "Receive fixed, USD 10y swap")
+          (macro "eur-usd" "Buy EUR/USD forward" "Sell EUR/USD forward")
+          (hash-map
+            'hedge
+            "Buy 5y CDS protection"
+            'sensitivity
+            dcva-bp
+            'per
+            "1 bp hazard"
+            'notional
+            (/ dcva-bp cds-bp)))))))

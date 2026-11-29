@@ -500,9 +500,9 @@ What was built, and where it differs from the sections above:
 - **Screenshot tests.** Playwright drives the installed Edge, on WebGL2/SwiftShader with reduced
   motion. Each GPU view sets `data-ready` after its first frame. The tolerance is tight (0.01%
   of pixels), because a 0.2% tolerance once hid a real axis move.
-- **Demo package.** `eta_ui_demo` compiles the WWR app to `demo/wwr/*.etac` and adds
-  `Run WWR Demo.cmd` and `run-wwr-demo.sh`. The launchers use the release's `bin/etai`, or the
-  build tree's. Releases already ship the front-end bundle inside `packages/stdlib/native/ui/web`.
+- **Demo.** The WWR app is plain Eta in `cookbook/ui/wwr` and is not part of the build. Run it
+  with `etai --path stdlib cookbook/ui/wwr/wwr.eta` (`--ui window` for a standalone window).
+  Releases ship the front-end bundle inside `packages/stdlib/native/ui/web`.
 
 ## 8. Decision log
 

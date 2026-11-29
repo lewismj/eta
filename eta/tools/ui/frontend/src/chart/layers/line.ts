@@ -12,14 +12,15 @@ import {
   Fn, attribute, clamp, dot, float, length, max, mix, positionGeometry, select, smoothstep, uniform, varying, vec2, vec3,
 } from 'three/tsl';
 import { CATEGORICAL } from '../color';
-import { FrameUniforms, rawColor, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
+import {
+  FrameUniforms, rawColor, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, growInstances, quadGeometry,
+} from '../gpu';
 import type { LineMark } from '../marks';
-import { lerp } from '../scale';
-import { interleave, planLine } from '../geometry';
+import { interleave, lineVerticesAt, planLine } from '../geometry';
 
 export class LineLayer {
   readonly mesh: THREE.Mesh;
-  private readonly geometry = quadGeometry();
+  private geometry = quadGeometry();
   private readonly material = flatMaterial();
   private readonly aA: InstanceBuffer;
   private readonly aB: InstanceBuffer;
@@ -86,9 +87,7 @@ export class LineLayer {
   verticesAt(t: number): Float32Array | null {
     if (!this.vTo) return null;
     if (!this.vFrom || this.vFrom.length !== this.vTo.length) return this.vTo;
-    const out = new Float32Array(this.vTo.length);
-    for (let i = 0; i < out.length; i++) out[i] = lerp(this.vFrom[i], this.vTo[i], t);
-    return out;
+    return lineVerticesAt(this.vFrom, this.vTo, t);
   }
 
   update(m: LineMark, t: number, theme: 'dark' | 'light'): void {
@@ -98,9 +97,7 @@ export class LineLayer {
     const now = this.verticesAt(t);
     const plan = planLine(now, next);
     const n = plan.alpha.length / 2;
-    this.aA.ensure(n);
-    this.aB.ensure(n);
-    this.aAlpha.ensure(n);
+    this.geometry = growInstances(this.mesh, [this.aA, this.aB, this.aAlpha], n) ?? this.geometry;
     this.aA.data.set(plan.a);
     this.aB.data.set(plan.b);
     this.aAlpha.data.set(plan.alpha);

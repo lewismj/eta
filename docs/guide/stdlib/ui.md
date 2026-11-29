@@ -107,6 +107,7 @@ validated palette.
 | Symbol | Description |
 | --- | --- |
 | `(ui:run view state)` | Serve the app and block until its last page or window closes. Returns the final state. |
+| `(ui:run view state 'on-tick f 'tick-ms n)` | Also call `(f state)` about every `n` ms (default 100) between events: animation and incremental work such as training a model a few epochs at a time. A tick that changes the state re-renders; one that does not costs nothing. A tick that raises an error is reported once and stops the timer. |
 | `(ui:url)` | URL of the running app. |
 | `(ui:render node)` | The wire form of a tree plus its handler table (for tests). |
 

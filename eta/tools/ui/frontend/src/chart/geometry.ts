@@ -71,6 +71,21 @@ export function morphFrom(prevNow: NumArray | null, next: NumArray): Float32Arra
   return Float32Array.from(prevNow as ArrayLike<number>);
 }
 
+/**
+ * Line vertices at eased time `t` between `from` and `to`. A vertex that was
+ * a gap (non-finite) in `from` is fading in, so it already sits at its
+ * target: otherwise it would stay NaN until the transition ends, and a line
+ * updated faster than its transition (e.g. by a timer) would never show its
+ * new segments.
+ */
+export function lineVerticesAt(from: Float32Array, to: Float32Array, t: number): Float32Array {
+  const out = new Float32Array(to.length);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.isFinite(from[i]) ? from[i] + (to[i] - from[i]) * t : to[i];
+  }
+  return out;
+}
+
 /** Interpolate two equal-length arrays. */
 export function lerpArrays(a: NumArray, b: NumArray, t: number): Float32Array {
   const n = Math.min(a.length, b.length);

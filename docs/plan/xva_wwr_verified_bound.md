@@ -197,27 +197,40 @@ feed the bound. Add a self-contained generator:
 Minimise the convex piecewise-linear
 `f(v) = (1/N) Σₙ maxⱼ (cₙⱼ − vⱼ) + Σⱼ pⱼ vⱼ` over `J+1` variables:
 
-- Subgradient `∂f/∂vⱼ = pⱼ − (#{n : argmax = j}) / N`, using a
-  diminishing step and keeping the best `v` seen. Work in float, then
-  round `v` to integer cents at the end (validity is unaffected, §2.2).
+No external LP solver is needed. The dual has only `J+1` (≈ 61)
+variables whatever `N` is, and any `v` gives a valid bound (§2.2), so the
+solver affects tightness only. The gap is always reported.
+
+- **Primary: entropic OT (Sinkhorn) in `std.torch`.** The unconstrained
+  problem is a transport problem from `N` paths (mass `1/N`) to `J+1`
+  buckets (mass `pⱼ`) with gain `cₙⱼ`. Run log-domain Sinkhorn on
+  `cₙⱼ / ε` with a decreasing `ε` schedule (ε-scaling), warm-started
+  between stages. That is a few hundred `N × (J+1)` reductions, which is
+  trivial at 5 000 × 61. Take the bucket potentials as `vⱼ`, round them
+  to integer cents, discard the path potentials and **recompute
+  `uₙ = maxⱼ(cₙⱼ − vⱼ)` exactly** in integers. Float error in Sinkhorn
+  can only widen the gap, never invalidate the bound.
+- **Polish: subgradient.** `∂f/∂vⱼ = pⱼ − (#{n : argmax = j}) / N`,
+  starting from the Sinkhorn `v`, with a diminishing step, keeping the
+  best `v` seen. This is also the zero-dependency fallback when
+  `std.torch` is unavailable (warm-start from the `cₙⱼ` column means).
+- **Lower bound:** the same routine on `−c`.
 - **Primal witness for the gap.** From the final `v`, build a feasible
   coupling by greedy transport (paths sorted by `cₙⱼ − vⱼ`, filling
   bucket capacities `pⱼ`). `CVA(π_greedy) ≤ sup ≤ U`, so the reported
   gap `U − CVA(π_greedy)` bounds the slack.
-- Small instances (`N·(J+1) ≲ 2 000`): cross-check against the primal
-  LP with `clp:r-maximize` (`std.clpr`).
-- **At scale: HiGHS** (`optim.highs`; see
-  [HiGHS plan §13](HiGHS_package_plan.md) and milestone M2b). Build the
-  transportation LP with `make-model-from-csc` and solve it with dual
-  simplex. Take `vⱼ` from the duals of the bucket-marginal rows. Discard
-  the path-row duals and **recompute `uₙ = maxⱼ(cₙⱼ − vⱼ)` exactly**
-  in integers, so HiGHS's floating-point tolerances never affect
-  validity. On any non-optimal status, use the available duals or fall
-  back to the subgradient `v`.
-- Solver order: HiGHS if the package is installed, otherwise the
-  subgradient. The report records which solver was used and the gap.
+- **Exact cross-check** on small instances (`N·(J+1) ≲ 2 000`): solve the
+  primal LP with `clp:r-maximize` (`std.clpr`) and compare.
 - Budget variant: outer loop over `λ ≥ 0` (1–2 dims, golden-section or
-  a small grid), inner subgradient on `v`.
+  a small grid). The inner problem is the same transport problem with
+  cost `cₙⱼ − Σₖ λₖ g⁽ᵏ⁾ₙⱼ`, warm-started from the previous `λ`.
+- The report records the solver path (sinkhorn / subgradient / clpr),
+  `ε` schedule, iterations and gap.
+- **HiGHS (deferred, optional).** Only worth adding if the measured gap
+  at target sizes is unacceptable, or for the portfolio-level
+  multi-marginal problem (§10). If added: build the transportation LP
+  (`optim.highs`, [HiGHS plan §13](HiGHS_package_plan.md)), take `vⱼ`
+  from the bucket-row duals and recompute `uₙ` exactly, as above.
 
 ### 4.4 Certificate emitter (`emit.eta`)
 
@@ -289,16 +302,25 @@ using it is **labelled as such** in the report. Do not use it silently.
 
 ## 6. Implementation Plan
 
-Six PR-sized increments. Each ends runnable and tested.
+Two tracks. **Track A (Eta + UI)** comes first: it computes the bounds
+and the envelope, and produces a demo-ready `std.ui` view with every
+point marked *unchecked*. **Track B (Lean)** then turns *unchecked* into
+✓ / ✗ without changing the UI. Lean is optional at runtime anyway
+(§4.5), so nothing in Track A waits on it.
+
+`Compute.lean` stays the riskiest piece (§9). Track B can start in
+parallel with A3–A4 if there is capacity; it just doesn't block the demo.
 
 | # | Slice | Deliverable |
 |---|---|---|
-| 1 | Lean library core | Lake project, `Coupling`, `Bound` (upper + lower), `Examples`; builds in CI job (optional, §8) |
-| 2 | Eta exposure + marginals | `exposure.eta`, `marginals.eta`, integer encoding (§3), Spearman constants fixed |
-| 3 | Eta dual + witness | `dual.eta` (subgradient, greedy primal, CLP(R) cross-check on small sizes); HiGHS path once HiGHS M0–M2b land (can merge later as 3b) |
-| 4 | Emitter + `Compute.lean` + runner | end-to-end at `N=200, J=20`; negative test (§8.4) |
-| 5 | Scale + budget | `Budget.lean`, λ-loop, `ρ̄` sweep; measure kernel time at 1 000×61 and 5 000×61 |
-| 6 | Report + UI | console report; optional `std.ui` chart: copula CVA(ρ) curve inside the verified `[L, U]` envelope, with ✓ / ✗ / unchecked per point |
+| A1 | Eta exposure + marginals | `exposure.eta`, `marginals.eta`, integer encoding (§3), Spearman constants fixed |
+| A2 | Eta dual + witness | `dual.eta`: Sinkhorn (torch) + subgradient polish/fallback, greedy primal, CLP(R) cross-check on small sizes; upper and lower |
+| A3 | Budget sweep | λ-loop and `ρ̄` sweep producing the `[L(ρ̄), U(ρ̄)]` envelope; copula CVA on the same paths (§8.3) |
+| A4 | Report + UI | console report; `std.ui` view: copula CVA(ρ) curve inside the `[L, U]` envelope, dual prices `vⱼ` (the super-hedge, §2.5), gap per point, status badge (*unchecked* until B lands) |
+| B1 | Lean library core | Lake project, `Coupling`, `Bound` (upper + lower), `Examples`; builds in CI job (optional, §8) |
+| B2 | Emitter + `Compute.lean` + runner | end-to-end at `N=200, J=20`; negative test (§8.4); UI badge goes live (✓ / ✗) |
+| B3 | Budget theorem + scale | `Budget.lean`; measure kernel time at 1 000×61 and 5 000×61; chunking/fallbacks |
+| (opt) | HiGHS dual | only if A2's measured gap is unacceptable at target sizes (§4.3) |
 
 ---
 
@@ -351,7 +373,8 @@ assumption, given these exposure scenarios and default probabilities"*.
 | Kernel `decide` too slow at 5 000 × 61 | Measure in PR 5; chunked lemmas; ship the 1 000-path size as the default; `native_decide` only as a labelled fallback |
 | `Compute.lean` Array↔Finset proof plumbing takes longer than estimated | Start with `List` + `List.sum` and `Fin` lookup; keep data small until the lemma is done; this is the critical path, so start it in PR 1 alongside `Bound.lean` |
 | Large literal arrays make Lean elaboration slow or memory-hungry | Base64/packed `String` literal decoded by a verified-by-`decide` parser, or split across files; measure first |
-| Subgradient converges slowly, so the gap is large | Gap is reported, not hidden; add CLP(R) or HiGHS for exact duals; warm-start `v` from `cₙⱼ` column means |
+| Dual not tight, so the gap is large | Gap is reported, not hidden; Sinkhorn with ε-scaling, then subgradient polish; CLP(R) exact check on small sizes; HiGHS only as a deferred option (§4.3) |
+| Sinkhorn underflow / slow at small ε | Log-domain updates; stop ε-scaling once the gap stops improving; any `v` is still valid |
 | Mathlib API churn (monthly releases) breaks `EtaCert` | Pin the toolchain and Mathlib; bump deliberately with a single PR; library is small (< 300 lines) |
 | Silent int→float promotion in Eta corrupts data | `integer?` guard on every emitted value (§3.5); keep products out of Eta |
 | Spearman normalisation subtleties with ties / discrete marginals | Fix the formula against brute-force rank correlation in PR 2 before using it as a constraint |
@@ -383,7 +406,7 @@ assumption, given these exposure scenarios and default probabilities"*.
 | `Compute.lean` (Array↔Finset, scaled integer bound) | 2.0 d |
 | `Budget.lean` | 1.0 d |
 | Path-level exposure generator + marginals + integer encoding | 1.5 d |
-| Dual optimiser + greedy witness + CLP(R) cross-check | 1.5 d |
+| Dual optimiser (Sinkhorn + subgradient) + greedy witness + CLP(R) cross-check | 1.5 d |
 | Emitter + runner + negative tests | 1.0 d |
 | Scale measurements, chunking/fallbacks | 1.0 d |
 | Report + optional UI envelope chart | 1.0 d |
@@ -401,7 +424,10 @@ assumption, given these exposure scenarios and default probabilities"*.
    Mathlib on demand, so in-repo costs only the small `EtaCert` sources.
 3. Is the optional CI job acceptable (Mathlib cache download ~ a few
    GB on first run), or should the Lean check be local-only?
-4. ~~Bring HiGHS forward?~~ **Decided: yes.** HiGHS M0–M2 plus the
-   M2b addendum ([HiGHS plan §13](HiGHS_package_plan.md)) run in
-   parallel with WWR PRs 1–2. The subgradient remains the fallback
-   when the package isn't installed.
+4. ~~Bring HiGHS forward?~~ **Decided: no, deferred.** The dual has
+   only `J+1` variables and any `v` is valid (§2.2), so an LP solver only
+   tightens the gap. Sinkhorn (`std.torch`) + subgradient + CLP(R) cover
+   it with no new native dependency. Revisit only if the measured gap
+   at target sizes is unacceptable, or for the portfolio-level problem.
+5. ~~Lean before UI?~~ **Decided: UI first** (Track A then Track B, §6).
+   The UI shows *unchecked* until the Lean check lands.

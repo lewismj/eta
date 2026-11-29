@@ -240,6 +240,74 @@
             (assert-true (all? (lambda (r) (< (hash-map-ref r 'addon) 0.0)) right))
             (assert-true (all? (lambda (r) (> (hash-map-ref r 'base) 0.0)) wrong))))))
 
+    (defun find-by (xs k v)
+      (cond ((null? xs) #f)
+        ((equal? (hash-map-ref (car xs) k #f) v) (car xs))
+        (else (find-by (cdr xs) k v))))
+
+    (defun edge-is? (e from to)
+      (if (hash-map? e)
+        (and (equal? (hash-map-ref e 'from) from) (equal? (hash-map-ref e 'to) to))
+        (and (equal? (car e) from) (equal? (car (cdr (cdr e))) to))))
+
+    (defun find-edge (edges from to)
+      (cond ((null? edges) #f)
+        ((edge-is? (car edges) from to) (car edges))
+        (else (find-edge (cdr edges) from to))))
+
+    (define test-causal-graph
+      (make-test
+        "causal graph: mechanism nodes, betas and rho on edges, values match the pricer"
+        (lambda ()
+          (let* ((a (with (with base 'driver "oil") 'shock 0.1))
+                 (g (causal-graph cp17 a))
+                 (nodes (hash-map-ref g 'nodes))
+                 (edges (hash-map-ref g 'edges))
+                 (value (lambda (id) (hash-map-ref (find-by nodes 'id id) 'value))))
+            (assert-equal 8 (length nodes))
+            (assert-equal 8 (length edges))
+            (assert-approx-equal 0.1 (value "oil") 1e-12)
+            (assert-approx-equal 0.0 (value "usd-10y") 1e-12)
+            (assert-approx-equal (shocked-hazard cp17 a) (value "hazard") 1e-12)
+            (assert-approx-equal (cva cp17 a 0.35) (value "cva") 1e-9)
+            (assert-approx-equal 2.91 (hash-map-ref (find-edge edges "oil" "hazard") 'weight) 1e-12)
+            (assert-approx-equal 0.35 (hash-map-ref (find-edge edges "factor" "exposure") 'weight) 1e-12)
+            (assert-true (find-edge edges "exposure" "cva"))
+            (assert-true (not (find-by nodes 'id "csa")))
+            (let ((gc (causal-graph cp17 (with a 'collateralised #t))))
+              (assert-equal 9 (length (hash-map-ref gc 'nodes)))
+              (assert-true (find-edge (hash-map-ref gc 'edges) "csa" "exposure")))))))
+
+    (define test-learned-betas-override
+      (make-test
+        "the 'betas assumption replaces the true betas in pricing"
+        (lambda ()
+          (let* ((flat (map (lambda (cp) (list 0.0 0.0 0.0)) counterparties))
+                 (shocked (with (with base 'driver "oil") 'shock 0.2))
+                 (learned (with shocked 'betas flat)))
+            (assert-approx-equal 2.91 (cp-beta cp17 shocked "oil") 1e-12)
+            (assert-approx-equal 0.0 (cp-beta cp17 learned "oil") 1e-12)
+            ;; Zero betas: the shock no longer moves the hazard.
+            (assert-approx-equal (hash-map-ref cp17 'hazard) (shocked-hazard cp17 learned) 1e-12)
+            (assert-true (> (shocked-hazard cp17 shocked) (shocked-hazard cp17 learned)))))))
+
+    (define test-hedges
+      (make-test
+        "hedges: notional offsets the CVA move, sides follow the betas"
+        (lambda ()
+          (let* ((h (hedges cp17 base))
+                 (oil (car h))
+                 (cp12-usd (car (cdr (hedges (cp-ref "CP-12") base))))
+                 (cva0 (cva cp17 base 0.35))
+                 (cva1 (cva cp17 (with (with base 'driver "oil") 'shock 0.01) 0.35)))
+            (assert-equal 4 (length h))
+            (assert-equal "Buy Brent futures" (hash-map-ref oil 'hedge))
+            ;; A 1% oil move: the futures P&L (notional * 1%) matches the CVA move.
+            (assert-true (< (abs (- (* 0.01 (hash-map-ref oil 'notional)) (- cva1 cva0))) (* 0.05 (- cva1 cva0))))
+            ;; CP-12 has a negative rates beta (right-way): receive fixed.
+            (assert-equal "Receive fixed, USD 10y swap" (hash-map-ref cp12-usd 'hedge))
+            (assert-true (> (hash-map-ref (list-ref h 3) 'notional) 0.0))))))
+
     (define suite
       (make-group
         "wwr-model"
@@ -259,6 +327,9 @@
           test-profile
           test-profile-rho-zero
           test-surface
-          test-portfolio-results)))
+          test-portfolio-results
+          test-causal-graph
+          test-learned-betas-override
+          test-hedges)))
 
     (print-tap (run suite))))

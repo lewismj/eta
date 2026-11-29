@@ -10,7 +10,9 @@ import {
   Fn, abs, attribute, float, length, max, min, mix, positionGeometry, select, smoothstep, uniform, varying, vec2, vec3,
 } from 'three/tsl';
 import { CATEGORICAL } from '../color';
-import { FrameUniforms, rawColor, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
+import {
+  FrameUniforms, rawColor, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, growInstances, quadGeometry,
+} from '../gpu';
 import type { BarsMark } from '../marks';
 import { lerp } from '../scale';
 import { BarNow, planBars } from '../geometry';
@@ -20,7 +22,7 @@ export const BAR_PADDING = 0.3;
 
 export class BarsLayer {
   readonly mesh: THREE.Mesh;
-  private readonly geometry = quadGeometry();
+  private geometry = quadGeometry();
   private readonly material = flatMaterial();
   private readonly center: InstanceBuffer; // (c0, c1)
   private readonly span: InstanceBuffer; // (v0 from, v1 from, v0 to, v1 to)
@@ -120,7 +122,8 @@ export class BarsLayer {
   update(m: BarsMark, t: number, theme: 'dark' | 'light'): void {
     this.slot = m.slot;
     const plan = planBars(this.nowAt(t), m.categories, m.values, m.selected ?? null);
-    for (const b of [this.center, this.span, this.alpha, this.sel, this.hover]) b.ensure(plan.length);
+    const buffers = [this.center, this.span, this.alpha, this.sel, this.hover];
+    this.geometry = growInstances(this.mesh, buffers, plan.length) ?? this.geometry;
     const c = this.center.data, sp = this.span.data, a = this.alpha.data, s = this.sel.data, h = this.hover.data;
     this.categories = new Array(plan.length);
     this.dataIndex = new Array(plan.length);

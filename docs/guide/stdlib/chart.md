@@ -30,7 +30,18 @@ resize, lines and areas morph point by point, heatmap cells recolour.
 | `(chart:points rows)` | Scatter: `'x`, `'y`, `'key` field specs (required), `'label`, `'size`, `'selected`, `'on-select` (row). |
 | `(chart:bars categories amounts)` | Horizontal bars keyed by category; `'selected`, `'on-select` (category). |
 | `(chart:heatmap rows cols cells)` | Matrix of coloured cells; `cells` is a list of rows or a flat row-major vector. `'scale "diverging"` (default, symmetric around 0) or `"sequential"`, `'min`, `'max`, `'format`, `'show-values`, `'selected-row`, `'on-select` (row label, column label). |
-| `(chart:surface xs ys zs)` | Lit 3D surface; `zs` has `(length ys)` rows of `(length xs)` values. `'x`, `'y`, `'z` axes. Drag to orbit, wheel to zoom, hover for values. |
+| `(chart:surface xs ys zs)` | Lit 3D surface; `zs` has `(length ys)` rows of `(length xs)` values. `'x`, `'y`, `'z` axes. `'scale "heat"` colours by a multi-hue heat-map ramp (indigo → magenta → orange → yellow) instead of the default one-hue blue. Drag to orbit, wheel to zoom, hover for values. |
+| `(chart:dag nodes edges)` | Causal graph (directed, acyclic), laid out left to right in layers. Nodes: ids, or maps with `'id`, `'label`, `'value` (number or string), `'format`, `'group` (`"driver"`, `"latent"`, `"control"`, `"outcome"`), `'note` (tooltip). Edges: `(from to)`, `(from -> to [weight])`, or maps with `'from`, `'to`, `'weight` (signed: colour and thickness), `'label`, `'format`. `'selected`, `'selectable` (ids), `'on-select` (node id). When values change, a pulse travels downstream from the nodes that moved; hover traces every path through a node. |
+
+```scheme
+(chart:dag
+  (list (hash-map 'id "oil" 'label "Oil" 'value 0.1 'format "pct" 'group "driver")
+        (hash-map 'id "hazard" 'label "Hazard" 'value 0.021 'format "pct")
+        (hash-map 'id "cva" 'label "CVA" 'value 41800.0 'format "usd" 'group "outcome"))
+  '(("oil" -> "hazard" 2.91) ("hazard" -> "cva"))
+  'selectable '("oil")
+  'on-select (lambda (id) (ui:set! s 'driver id)))
+```
 
 ## Colour
 

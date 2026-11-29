@@ -127,6 +127,26 @@ export function divergingScale(min: number, mid: number, max: number, theme: The
   };
 }
 
+/**
+ * Heat: a multi-hue ramp (matplotlib "plasma", 0.1 to 1.0) from deep indigo
+ * through magenta and orange to yellow. Perceptually uniform, with lightness
+ * rising monotonically, so it still reads as magnitude in greyscale and for
+ * colour-vision deficiencies. The same direction in both themes: low = dark.
+ * Used where a surface should read as a heat map (3D exposure).
+ */
+const HEAT_RAMP = ['#41049d', '#6a00a8', '#8f0da4', '#b12a90', '#cc4778', '#e16462', '#f2844b', '#fca636', '#fcce25', '#f0f921'];
+
+export function heatScale(min: number, max: number): ColorScale {
+  const span = max - min || 1;
+  const color = (v: number) => rampAt(HEAT_RAMP, (v - min) / span);
+  return {
+    kind: 'sequential',
+    domain: [min, max],
+    color,
+    legend: (n) => Array.from({ length: n }, (_, i) => rgbToHex(rampAt(HEAT_RAMP, n === 1 ? 1 : i / (n - 1)))),
+  };
+}
+
 /** Symmetric diverging domain around zero covering the data. */
 export function symmetricExtent(values: ArrayLike<number>): number {
   let m = 0;

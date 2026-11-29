@@ -13,7 +13,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import type { UiNode } from '../model';
 import { formatNumber } from '../format';
-import { sequentialScale } from './color';
+import { heatScale, sequentialScale } from './color';
 import { theme } from '../theme';
 import { easeInOutCubic, ticks } from './scale';
 import { forceWebGL, reducedMotion } from './engine';
@@ -167,8 +167,11 @@ export function Surface(props: { node: UiNode }) {
     const nx2 = displayResolution(s.nx), ny2 = displayResolution(s.ny);
     const z = resampleGrid(s.zs, s.nx, s.ny, nx2, ny2);
     const [lo, hi] = zRange(s.zs);
-    const scale = sequentialScale(lo, hi, theme());
-    (gridLines.material as THREE.LineBasicNodeMaterial).color.set(theme() === 'dark' ? 0xffffff : 0x1b1b1b);
+    const scale = s.scale === 'heat' ? heatScale(lo, hi) : sequentialScale(lo, hi, theme());
+    // The heat ramp is bright: black lines outline it; one-hue surfaces keep theme ink.
+    const lines = gridLines.material as THREE.LineBasicNodeMaterial;
+    lines.color.set(s.scale === 'heat' ? 0x000000 : theme() === 'dark' ? 0xffffff : 0x1b1b1b);
+    lines.opacity = s.scale === 'heat' ? 0.38 : 0.16;
     const colors = new Float32Array(nx2 * ny2 * 3);
     const c = new THREE.Color();
     for (let k = 0; k < z.length; k++) {

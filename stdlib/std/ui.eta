@@ -664,7 +664,11 @@
     ;;@module std.ui
     ;; Serve the application and block until its last page closes.
     ;; `view` is called with `state` and must return a `ui:window`.
-    ;; Options: 'id "app-id" (defaults to the window's 'id or title).
+    ;; Options: 'id "app-id" (defaults to the window's 'id or title);
+    ;; 'on-tick f and 'tick-ms n (default 100): call (f state) about every
+    ;; n ms between events, for animation and incremental work. A tick
+    ;; that changes the state re-renders; one that does not costs nothing.
+    ;; A tick that raises an error is reported once and stops the timer.
     ;; Returns the final state.
     ;;@example
     ;; (ui:run (lambda (s) (ui:window "Hello" (ui:text "hi"))) (ui:state))
@@ -672,7 +676,10 @@
       (let* ((rev (vector 0))
              (handlers (vector (hash-map)))
              (first-tree (view state))
-             (opt-id (let ((hit (member 'id opts))) (and hit (pair? (cdr hit)) (car (cdr hit)))))
+             (opt-id (%ui-opt opts 'id #f))
+             (on-tick (%ui-opt opts 'on-tick #f))
+             (tick-ms (max 10 (%ui-opt opts 'tick-ms 100)))
+             (next-tick (vector 0))
              (app-id (or opt-id (ui:prop first-tree 'id) (ui:prop first-tree 'title) "eta-app"))
              (url (%ui-start app-id)))
         (vector-set! %ui-current-url 0 url)
@@ -695,11 +702,25 @@
                      (newline)
                      (%ui-send (hash-map "type" "error" "message" message) #f)))
                  (dispatch! (lambda (msg) (%ui-dispatch msg (vector-ref handlers 0) send-error!)))
+                 ;; Wait for a message at most until the next tick is due.
+                 (recv-wait
+                   (lambda ()
+                     (if on-tick (max 1 (min 100 (- (vector-ref next-tick 0) (time-ms)))) 100)))
+                 (tick!
+                   (lambda ()
+                     (when (and on-tick (>= (time-ms) (vector-ref next-tick 0)))
+                       (vector-set! next-tick 0 (+ (time-ms) tick-ms))
+                       (let ((err (%ui-call-handler (lambda (_) (on-tick state)) #f)))
+                         ;; A failing tick is reported once and stops the timer.
+                         (when err
+                           (send-error! err)
+                           (vector-set! next-tick 0 1e18))))))
                  (loop
                    (lambda (had-client idle-since)
-                     (let* ((raw (%ui-recv 100))
+                     (let* ((raw (%ui-recv (recv-wait)))
                             (msg (and raw (json:read-string raw 'keep-integers-exact? #t)))
                             (action (if msg (dispatch! msg) 'continue)))
+                       (tick!)
                        (when (ui:state-dirty? state) (send-tree! (view state)))
                        (if (eq? action 'quit)
                          'quit

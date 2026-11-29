@@ -108,11 +108,38 @@ export function quadGeometry(): THREE.InstancedBufferGeometry {
   return g;
 }
 
+/**
+ * Grow every buffer to `count` instances. When any had to reallocate, move
+ * `mesh` onto a fresh geometry with the same attributes and return it: the
+ * renderer caches GPU buffers per geometry once drawn and does not pick up a
+ * replaced attribute, so a mark that grows past its first capacity (e.g. a
+ * line extended by a timer) would keep drawing from the old, smaller buffer.
+ * Returns null when nothing grew.
+ */
+export function growInstances(
+  mesh: THREE.Mesh,
+  buffers: InstanceBuffer[],
+  count: number,
+): THREE.InstancedBufferGeometry | null {
+  let grew = false;
+  for (const b of buffers) grew = b.ensure(count) || grew;
+  if (!grew) return null;
+  const old = mesh.geometry as THREE.InstancedBufferGeometry;
+  const g = new THREE.InstancedBufferGeometry();
+  g.setIndex(old.getIndex());
+  for (const name of Object.keys(old.attributes)) g.setAttribute(name, old.getAttribute(name));
+  g.instanceCount = old.instanceCount;
+  for (const b of buffers) b.geometry = g;
+  mesh.geometry = g;
+  old.dispose();
+  return g;
+}
+
 /** Growable typed attribute storage for instanced layers. */
 export class InstanceBuffer {
   data: Float32Array;
   constructor(
-    readonly geometry: THREE.InstancedBufferGeometry,
+    public geometry: THREE.InstancedBufferGeometry,
     readonly name: string,
     readonly itemSize: number,
     capacity = 64,
@@ -121,14 +148,16 @@ export class InstanceBuffer {
     this.attach();
   }
 
-  ensure(count: number): void {
-    if (count * this.itemSize <= this.data.length) return;
+  /** Make room for `count` instances; true when the storage was reallocated. */
+  ensure(count: number): boolean {
+    if (count * this.itemSize <= this.data.length) return false;
     let cap = Math.max(64, this.data.length / this.itemSize);
     while (cap < count) cap *= 2;
     const next = new Float32Array(cap * this.itemSize);
     next.set(this.data);
     this.data = next;
     this.attach();
+    return true;
   }
 
   dirty(): void {

@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -247,20 +248,27 @@ BOOST_AUTO_TEST_CASE(wwr_app_renders_every_view) {
     find_nodes(*profile, "area", areas);
     BOOST_TEST(areas.size() == 2u);
 
-    // Bars: top 12, selected CP-17.
+    // Bars: 10 counterparties, always including the selected CP-17.
     const auto* bars = find_one(tree, "bars");
     BOOST_REQUIRE(bars);
-    BOOST_TEST((*bars)["p"]["categories"].as_array().size() == 12u);
+    BOOST_TEST((*bars)["p"]["categories"].as_array().size() == 10u);
+    bool has_selected = false;
+    for (const auto& c : (*bars)["p"]["categories"].as_array()) has_selected = has_selected || c.as_string() == "CP-17";
+    BOOST_TEST(has_selected);
     BOOST_TEST((*bars)["p"]["selected"].as_string() == "CP-17");
 
-    // Heatmap: 12 x 3 elasticities, CP-17 selected.
+    // Heatmap: 10 x 3 elasticities, CP-17 selected.
     const auto* heat = find_one(tree, "heatmap");
     BOOST_REQUIRE(heat);
     BOOST_TEST((*heat)["p"]["cols"].as_array().size() == 3u);
-    BOOST_TEST(app.buffer_length((*heat)["p"]["values"]) == 36u);
+    BOOST_TEST(app.buffer_length((*heat)["p"]["values"]) == 30u);
+
+    // Hedge alternatives for CP-17: three macro instruments and a CDS.
+    const auto* hedge_table = find_one(tree, "table", with_title_prefix("Hedge alternatives - CP-17"));
+    BOOST_REQUIRE(hedge_table);
 
     // Table: 30 counterparties.
-    const auto* table = find_one(tree, "table");
+    const auto* table = find_one(tree, "table", with_title_prefix("Counterparties"));
     BOOST_REQUIRE(table);
     BOOST_TEST(app.buffer_length((*table)["p"]["data"]["wwr"]) == 30u);
 
@@ -269,6 +277,18 @@ BOOST_AUTO_TEST_CASE(wwr_app_renders_every_view) {
     BOOST_REQUIRE(stat);
     const double cva_wrong = number((*stat)["p"]["value"]);
     BOOST_TEST(cva_wrong > 0.0);
+
+    // One view: the 3D surface (10 quantiles x 30 times) is shown with the profile.
+    const auto* surface = find_one(tree, "surface");
+    BOOST_REQUIRE(surface);
+    BOOST_TEST(app.buffer_length((*surface)["p"]["zs"]) == 300u);
+
+    // Causal graph: 3 drivers + factor, hazard, default, exposure, CVA; drivers selectable.
+    const auto* dag = find_one(tree, "dag", with_title_prefix("Causal mechanism - CP-17"));
+    BOOST_REQUIRE(dag);
+    BOOST_TEST((*dag)["p"]["nodes"].as_array().size() == 8u);
+    BOOST_TEST((*dag)["p"]["edges"].as_array().size() == 8u);
+    BOOST_TEST((*dag)["p"]["selectable"].as_array().size() == 3u);
 }
 
 BOOST_AUTO_TEST_CASE(wwr_app_reprices_on_assumption_changes) {
@@ -323,7 +343,7 @@ BOOST_AUTO_TEST_CASE(wwr_app_links_selection_across_views) {
     auto second = app.next_render();
     BOOST_TEST(find_one(second["tree"], "bars")->operator[]("p")["selected"].as_string() == target);
     BOOST_TEST(find_one(second["tree"], "heatmap")->operator[]("p")["selected-row"].as_string() == target);
-    BOOST_TEST(find_one(second["tree"], "table")->operator[]("p")["selected"].as_string() == target);
+    BOOST_TEST(find_one(second["tree"], "table", with_title_prefix("Counterparties"))->operator[]("p")["selected"].as_string() == target);
     BOOST_TEST(find_one(second["tree"], "plot", with_title_prefix("Exposure profile - " + target)) != nullptr);
 
     // Select via the heatmap (row 0, column 1).
@@ -331,23 +351,138 @@ BOOST_AUTO_TEST_CASE(wwr_app_links_selection_across_views) {
     const std::string row0 = (*heat)["p"]["rows"].as_array().at(0).as_string();
     app.event(handler_id(*heat, "on-select"), "{\"row\":0,\"col\":1}");
     auto third = app.next_render();
-    BOOST_TEST(find_one(third["tree"], "table")->operator[]("p")["selected"].as_string() == row0);
+    BOOST_TEST(find_one(third["tree"], "table", with_title_prefix("Counterparties"))->operator[]("p")["selected"].as_string() == row0);
 
     // Select via the table (row index 29 = CP-30).
-    const auto* table = find_one(third["tree"], "table");
+    const auto* table = find_one(third["tree"], "table", with_title_prefix("Counterparties"));
     app.event(handler_id(*table, "on-select"), "{\"index\":29,\"key\":\"CP-30\"}");
     auto fourth = app.next_render();
     BOOST_TEST(find_one(fourth["tree"], "bars")->operator[]("p")["selected"].as_string() == "CP-30");
 
-    // Switch to the 3D surface view: 10 quantiles x 30 times.
-    const auto* surface_button = find_one(fourth["tree"], "button", with_label("Exposure surface (3D)"));
-    BOOST_REQUIRE(surface_button);
-    app.event(handler_id(*surface_button, "on-click"));
-    auto fifth = app.next_render();
-    const auto* surface = find_one(fifth["tree"], "surface");
-    BOOST_REQUIRE(surface);
-    BOOST_TEST(app.buffer_length((*surface)["p"]["zs"]) == 300u);
-    BOOST_TEST(find_one(fifth["tree"], "plot", with_title_prefix("Exposure profile")) == nullptr);
+    // The causal graph follows the selection too.
+    BOOST_TEST(find_one(fourth["tree"], "dag", with_title_prefix("Causal mechanism - CP-30")) != nullptr);
+}
+
+namespace {
+/// Value of node `id` in a dag node's 'nodes prop.
+double dag_value(const json::Value& dag, const std::string& id) {
+    for (const auto& n : dag["p"]["nodes"].as_array()) {
+        if (n["id"].as_string() == id) return number(n["value"]);
+    }
+    BOOST_FAIL("no dag node " + id);
+    return 0.0;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(wwr_app_intervenes_from_the_causal_graph) {
+    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    if (app.skipped()) return;
+    auto first = app.next_render();
+    const auto* dag = find_one(first["tree"], "dag");
+    BOOST_REQUIRE(dag);
+    const double hazard0 = dag_value(*dag, "hazard");
+    const double cva0 = dag_value(*dag, "cva");
+    BOOST_TEST(dag_value(*dag, "oil") == 0.0);
+
+    // Clicking a driver is do(oil = 10%): hazard and CVA move, the controls follow.
+    app.event(handler_id(*dag, "on-select"), "{\"id\":\"oil\"}");
+    auto second = app.next_render();
+    const auto* dag2 = find_one(second["tree"], "dag");
+    BOOST_REQUIRE(dag2);
+    BOOST_TEST((*dag2)["p"]["selected"].as_string() == "oil");
+    BOOST_TEST(dag_value(*dag2, "oil") == 0.1);
+    BOOST_TEST(dag_value(*dag2, "hazard") > hazard0);
+    BOOST_TEST(dag_value(*dag2, "cva") > cva0);
+    BOOST_TEST(find_one(second["tree"], "select", with_label("Macro shock"))->operator[]("p")["value"].as_string() == "oil");
+
+    // Clicking it again removes the intervention.
+    app.event(handler_id(*dag2, "on-select"), "{\"id\":\"oil\"}");
+    auto third = app.next_render();
+    const auto* dag3 = find_one(third["tree"], "dag");
+    BOOST_TEST((*dag3)["p"]["selected"].as_string() == "none");
+    BOOST_TEST(dag_value(*dag3, "hazard") == hazard0);
+}
+
+namespace {
+/// Value of the row labelled `label` in any kv node of the tree.
+const json::Value* kv_value(const json::Value& tree, const std::string& label) {
+    std::vector<const json::Value*> kvs;
+    find_nodes(tree, "kv", kvs);
+    for (const auto* kv : kvs) {
+        for (const auto& row : (*kv)["p"]["rows"].as_array()) {
+            if (row.as_array().at(0).as_string() == label) return &row.as_array().at(1);
+        }
+    }
+    return nullptr;
+}
+
+/// Epoch or day count from a "n / total" kv string.
+int progress(const json::Value& tree, const std::string& label) {
+    const auto* v = kv_value(tree, label);
+    BOOST_REQUIRE_MESSAGE(v && v->is_string(), "no kv row " + label);
+    return std::stoi(v->as_string());
+}
+} // namespace
+
+// The timer ('on-tick) drives training: after one click, renders keep
+// arriving with no further events until the run completes.
+BOOST_AUTO_TEST_CASE(wwr_app_animates_torch_calibration_on_ticks) {
+    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    if (app.skipped()) return;
+    auto first = app.next_render();
+    BOOST_TEST(progress(first["tree"], "Epoch") == 1);
+    const auto* start = find_one(first["tree"], "button", with_label("Calibrate betas (torch)"));
+    BOOST_REQUIRE(start);
+    app.event(handler_id(*start, "on-click"));
+
+    int last = 1;
+    json::Value msg;
+    for (int i = 0; i < 200; ++i) {
+        msg = app.next_render();
+        const int epoch = progress(msg["tree"], "Epoch");
+        BOOST_REQUIRE(epoch >= last);
+        last = epoch;
+        if (find_one(msg["tree"], "button", with_label("Retrain betas (torch)"))) break;
+    }
+    BOOST_TEST(last == 300);
+    BOOST_TEST(number(*kv_value(msg["tree"], "Max beta error")) < 0.05);
+
+    // Learned betas can price the book; the graph's edges then carry them.
+    const auto* learned = find_one(msg["tree"], "toggle", with_label("Price the book with learned betas"));
+    BOOST_REQUIRE(learned);
+    app.event(handler_id(*learned, "on-change"), "{\"value\":true}");
+    auto priced = app.next_render();
+    const auto* dag = find_one(priced["tree"], "dag");
+    BOOST_REQUIRE(dag);
+    for (const auto& e : (*dag)["p"]["edges"].as_array()) {
+        if (e["from"].as_string() == "oil" && e["to"].as_string() == "hazard") {
+            const double w = number(e["weight"]);
+            BOOST_TEST(std::abs(w - 2.91) < 0.05);
+            BOOST_TEST(w != 2.91);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(wwr_app_animates_causal_study_on_ticks) {
+    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    if (app.skipped()) return;
+    auto first = app.next_render();
+    const int days0 = progress(first["tree"], "Days observed");
+    const auto* start = find_one(first["tree"], "button", with_label("Run causal study"));
+    BOOST_REQUIRE(start);
+    app.event(handler_id(*start, "on-click"));
+
+    int last = days0;
+    json::Value msg;
+    for (int i = 0; i < 200; ++i) {
+        msg = app.next_render();
+        const int days = progress(msg["tree"], "Days observed");
+        BOOST_REQUIRE(days >= last);
+        last = days;
+        if (find_one(msg["tree"], "button", with_label("Rerun causal study"))) break;
+    }
+    BOOST_TEST(last == 240);
+    BOOST_TEST(number(*kv_value(msg["tree"], "DR-learner RMSE")) < number(*kv_value(msg["tree"], "Naive RMSE")));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

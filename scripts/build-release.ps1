@@ -621,9 +621,7 @@ $requiredSidecarArtifacts = @(
     "packages\stdlib\native\torch\native\windows-x64\eta_torch.dll",
     "packages\stdlib\native\nng\native\windows-x64\eta_nng.dll",
     "packages\stdlib\native\ui\native\windows-x64\eta_ui.dll",
-    "packages\stdlib\native\ui\web\index.html",
-    "demo\wwr\wwr.etac",
-    "demo\wwr\Run WWR Demo.cmd"
+    "packages\stdlib\native\ui\web\index.html"
 )
 foreach ($artifact in $requiredSidecarArtifacts) {
     $path = Join-Path $Prefix $artifact

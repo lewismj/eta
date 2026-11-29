@@ -7,14 +7,16 @@
 import * as THREE from 'three/webgpu';
 import { Fn, attribute, float, length, max, mix, positionGeometry, smoothstep, uniform, uv, varying, vec3 } from 'three/tsl';
 import { CATEGORICAL } from '../color';
-import { FrameUniforms, rawColor, InstanceBuffer, clipToRect, cssColor, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
+import {
+  FrameUniforms, rawColor, InstanceBuffer, clipToRect, cssColor, dataToPixel, flatMaterial, growInstances, quadGeometry,
+} from '../gpu';
 import type { PointsMark } from '../marks';
 import { lerp } from '../scale';
 import { InstanceNow, planTransition } from '../transition';
 
 export class PointsLayer {
   readonly mesh: THREE.Mesh;
-  private readonly geometry = quadGeometry();
+  private geometry = quadGeometry();
   private readonly material = flatMaterial();
   private readonly from: InstanceBuffer;
   private readonly to: InstanceBuffer;
@@ -102,7 +104,8 @@ export class PointsLayer {
     for (let i = 0; i < this.count; i++) now.push({ key: this.keys[i], ...this.stateAt(i, t) });
     const plan = planTransition(now, m);
 
-    for (const b of [this.from, this.to, this.alpha, this.sel, this.hover]) b.ensure(plan.length);
+    const buffers = [this.from, this.to, this.alpha, this.sel, this.hover];
+    this.geometry = growInstances(this.mesh, buffers, plan.length) ?? this.geometry;
     this.keys = new Array(plan.length);
     this.dataIndex = new Array(plan.length);
     const f = this.from.data, to = this.to.data, a = this.alpha.data, s = this.sel.data, h = this.hover.data;

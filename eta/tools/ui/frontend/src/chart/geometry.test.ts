@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   areaTriangles, barRects, interleave, isSorted, lerpArrays, lineSegments, morphFrom, nearestIndex, planArea, planBars,
-  planLine,
+  lineVerticesAt, planLine,
 } from './geometry';
 
 describe('lineSegments', () => {
@@ -81,6 +81,20 @@ describe('small helpers', () => {
     expect(r[0]).toMatchObject({ v0: 0, v1: 3, center: 0 });
     expect(r[1]).toMatchObject({ v0: -2, v1: 0 });
     expect(r[0].halfHeight).toBeCloseTo(0.35);
+  });
+});
+
+describe('lineVerticesAt', () => {
+  const v = (...xs: number[]) => Float32Array.from(xs);
+  it('interpolates finite vertices', () => {
+    expect(Array.from(lineVerticesAt(v(0, 0, 2, 2), v(2, 4, 2, 6), 0.5))).toEqual([1, 2, 2, 4]);
+  });
+  it('a vertex that was a gap sits at its target, so replanning keeps it', () => {
+    const now = lineVerticesAt(v(0, 0, NaN, NaN), v(0, 1, 1, 2), 0.1);
+    expect(Array.from(now)).toEqual([0, 0.1, 1, 2]);
+    // Replanned mid-transition (a timer tick): the new segment morphs, it does not restart a fade.
+    const same = planLine(now, v(0, 1, 1, 3));
+    expect(same.alpha).toEqual([1, 1]);
   });
 });
 

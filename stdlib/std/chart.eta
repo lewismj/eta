@@ -28,7 +28,8 @@
     chart:band
     chart:bars
     chart:heatmap
-    chart:surface)
+    chart:surface
+    chart:dag)
   (begin
 
     ;;@doc (chart:field row spec)
@@ -274,7 +275,9 @@
     ;; A lit 3D surface z = f(x, y) over a grid. `xs` (length nx) and `ys`
     ;; (length ny) are the grid coordinates; `zs` is a list of ny rows of nx
     ;; values, or a flat row-major vector. Props: 'title, 'x 'y 'z (axis
-    ;; labels via chart:axis), 'height. Drag to orbit, wheel to zoom.
+    ;; labels via chart:axis), 'height, 'scale ("sequential", the default
+    ;; one-hue ramp, or "heat", a multi-hue heat-map ramp). Drag to orbit,
+    ;; wheel to zoom.
     ;;@example
     ;; (chart:surface '(0 1) '(0 1) '((0 1) (1 2)))
     (defun chart:surface (xs ys zs . opts)
@@ -287,4 +290,102 @@
             (vector-length xv)
             (vector-length yv)
             (vector-length flat)))
-        (apply ui:node 'surface 'xs xv 'ys yv 'zs flat opts)))))
+        (apply ui:node 'surface 'xs xv 'ys yv 'zs flat opts)))
+
+    ;; ------------------------------------------------------------------
+    ;; Causal graphs
+    ;; ------------------------------------------------------------------
+
+    (defun %chart-dag-id (v)
+      (cond ((string? v) v)
+        ((symbol? v) (symbol->string v))
+        ((number? v) (number->string v))
+        (else (error "chart:dag: node ids must be strings, symbols or numbers" v))))
+
+    ;; Read `spec` from a hash map or association list, #f when absent.
+    (defun %chart-dag-field (row spec) (if (or (hash-map? row) (pair? row)) (ui:field row spec) #f))
+
+    ;; Flat "name" value ... list for the fields of `row` that are present.
+    (defun %chart-dag-present (row names)
+      (foldl
+        (lambda (acc name)
+          (let ((v (%chart-dag-field row name)))
+            (if v (append acc (list (symbol->string name) (if (symbol? v) (symbol->string v) v))) acc)))
+        '()
+        names))
+
+    (defun %chart-dag-node (n)
+      (if (or (string? n) (symbol? n) (number? n))
+        (let ((id (%chart-dag-id n))) (hash-map "id" id "label" id))
+        (let ((id (%chart-dag-field n 'id)))
+          (unless id (error "chart:dag: node without an 'id" n))
+          (apply hash-map "id" (%chart-dag-id id) (%chart-dag-present n '(label value format group note))))))
+
+    ;; Edges: (from to), (from to weight), (from -> to), (from -> to weight),
+    ;; or a hash map / association list with 'from 'to and optional 'weight
+    ;; 'label 'format.
+    (defun %chart-dag-edge (e)
+      (cond ((and (pair? e) (not (pair? (car e))) (pair? (cdr e)))
+             (let* ((arrow (eq? (car (cdr e)) '->))
+                    (rest (if arrow (cdr (cdr e)) (cdr e))))
+               (unless (pair? rest) (error "chart:dag: edge needs a target" e))
+               (apply
+                 hash-map
+                 "from"
+                 (%chart-dag-id (car e))
+                 "to"
+                 (%chart-dag-id (car rest))
+                 (if (pair? (cdr rest)) (list "weight" (car (cdr rest))) '()))))
+        ((or (hash-map? e) (pair? e))
+         (let ((from (%chart-dag-field e 'from)) (to (%chart-dag-field e 'to)))
+           (unless (and from to) (error "chart:dag: edge needs 'from and 'to" e))
+           (apply
+             hash-map
+             "from"
+             (%chart-dag-id from)
+             "to"
+             (%chart-dag-id to)
+             (%chart-dag-present e '(weight label format)))))
+        (else (error "chart:dag: bad edge" e))))
+
+    ;;@doc (chart:dag nodes edges . props)
+    ;;@category Chart
+    ;;@module std.chart
+    ;; A causal graph (directed, acyclic), laid out left to right in layers.
+    ;; `nodes` are ids, or hash maps / association lists with 'id and
+    ;; optional 'label, 'value (number or string), 'format, 'group
+    ;; ("driver", "latent", "control", "outcome") and 'note (tooltip).
+    ;; `edges` are (from to), (from -> to [weight]) or maps with 'from 'to
+    ;; and optional 'weight (signed strength: colour and thickness), 'label
+    ;; and 'format. Props: 'title, 'subtitle, 'height, 'selected (node id),
+    ;; 'selectable (list of ids), 'on-select (called with the node id).
+    ;; When values change, a pulse travels downstream from the moved nodes.
+    ;;@example
+    ;; (chart:dag '("oil" "hazard") '(("oil" -> "hazard" 2.9)))
+    (defun chart:dag (nodes edges . opts)
+      (let* ((ns (map %chart-dag-node nodes))
+             (ids (map (lambda (n) (hash-map-ref n "id")) ns))
+             (es (map %chart-dag-edge edges))
+             (selectable (%chart-opt opts 'selectable #f))
+             (on-select (%chart-opt opts 'on-select #f)))
+        (for-each
+          (lambda (e)
+            (unless (and (member (hash-map-ref e "from") ids) (member (hash-map-ref e "to") ids))
+              (error "chart:dag: edge refers to an unknown node" (hash-map-ref e "from") (hash-map-ref e "to"))))
+          es)
+        (apply
+          ui:node
+          'dag
+          'nodes
+          ns
+          'edges
+          es
+          'selectable
+          (and selectable (map %chart-dag-id selectable))
+          'on-select
+          (and
+            on-select
+            (lambda (ev)
+              (let ((id (ui:event-ref ev "id" #f)))
+                (when (and (string? id) (member id ids)) (on-select id)))))
+          (%chart-without opts '(selectable on-select)))))))
