@@ -27,6 +27,16 @@ import { BarsLayer } from './layers/bars';
 export const TRANSITION_MS = 750;
 export const ZOOM_MS = 320;
 
+/** Honour the OS "reduce motion" setting: transitions become instant. */
+export function reducedMotion(): boolean {
+  return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/** `?renderer=webgl` forces the WebGL2 backend (deterministic screenshots). */
+export function forceWebGL(): boolean {
+  return typeof location !== 'undefined' && new URLSearchParams(location.search).get('renderer') === 'webgl';
+}
+
 type AnyLayer = PointsLayer | LineLayer | AreaLayer | BarsLayer;
 
 export interface PickResult {
@@ -72,14 +82,21 @@ export class PlotEngine {
   height = 1;
   margins: Margins = { left: 60, right: 16, top: 10, bottom: 36 };
 
+  /** Called once after the first frame has been drawn. */
+  onFirstFrame: (() => void) | null = null;
+  private framesDrawn = 0;
+
   /** Called every rendered frame with the current domain (for overlays). */
   onFrame: ((domain: Domain, settled: boolean) => void) | null = null;
 
   readonly init: Promise<void>;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: true });
+    this.renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: true, forceWebGL: forceWebGL() });
     this.renderer.setClearColor(0x000000, 0);
+    // No colour-space conversion on output: marks blend on display values,
+    // matching CSS (see rawColor in gpu.ts).
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.init = this.renderer.init().then(() => {
       this.ready = true;
       this.requestFrame();
@@ -111,10 +128,12 @@ export class PlotEngine {
   }
 
   dataT(): number {
+    if (reducedMotion()) return 1;
     return easeInOutCubic((performance.now() - this.dataStart) / TRANSITION_MS);
   }
 
   domainT(): number {
+    if (reducedMotion() || this.domDuration <= 0) return 1;
     return easeInOutCubic((performance.now() - this.domStart) / this.domDuration);
   }
 
@@ -261,6 +280,7 @@ export class PlotEngine {
     this.u.uT.value = t;
     this.u.uDomT.value = dt;
     this.renderer.render(this.scene, this.camera);
+    if (this.framesDrawn++ === 0) this.onFirstFrame?.();
     const settled = t >= 1 && dt >= 1;
     this.onFrame?.(lerpDomain(this.domFrom, this.domTo, dt), settled);
     if (!settled) this.requestFrame();

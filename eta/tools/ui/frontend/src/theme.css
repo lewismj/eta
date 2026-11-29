@@ -1,7 +1,9 @@
 /*
  * Eta visual environment design tokens.
  *
- * Chart colours follow the validated reference palette (dataviz skill,
+ * Chrome (planes, ink, borders, accent) follows the Eta VS Code themes
+ * (editors/vscode/themes/eta-{dark,light}-color-theme.json); dark is the
+ * default. Chart colours follow the validated reference palette (dataviz skill,
  * references/palette.md): series and status steps are the documented dark /
  * light values; do not hand-tune them. The engine reads the --series-*,
  * --surface-chart, --grid and --axis tokens from CSS at runtime, so CSS and
@@ -12,22 +14,22 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  /* Planes */
-  --page: #0d0d0d;
-  --surface-1: #141413;
-  --surface-chart: #1a1a19;
-  --surface-raised: #222220;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  /* Planes (Eta Dark: sideBar / editor / editorWidget) */
+  --page: #171b21;
+  --surface-1: #1d2128;
+  --surface-chart: #1d2128;
+  --surface-raised: #20252e;
+  --border: #2a3038;
+  --border-strong: #3a4048;
 
-  /* Ink */
-  --text-primary: #f0efec;
-  --text-secondary: #c3c2b7;
-  --text-muted: #898781;
+  /* Ink (editor.foreground / brackets / line numbers) */
+  --text-primary: #e7e2dc;
+  --text-secondary: #a6afb8;
+  --text-muted: #8a9099;
 
   /* Chart chrome */
-  --grid: #2c2c2a;
-  --axis: #383835;
+  --grid: #2a3038;
+  --axis: #3a4048;
 
   /* Categorical series (dark steps, fixed order) */
   --series-1: #3987e5;
@@ -45,9 +47,11 @@
   --serious: #ec835a;
   --critical: #d03b3b;
 
-  /* Interactive accent = series 1 */
-  --accent: #3987e5;
-  --accent-soft: rgba(57, 135, 229, 0.16);
+  /* Interactive accent (Eta Dark button/focus) and highlight (cursor) */
+  --accent: #8ea8c0;
+  --accent-ink: #1d2128;
+  --accent-soft: rgba(142, 168, 192, 0.18);
+  --highlight: #fb8aa7;
 
   /* Shape & motion */
   --radius-s: 6px;
@@ -70,17 +74,18 @@
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --page: #f9f9f7;
-  --surface-1: #fcfcfb;
-  --surface-chart: #fcfcfb;
+  /* Eta Light: sideBar / editor / editorWidget */
+  --page: #ebe9e4;
+  --surface-1: #f5f5f4;
+  --surface-chart: #f5f5f4;
   --surface-raised: #ffffff;
-  --border: rgba(11, 11, 11, 0.08);
-  --border-strong: rgba(11, 11, 11, 0.14);
-  --text-primary: #0b0b0b;
+  --border: #e2e0db;
+  --border-strong: #d8d6d1;
+  --text-primary: #1b1b1b;
   --text-secondary: #52514e;
-  --text-muted: #898781;
-  --grid: #e1e0d9;
-  --axis: #c3c2b7;
+  --text-muted: #77756f;
+  --grid: #e2e0db;
+  --axis: #c9c7c1;
   --series-1: #2a78d6;
   --series-2: #eb6834;
   --series-3: #1baf7a;
@@ -89,8 +94,10 @@
   --series-6: #008300;
   --series-7: #6250d6;
   --series-8: #e34948;
-  --accent: #2a78d6;
-  --accent-soft: rgba(42, 120, 214, 0.12);
+  --accent: #6f8aa3;
+  --accent-ink: #000000;
+  --accent-soft: rgba(149, 168, 184, 0.25);
+  --highlight: #9e5b72;
 }
 
 * {
@@ -321,7 +328,7 @@ body {
 .button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-ink);
 }
 .button:focus-visible {
   outline: 2px solid var(--accent);
@@ -822,4 +829,49 @@ body {
 }
 .column {
   overflow-y: auto;
+}
+
+/* ------------------------------------------------------------ theme toggle */
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-s);
+  border: 1px solid transparent;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.theme-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}
+.theme-toggle {
+  order: 2;
+  margin-left: 4px;
+}
+
+/* Fixed-height content keeps its height in a column and fills the width in a row. */
+.column > .fixed-height {
+  flex: none;
+}
+.row > .fixed-height {
+  flex: 1 1 0;
+  min-width: 0;
 }

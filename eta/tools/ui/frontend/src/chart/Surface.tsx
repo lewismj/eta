@@ -13,8 +13,10 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import type { UiNode } from '../model';
 import { formatNumber } from '../format';
-import { currentTheme, sequentialScale } from './color';
+import { sequentialScale } from './color';
+import { theme } from '../theme';
 import { easeInOutCubic, ticks } from './scale';
+import { forceWebGL, reducedMotion } from './engine';
 import {
   Box, boxX, boxZ, displayResolution, nearestCell, parseSurface, resampleGrid, validateSurface, zRange,
 } from './surfaceModel';
@@ -44,6 +46,7 @@ export function Surface(props: { node: UiNode }) {
   const [labels, setLabels] = createSignal<Label[]>([]);
   const [hover, setHover] = createSignal<Hover | null>(null);
   const [failed, setFailed] = createSignal<string | null>(null);
+  const [drawn, setDrawn] = createSignal(false);
 
   let renderer: THREE.WebGPURenderer | null = null;
   let controls: OrbitControls | null = null;
@@ -79,7 +82,7 @@ export function Surface(props: { node: UiNode }) {
   let ready = false;
   let size = { w: 1, h: 1 };
 
-  const eased = () => easeInOutCubic((performance.now() - start) / TRANSITION_MS);
+  const eased = () => (reducedMotion() ? 1 : easeInOutCubic((performance.now() - start) / TRANSITION_MS));
 
   const rebuildGeometry = (nx: number, ny: number) => {
     const g = new THREE.PlaneGeometry(2, 2, nx - 1, ny - 1);
@@ -149,7 +152,7 @@ export function Surface(props: { node: UiNode }) {
     const h = HEIGHT;
     const p = [
       -1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, -1, 1, 0, -1, -1, 0, -1, -1, 0, -1, -1, 0, 1, // floor
-      -1, 0, -1, -1, h, -1, // vertical edge (z axis)
+      -1, 0, 1, -1, h, 1, // vertical edge (z axis), front-left so the surface never hides it
     ];
     frame3d.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
   };
@@ -164,7 +167,8 @@ export function Surface(props: { node: UiNode }) {
     const nx2 = displayResolution(s.nx), ny2 = displayResolution(s.ny);
     const z = resampleGrid(s.zs, s.nx, s.ny, nx2, ny2);
     const [lo, hi] = zRange(s.zs);
-    const scale = sequentialScale(lo, hi, currentTheme());
+    const scale = sequentialScale(lo, hi, theme());
+    (gridLines.material as THREE.LineBasicNodeMaterial).color.set(theme() === 'dark' ? 0xffffff : 0x1b1b1b);
     const colors = new Float32Array(nx2 * ny2 * 3);
     const c = new THREE.Color();
     for (let k = 0; k < z.length; k++) {
@@ -222,13 +226,13 @@ export function Surface(props: { node: UiNode }) {
     }
     const zt = ticks(b.zMin, b.zMax, 4);
     for (const v of zt.values) {
-      const p = project(-1.06, boxZ(v, b), -1.06);
+      const p = project(-1.08, boxZ(v, b), 1.08);
       if (p.visible) out.push({ x: p.x, y: p.y, text: formatNumber(v, s.z.format ?? 'num', zt.step), kind: 'tick' });
     }
     const titles: [string | undefined, [number, number, number]][] = [
       [s.x.label, [0, 0, 1.32]],
       [s.y.label, [1.34, 0, 0]],
-      [s.z.label, [-1.1, HEIGHT + 0.14, -1.1]],
+      [s.z.label, [-1.1, HEIGHT + 0.14, 1.1]],
     ];
     for (const [text, at] of titles) {
       if (!text) continue;
@@ -251,12 +255,13 @@ export function Surface(props: { node: UiNode }) {
     const moving = controls?.update() ?? false;
     renderer.render(scene, camera);
     updateLabels();
+    if (!drawn()) setDrawn(true);
     if (t < 1 || moving) requestFrame();
   };
 
   onMount(() => {
     try {
-      renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: true });
+      renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: true, forceWebGL: forceWebGL() });
     } catch (err) {
       setFailed(String(err));
       return;
@@ -305,6 +310,7 @@ export function Surface(props: { node: UiNode }) {
 
   createEffect(() => {
     spec();
+    theme();
     setData();
     setHover(null);
   });
@@ -329,7 +335,7 @@ export function Surface(props: { node: UiNode }) {
   const height = () => (typeof props.node.p.height === 'number' ? `${props.node.p.height}px` : undefined);
 
   return (
-    <section class="plot surface" style={{ height: height(), flex: height() ? 'none' : '1 1 0' }} data-testid="surface">
+    <section class="plot surface" style={{ height: height(), flex: height() ? 'none' : '1 1 0' }} data-testid="surface" data-ready={drawn() ? 'true' : undefined}>
       <Show when={title() || subtitle()}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>

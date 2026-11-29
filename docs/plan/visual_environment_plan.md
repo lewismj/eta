@@ -22,7 +22,7 @@ acceptance test. The final demo is an end-to-end run from compiled code.
 | Editor | VS Code (existing extension) | Familiar to users, and the debugger, LSP and webviews already exist |
 | Who serves the front end | **The Eta process itself**: local HTTP for the bundle plus a WebSocket for the protocol | Every host becomes a thin client, and VS Code is optional |
 | Hosts | System browser, VS Code webview panel, standalone window, then Jupyter | The browser engine hosts the app but does not limit how charts are drawn |
-| Standalone window | The `webview/webview` C/C++ library (WebView2 / WKWebView / WebKitGTK) | A small dependency, and it reuses the same bundle. No Electron. |
+| Standalone window | Microsoft Edge WebView2 directly (Windows only); the browser elsewhere | First-party SDK with regular releases, ships with Windows 10/11, reuses the same bundle. No Electron, no third-party wrapper. |
 | Where the UI runtime lives | Native stdlib module `packages/stdlib/native/ui`, exposed as `std.ui` | Ships with every `etai`, like `nng`. Works the same from the REPL, `.etac` and notebooks. Keeps presentation out of the driver. |
 | Application chrome | Ordinary web UI (HTML/CSS, a dock/layout library) | Nobody is impressed by a well-made dropdown. Don't write a widget toolkit. |
 | Front-end framework | SolidJS + TypeScript | It updates only the values that change, which matches applying patches to individual properties. It is small, and TanStack supports it. |
@@ -108,11 +108,9 @@ acceptance test. The final demo is an end-to-end run from compiled code.
   output), so front-end changes don't need an `etai` rebuild.
 - **How each host attaches:**
   - *Browser:* `etai app.etac --ui=browser` prints the URL and opens it.
-  - *Standalone window:* `etai app.etac --ui=window` opens a native window with the
-    `webview/webview` library pointed at the same URL. This is the demo mode. Each platform
-    deploys its web engine differently: WebView2 is built into Windows 11, but on Linux
-    WebKitGTK has weak WebGPU support, so it runs on the WebGL2 fallback. If the web engine is
-    missing, fall back to `--ui=browser` with a message.
+  - *Standalone window:* `etai app.etac --ui=window` opens a Win32 window hosting WebView2
+    pointed at the same URL. This is the demo mode. Windows only; on macOS and Linux, and on
+    Windows if the WebView2 runtime is missing, it falls back to `--ui=browser` with a message.
   - *VS Code:* the extension opens a webview panel that loads the same URL, using the webview
     `portMapping` option so it also works with remote and devcontainer setups. The extension
     no longer relays messages. It only discovers the URL (from the process output or the DAP
@@ -370,8 +368,8 @@ Then:
 
 ### Phase 6: Standalone demo from compiled code
 
-- `--ui=window` using the `webview/webview` library (WebView2 on Windows, WKWebView on macOS,
-  WebKitGTK on Linux), with the window title and size taken from `ui:window`.
+- `--ui=window` using WebView2 on Windows (the browser elsewhere), with the window title and
+  size taken from `ui:window`.
 - The front-end bundle is embedded in the release build of the native UI module, so no Node,
   npm or VS Code is needed at run time. The CMake build runs the front-end build (Vite) and
   embeds its output.
@@ -466,10 +464,12 @@ What was built, and where it differs from the sections above:
   It is upsampled with Catmull-Rom splines, using linearly extrapolated ghost points so the
   edges do not bend. Axis labels are HTML projected from 3D.
 - **Standalone window (Phase 6).** `etai app.eta --ui window` (or `ETA_UI=window`) opens a
-  webview/webview window (header-only; WebView2 on Windows). It is compiled only into the eta-ui
-  sidecar and registered through `window_hooks()`, so the other sidecars do not depend on it.
-  Closing the window ends `ui:run`. The CMake option `ETA_UI_WINDOW` is on for Windows and
-  macOS. Without it, `--ui window` falls back to the browser.
+  Win32 window hosting WebView2 (SDK fetched from NuGet, static loader, so no extra DLL). It is
+  compiled only into the eta-ui sidecar and registered through `window_hooks()`, so the other
+  sidecars do not depend on it. Closing the window ends `ui:run`. The CMake option
+  `ETA_UI_WINDOW` is on for Windows (MSVC) only. Without it, `--ui window` falls back to the
+  browser. `webview/webview` was dropped: no release since 0.12.0 (Sep 2024), which fails to
+  compile on MSVC 14.5x.
 - **The WWR demo** (`cookbook/ui/wwr/`) uses an analytic Hull–White one-factor Gaussian-copula
   model (`wwr-model.eta`), so every assumption change re-prices the 30-counterparty book
   interactively. Results are cached per assumption set, so selecting a counterparty re-renders
@@ -479,6 +479,30 @@ What was built, and where it differs from the sections above:
   - Eta: `std.ui` and `std.chart` tests, plus the WWR model tests.
   - C++: serializer and server tests, and end-to-end app tests that launch the real cookbook
     apps with `etai` and drive them over the WebSocket.
+
+## 7c. Implementation notes (themes, data tables, screenshot tests, demo)
+
+- **Themes.** The app chrome uses the Eta VS Code themes, with Eta Dark as the default. The
+  order of precedence is: the host's `?theme=` (VS Code passes the editor theme), then the
+  viewer's toggle, then the app's `'theme`, then dark. Data colours stay on the validated
+  palette. The themes' own `charts.*` colours fail the palette checks (too grey, adjacent
+  series too similar), while the palette passes every check on the Eta Dark surface. The dark
+  diverging midpoint uses the theme's neutral `#3a4048`, and both arms re-validate.
+- **Blending.** Plots output without colour-space conversion and use premultiplied alpha. Each
+  layer returns colour × alpha itself, because three only changes the blend function. Fills
+  therefore blend like CSS: before this fix, an 18% band rendered at about 60%, and turned cyan
+  on the light theme.
+- **VS Code.** Programs run from VS Code get `ETA_UI=none`. The debug tracker spots the
+  `eta-ui:` line and opens the app panel, which re-themes when the editor theme changes.
+  Console `newline` now flushes, so that line appears promptly even when output is redirected.
+- **Data tables.** `ui:data-table` accepts fact tables, association-list rows (DuckDB results)
+  and hash-map rows, and infers columns and number formats.
+- **Screenshot tests.** Playwright drives the installed Edge, on WebGL2/SwiftShader with reduced
+  motion. Each GPU view sets `data-ready` after its first frame. The tolerance is tight (0.01%
+  of pixels), because a 0.2% tolerance once hid a real axis move.
+- **Demo package.** `eta_ui_demo` compiles the WWR app to `demo/wwr/*.etac` and adds
+  `Run WWR Demo.cmd` and `run-wwr-demo.sh`. The launchers use the release's `bin/etai`, or the
+  build tree's. Releases already ship the front-end bundle inside `packages/stdlib/native/ui/web`.
 
 ## 8. Decision log
 

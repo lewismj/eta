@@ -23,5 +23,6 @@ export default defineConfig({
   // Unit tests cover pure logic (framing, scales, transitions): no DOM needed.
   test: {
     environment: 'node',
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 } as import('vite').UserConfig);

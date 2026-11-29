@@ -33,19 +33,33 @@ export function plotDomain(marks: Mark[], xs: AxisSpec, ys: AxisSpec, size: Size
     const n = Math.max(1, cats.length);
     return { x0, x1, y0: n - 0.5, y1: -0.5 };
   }
-  const [x0, x1] = axisDomain(e.x0, e.x1, xs, tickCountX(size.w));
   const [y0, y1] = axisDomain(e.y0, e.y1, ys, tickCountY(size.h));
+  // Series (lines/areas without scatter points) run edge to edge on x.
+  const series = marks.length > 0 && marks.every((m) => m.kind === 'line' || m.kind === 'area');
+  if (series && Number.isFinite(e.x0) && Number.isFinite(e.x1) && e.x1 > e.x0) {
+    return { x0: xs.min ?? e.x0, x1: xs.max ?? e.x1, y0, y1 };
+  }
+  const [x0, x1] = axisDomain(e.x0, e.x1, xs, tickCountX(size.w));
   return { x0, x1, y0, y1 };
 }
 
-/** Left margin wide enough for the longest category label (bars) or ticks. */
-export function leftMargin(marks: Mark[], hasYTitle: boolean): number {
+/** Approximate rendered width of tick text (11px tabular figures). */
+export function labelWidth(text: string): number {
+  return Math.ceil(text.length * 6.6);
+}
+
+/**
+ * Left margin wide enough for the longest category label (bars) or y tick
+ * label, plus room for the rotated y title.
+ */
+export function leftMargin(marks: Mark[], hasYTitle: boolean, yLabels: string[] = []): number {
   const cats = bandCategories(marks);
   if (cats) {
     const longest = cats.reduce((m, c) => Math.max(m, c.length), 0);
     return Math.min(180, Math.max(64, Math.round(longest * 6.8) + 18));
   }
-  return hasYTitle ? 68 : 52;
+  const widest = yLabels.reduce((m, l) => Math.max(m, labelWidth(l)), 0);
+  return Math.max(44, widest + 14 + (hasYTitle ? 20 : 0));
 }
 
 export interface Tick {
@@ -53,9 +67,19 @@ export interface Tick {
   label: string;
 }
 
-export function xTicks(target: Domain, size: Size, format: string): Tick[] {
-  const t = ticks(Math.min(target.x0, target.x1), Math.max(target.x0, target.x1), tickCountX(size.w));
-  return t.values.map((v) => ({ value: v, label: formatNumber(v, format, t.step) }));
+/**
+ * X ticks that fit: starts from the density for the width and thins out
+ * until the labels (plus a gap) fit across `plotWidth` (default: size.w).
+ */
+export function xTicks(target: Domain, size: Size, format: string, plotWidth = size.w): Tick[] {
+  const lo = Math.min(target.x0, target.x1), hi = Math.max(target.x0, target.x1);
+  for (let count = tickCountX(size.w); count >= 2; count--) {
+    const t = ticks(lo, hi, count);
+    const labels = t.values.map((v) => ({ value: v, label: formatNumber(v, format, t.step) }));
+    const need = labels.reduce((sum, l) => sum + labelWidth(l.label) + 18, 0);
+    if (need <= plotWidth || count === 2) return labels;
+  }
+  return [];
 }
 
 export function yTicks(target: Domain, size: Size, format: string, categories: string[] | null): Tick[] {

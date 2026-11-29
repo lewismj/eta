@@ -1,14 +1,22 @@
 ;;; stdlib/tests/ui.test.eta - Tests for std.ui and std.chart (no front end needed).
 
 (module ui.tests
-  (import std.test std.ui std.chart)
+  (import std.test std.ui std.chart std.fact_table)
   (begin
 
     (define test-parse-props-and-children
       (make-test
         "builders split properties from children"
         (lambda ()
-          (let ((n (ui:panel 'width 240 'title "P" (ui:text "a") (list (ui:text "b") (ui:text "c")) #f)))
+          (let ((n
+                  (ui:panel
+                    'width
+                    240
+                    'title
+                    "P"
+                    (ui:text "a")
+                    (list (ui:text "b") (ui:text "c"))
+                    #f)))
             (assert-equal 'panel (ui:node-type n))
             (assert-equal 240 (ui:prop n 'width))
             (assert-equal "P" (ui:prop n 'title))
@@ -68,11 +76,19 @@
       (make-test
         "chart:points extracts columns and maps selection back to rows"
         (lambda ()
-          (let* ((rows (list (hash-map 'id 10 'x 0.1 'y 0.2)
-                             (hash-map 'id 11 'x 0.3 'y 0.4)))
+          (let* ((rows (list (hash-map 'id 10 'x 0.1 'y 0.2) (hash-map 'id 11 'x 0.3 'y 0.4)))
                  (picked (vector #f))
-                 (pts (chart:points rows 'x 'x 'y 'y 'key 'id
-                                    'on-select (lambda (row) (vector-set! picked 0 row))))
+                 (pts
+                   (chart:points
+                     rows
+                     'x
+                     'x
+                     'y
+                     'y
+                     'key
+                     'id
+                     'on-select
+                     (lambda (row) (vector-set! picked 0 row))))
                  (r (ui:render pts))
                  (p (hash-map-ref (car r) "p"))
                  (handler (hash-map-ref (cdr r) "r#on-select")))
@@ -96,9 +112,7 @@
     ;; Helpers
     ;; ---------------------------------------------------------------
 
-    (defun raises? (thunk)
-      (let ((r (catch (begin (thunk) '%no-error))))
-        (not (eq? r '%no-error))))
+    (defun raises? (thunk) (let ((r (catch (begin (thunk) '%no-error)))) (not (eq? r '%no-error))))
 
     (defun wire-props (node) (hash-map-ref (car (ui:render node)) "p"))
     (defun handler-of (node prop) (hash-map-ref (cdr (ui:render node)) (string-append "r#" prop)))
@@ -112,8 +126,19 @@
         "ui:slider passes props and unwraps the value for its handler"
         (lambda ()
           (let* ((got (vector #f))
-                 (s (ui:slider "Correlation" 'min -1 'max 1 'step 0.05 'value 0.25
-                               'on-change (lambda (v) (vector-set! got 0 v))))
+                 (s
+                   (ui:slider
+                     "Correlation"
+                     'min
+                     -1
+                     'max
+                     1
+                     'step
+                     0.05
+                     'value
+                     0.25
+                     'on-change
+                     (lambda (v) (vector-set! got 0 v))))
                  (p (wire-props s)))
             (assert-equal "slider" (hash-map-ref (car (ui:render s)) "t"))
             (assert-equal "Correlation" (hash-map-ref p "label"))
@@ -133,8 +158,14 @@
         "ui:select normalises options and passes the chosen string"
         (lambda ()
           (let* ((got (vector #f))
-                 (s (ui:select "Driver" (list (cons "oil" "Oil") "fx") 'value "oil"
-                               'on-change (lambda (v) (vector-set! got 0 v))))
+                 (s
+                   (ui:select
+                     "Driver"
+                     (list (cons "oil" "Oil") "fx")
+                     'value
+                     "oil"
+                     'on-change
+                     (lambda (v) (vector-set! got 0 v))))
                  (opts (hash-map-ref (wire-props s) "options")))
             (assert-equal "oil" (car (car opts)))
             (assert-equal "Oil" (car (cdr (car opts))))
@@ -147,7 +178,13 @@
         "ui:toggle passes booleans through"
         (lambda ()
           (let* ((got (vector 'unset))
-                 (t (ui:toggle "Collateralised" 'value #t 'on-change (lambda (v) (vector-set! got 0 v)))))
+                 (t
+                   (ui:toggle
+                     "Collateralised"
+                     'value
+                     #t
+                     'on-change
+                     (lambda (v) (vector-set! got 0 v)))))
             (assert-equal #t (hash-map-ref (wire-props t) "value"))
             ((handler-of t "on-change") (hash-map "value" #f))
             (assert-equal #f (vector-ref got 0))))))
@@ -169,15 +206,23 @@
           (assert-true (raises? (lambda () (ui:field 42 'a)))))))
 
     (define rows3
-      (list (hash-map 'cp "CP-01" 'cva 1200.0)
-            (hash-map 'cp "CP-02" 'cva 900.0)
-            (hash-map 'cp "CP-03" 'cva 50.0)))
+      (list
+        (hash-map 'cp "CP-01" 'cva 1200.0)
+        (hash-map 'cp "CP-02" 'cva 900.0)
+        (hash-map 'cp "CP-03" 'cva 50.0)))
 
     (define test-table-columns
       (make-test
         "ui:table sends column metadata, column-major data and keys"
         (lambda ()
-          (let* ((t (ui:table rows3 '((cp "Counterparty") (cva "CVA" "int" "right")) 'key 'cp 'title "Book"))
+          (let* ((t
+                   (ui:table
+                     rows3
+                     '((cp "Counterparty") (cva "CVA" "int" "right"))
+                     'key
+                     'cp
+                     'title
+                     "Book"))
                  (p (wire-props t))
                  (cols (hash-map-ref p "columns"))
                  (data (hash-map-ref p "data")))
@@ -239,8 +284,16 @@
         "chart:bars pairs categories with values and reports the category"
         (lambda ()
           (let* ((got (vector #f))
-                 (b (chart:bars '("CP-01" "CP-02") '(1200 900) 'label "CVA" 'selected "CP-02"
-                                'on-select (lambda (c) (vector-set! got 0 c))))
+                 (b
+                   (chart:bars
+                     '("CP-01" "CP-02")
+                     '(1200 900)
+                     'label
+                     "CVA"
+                     'selected
+                     "CP-02"
+                     'on-select
+                     (lambda (c) (vector-set! got 0 c))))
                  (p (wire-props b)))
             (assert-equal "CP-02" (vector-ref (hash-map-ref p "categories") 1))
             (assert-equal "CP-02" (hash-map-ref p "selected"))
@@ -253,8 +306,13 @@
         "chart:heatmap flattens rows and passes row and column labels"
         (lambda ()
           (let* ((got (vector #f #f))
-                 (h (chart:heatmap '("CP-01" "CP-02") '("oil" "fx") '((0.5 -0.2) (2.9 0.1))
-                                   'on-select (lambda (r c) (vector-set! got 0 r) (vector-set! got 1 c))))
+                 (h
+                   (chart:heatmap
+                     '("CP-01" "CP-02")
+                     '("oil" "fx")
+                     '((0.5 -0.2) (2.9 0.1))
+                     'on-select
+                     (lambda (r c) (vector-set! got 0 r) (vector-set! got 1 c))))
                  (p (wire-props h))
                  (v (hash-map-ref p "values")))
             (assert-equal 4 (vector-length v))
@@ -274,6 +332,87 @@
             (assert-equal 6 (vector-length z))
             (assert-equal 5 (vector-ref z 5)))
           (assert-true (raises? (lambda () (chart:surface '(0 1) '(0 1) '((0 1)))))))))
+
+
+    ;; ---------------------------------------------------------------
+    ;; Data tables
+    ;; ---------------------------------------------------------------
+
+    (defun column-meta (p name)
+      (let
+        loop
+        ((cs (hash-map-ref p "columns")))
+        (cond ((null? cs) #f)
+          ((equal? (hash-map-ref (car cs) "key") name) (car cs))
+          (else (loop (cdr cs))))))
+
+    (define test-data-table-fact-table
+      (make-test
+        "ui:data-table renders a fact table with inferred formats"
+        (lambda ()
+          (let ((ft (make-fact-table 'cp 'trades 'cva)))
+            (fact-table-insert! ft "CP-01" 12 1200.5)
+            (fact-table-insert! ft "CP-02" 7 900.25)
+            (let* ((p (wire-props (ui:data-table ft 'key 'cp 'title "Book")))
+                   (data (hash-map-ref p "data")))
+              (assert-equal 3 (length (hash-map-ref p "columns")))
+              (assert-equal #f (hash-map-ref (column-meta p "cp") "format" #f))
+              (assert-equal "int" (hash-map-ref (column-meta p "trades") "format"))
+              (assert-equal "num" (hash-map-ref (column-meta p "cva") "format"))
+              (assert-equal "CP-02" (vector-ref (hash-map-ref data "cp") 1))
+              (assert-approx-equal 900.25 (vector-ref (hash-map-ref data "cva") 1) 1e-12)
+              (assert-equal "CP-01" (vector-ref (hash-map-ref p "keys") 0))
+              (assert-equal "Book" (hash-map-ref p "title")))))))
+
+    (define test-data-table-alist-rows
+      (make-test
+        "ui:data-table renders association-list rows (DuckDB results)"
+        (lambda ()
+          (let* ((rows
+                   (list
+                     (list (cons 'sector "Energy") (cons 'cva 10.5))
+                     (list (cons 'sector "Banks") (cons 'cva 3.0))))
+                 (got (vector #f))
+                 (t
+                   (ui:data-table
+                     rows
+                     'labels
+                     (list (cons 'cva "CVA"))
+                     'on-select
+                     (lambda (row) (vector-set! got 0 row))))
+                 (p (wire-props t)))
+            (assert-equal "sector" (hash-map-ref (car (hash-map-ref p "columns")) "key"))
+            (assert-equal "CVA" (hash-map-ref (column-meta p "cva") "label"))
+            (assert-equal "Banks" (vector-ref (hash-map-ref (hash-map-ref p "data") "sector") 1))
+            (assert-equal #f (hash-map-ref p "keys"))
+            ((handler-of t "on-select") (hash-map "index" 1))
+            (assert-equal "Banks" (cdr (assq 'sector (vector-ref got 0))))
+            (assert-approx-equal 3.0 (cdr (assq 'cva (vector-ref got 0))) 1e-12)))))
+
+    (define test-data-table-hash-rows-and-overrides
+      (make-test
+        "ui:data-table handles hash-map rows, column picking and format overrides"
+        (lambda ()
+          (let* ((rows (list (hash-map 'a 1 'b 2.5 'c "x") (hash-map 'a 2 'b 3.5 'c "y")))
+                 (p
+                   (wire-props (ui:data-table rows 'columns '(c b) 'formats (list (cons 'b "pct"))))))
+            (assert-equal 2 (length (hash-map-ref p "columns")))
+            (assert-equal "c" (hash-map-ref (car (hash-map-ref p "columns")) "key"))
+            (assert-equal "pct" (hash-map-ref (column-meta p "b") "format"))
+            (assert-equal #f (column-meta p "a"))))))
+
+    (define test-data-table-edge-cases
+      (make-test
+        "ui:data-table: empty sources, missing values and bad input"
+        (lambda ()
+          (assert-equal '() (hash-map-ref (wire-props (ui:data-table '())) "columns"))
+          (let ((p
+                  (wire-props
+                    (ui:data-table (list (list (cons 'v 1)) (list (cons 'v #f)) (list (cons 'v 3)))))))
+            (assert-equal "int" (hash-map-ref (column-meta p "v") "format")))
+          (assert-true (raises? (lambda () (ui:data-table 42))))
+          (assert-true
+            (raises? (lambda () (ui:data-table (list (list (cons 'a 1))) 'columns '(nope))))))))
 
     (define suite
       (make-group
@@ -297,6 +436,10 @@
           test-chart-area-and-band
           test-chart-bars
           test-chart-heatmap
-          test-chart-surface)))
+          test-chart-surface
+          test-data-table-fact-table
+          test-data-table-alist-rows
+          test-data-table-hash-rows-and-overrides
+          test-data-table-edge-cases)))
 
     (print-tap (run suite))))

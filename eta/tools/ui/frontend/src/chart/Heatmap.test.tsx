@@ -33,7 +33,7 @@ describe('Heatmap', () => {
   it('colours zero neutral and the extremes with the diverging poles', () => {
     render(() => <Heatmap node={node()} />);
     const cell = (r: number, c: number) => document.querySelector(`[data-row="${r}"][data-col="${c}"]`) as HTMLElement;
-    expect(cell(0, 2).style.background).toBe(rgb('#383835'));
+    expect(cell(0, 2).style.background).toBe(rgb('#3a4048'));
     expect(cell(1, 0).style.background).toBe(rgb('#e66767'));
   });
 

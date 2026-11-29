@@ -22,7 +22,22 @@ npm ci
 npm run build        # one-off build
 npm run dev          # rebuild on every change
 npm run typecheck
+npm test             # unit and component tests (Vitest, jsdom)
+npm run test:visual  # screenshot tests (Playwright, installed Edge)
 ```
+
+## Screenshot tests
+
+`visual/` renders fixture scenes (no Eta process) in headless Microsoft Edge
+with the WebGL2 backend on SwiftShader (`?renderer=webgl`) and reduced motion,
+so output is deterministic. Baselines live in `visual/__screenshots__`.
+After an intended visual change:
+
+```sh
+npm run test:visual -- --update-snapshots
+```
+
+and review the new images before committing them.
 
 ## Development loop
 

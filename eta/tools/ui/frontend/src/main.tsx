@@ -8,6 +8,7 @@ import { Connection, Message, Status } from './protocol';
 import type { UiNode } from './model';
 import { setSender, str } from './model';
 import { Children } from './nodes';
+import { applyTheme, hostControlsTheme, initTheme, initialTheme, theme, toggleTheme } from './theme';
 
 interface Toast {
   id: number;
@@ -36,10 +37,26 @@ function pushToast(title: string, message: string): void {
   setTimeout(() => setState('toasts', (ts) => ts.filter((t) => t.id !== id)), 9000);
 }
 
+initTheme();
+let appThemeApplied = false;
+
+function readStoredTheme(): string | null {
+  try {
+    return localStorage.getItem('eta-ui-theme');
+  } catch {
+    return null;
+  }
+}
+
 function onMessage(msg: Message): void {
   switch (msg.type) {
     case 'render': {
       const tree = msg.tree as UiNode;
+      // The app's own 'theme applies once, unless the host or viewer chose.
+      if (!appThemeApplied) {
+        appThemeApplied = true;
+        applyTheme(initialTheme(location.search, readStoredTheme(), tree.p.theme));
+      }
       // Keyed by node id so unchanged nodes keep their components (and the
       // charts keep their GPU state to animate from).
       setState('tree', reconcile(tree, { key: 'id', merge: true }));
@@ -54,11 +71,23 @@ function onMessage(msg: Message): void {
   }
 }
 
-const connection = Connection.fromLocation({
-  onMessage,
-  onStatus: (s) => setState('status', s),
-});
-setSender((m) => connection.send(m));
+declare global {
+  interface Window {
+    /** Test fixture: render these messages instead of connecting to Eta. */
+    __ETA_FIXTURE__?: Message[];
+  }
+}
+
+if (window.__ETA_FIXTURE__) {
+  setState('status', 'live');
+  for (const m of window.__ETA_FIXTURE__) onMessage(m);
+} else {
+  const connection = Connection.fromLocation({
+    onMessage,
+    onStatus: (s) => setState('status', s),
+  });
+  setSender((m) => connection.send(m));
+}
 
 const statusLabel: Record<Status, string> = {
   connecting: 'Connecting…',
@@ -77,6 +106,29 @@ function App() {
       <header class="app-header">
         <span class="app-title">{title()}</span>
         <span class="app-brand">Eta</span>
+        <Show when={!hostControlsTheme(location.search)}>
+          <button
+            type="button"
+            class="theme-toggle"
+            aria-label={theme() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme() === 'dark' ? 'Light theme' : 'Dark theme'}
+            onClick={toggleTheme}
+          >
+            <Show
+              when={theme() === 'dark'}
+              fallback={
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+                </svg>
+              }
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+              </svg>
+            </Show>
+          </button>
+        </Show>
         <span class="app-status" role="status">
           <span class={`status-dot ${state.status}`} />
           {statusLabel[state.status]}

@@ -12,7 +12,7 @@ import {
   Fn, attribute, clamp, dot, float, length, max, mix, positionGeometry, select, smoothstep, uniform, varying, vec2, vec3,
 } from 'three/tsl';
 import { CATEGORICAL } from '../color';
-import { FrameUniforms, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
+import { FrameUniforms, rawColor, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
 import type { LineMark } from '../marks';
 import { lerp } from '../scale';
 import { interleave, planLine } from '../geometry';
@@ -65,11 +65,13 @@ export class LineLayer {
     const cover = float(1).sub(smoothstep(half.sub(0.6), half.add(0.6), dist));
     const fade = mix(attribute('aAlpha', 'vec2').x, attribute('aAlpha', 'vec2').y, t);
 
+    const alpha = cover.mul(fade);
+    // Premultiplied output (see flatMaterial).
     this.material.colorNode = Fn(() => {
       clipToRect(u, vPixel);
-      return this.uColor;
+      return this.uColor.mul(alpha);
     })();
-    this.material.opacityNode = cover.mul(fade);
+    this.material.opacityNode = alpha;
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.frustumCulled = false;
@@ -77,7 +79,7 @@ export class LineLayer {
   }
 
   refreshColors(theme: 'dark' | 'light'): void {
-    this.uColor.value.set(CATEGORICAL[theme][this.slot]);
+    this.uColor.value.copy(rawColor(CATEGORICAL[theme][this.slot]));
   }
 
   /** Vertex positions at eased time `t` (null before the first update). */

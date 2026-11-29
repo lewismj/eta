@@ -177,6 +177,11 @@
                     "default": [],
                     "description": "Additional directories or executable paths searched for Eta binaries. Supports ${workspaceFolder} token."
                 },
+                "eta.ui.openInEditor": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Show std.ui apps (ui:run) in a VS Code panel beside the editor when a program is run from VS Code, instead of opening the system browser. The panel follows the editor's light/dark theme."
+                },
                 "eta.debug.autoShowHeap": {
                     "type": "boolean",
                     "default": false,

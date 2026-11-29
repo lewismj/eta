@@ -1,0 +1,16 @@
+#!/usr/bin/env sh
+# @DEMO_TITLE@ - launch the compiled Eta app in its own window
+# (falls back to the browser where native windows are not built).
+# Uses the Eta release this folder ships with (../../bin/etai), or the build
+# tree it was generated in.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ETAI="$HERE/../../bin/etai"
+if [ -x "$ETAI" ]; then
+  exec "$ETAI" --ui window "$HERE/@DEMO_MAIN@"
+fi
+ETAI="@ETAI_BUILD_PATH@"
+if [ -x "$ETAI" ]; then
+  exec "$ETAI" --ui window --path "@ETA_STDLIB_BUILD_DIR@" "$HERE/@DEMO_MAIN@"
+fi
+echo "Could not find etai. Install Eta or rebuild the demo." >&2
+exit 1

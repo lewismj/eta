@@ -729,3 +729,124 @@ loadable sidecar, the Eta smoke tests are green, and
       `scripts/check-unix-bundle.sh`) is green with the new
       artefact present.
 
+---
+
+## 13) Addendum — requirements from the verified WWR bound
+
+The [verified WWR bound plan](xva_wwr_verified_bound.md) is the first
+consumer that needs HiGHS at scale and needs its **duals**, not just
+its objective. This section adds what that requires. It is delivered
+as milestone **M2b** (§13.7), between M2 and M3, so the WWR work does
+not wait on MIP/QP.
+
+### 13.1 Problem shape
+
+The worst-case CVA is a transportation LP (WWR plan §2.1):
+
+| Size (paths × buckets) | Columns | Rows | Nonzeros |
+|---|---|---|---|
+| 200 × 21 | 4 200 | 221 | 8 400 |
+| 1 000 × 61 | 61 000 | 1 061 | 122 000 |
+| 5 000 × 61 | 305 000 | 5 061 | 610 000 |
+
+The dependence-budget variant adds 1–2 **dense** rows (one nonzero per
+column). All rows are equalities except the budget rows.
+
+### 13.2 Bulk model loading
+
+Building 305 000 columns through `add-var!` plus coefficient alists
+means hundreds of thousands of FFI crossings and alist allocations. Add
+one bulk primitive that crosses the boundary once:
+
+| Primitive | Arity | Description |
+|---|---|---|
+| `hi/model-pass-lp!` | 9 | `(model sense col-cost col-lo col-hi row-lo row-hi a-start a-index a-value)`, column-wise CSC; maps to `Highs::passModel(HighsLp)` |
+
+Eta side (`optim.highs`): `make-model-from-csc` taking the same
+vectors, returning a model usable with `solve`. Inputs are Eta vectors
+of numbers. In M0, confirm whether the sidecar SDK offers a packed
+double buffer; if it does, accept it as well to avoid per-element
+boxing.
+
+Gate: builder and bulk paths produce identical solutions on the 200 × 21
+instance, and the bulk build of 5 000 × 61 is recorded in the benchmark
+(§13.6 H4).
+
+### 13.3 Dual conventions (normative)
+
+HiGHS's raw dual sign depends on objective sense and row bound type.
+`optim.highs` normalises it so callers never need to know:
+
+1. `solution-duals` returns `yᵢ = ∂ objective / ∂ rhsᵢ` **in the
+   user's stated sense** (for `'max`, the increase in the max per unit
+   increase of the rhs). The sidecar applies any sign flip.
+2. `solution-reduced-costs` uses the same convention for column bounds.
+3. New accessor `solution-dual-status` returns `'feasible`,
+   `'infeasible` or `'none` (from `HighsInfo::dual_solution_status`).
+   `solution-duals` raises an error when the status is `'none`.
+4. Duals are returned **after postsolve**, so presolve may stay on.
+   This is tested explicitly (§13.6 H3), not assumed.
+
+### 13.4 Solver selection
+
+- Default `'solver = 'simplex` (dual simplex), which gives vertex
+  duals. That suits transportation problems.
+- If `'solver = 'ipm`, force `'run-crossover = 'on` whenever duals
+  are requested, so duals come from a basis.
+- Pass-through options needed: `'solver`, `'run-crossover`,
+  `'primal-feasibility-tolerance`, `'dual-feasibility-tolerance`,
+  `'threads`, `'time-limit`, `'random-seed`. M3's typed
+  `set-option!` covers these; M2b only needs them settable.
+
+### 13.5 Determinism and failure handling
+
+- Default `'threads = 1` and a fixed `'random-seed` (same rule as
+  §11.5) so duals are reproducible. The WWR plan requires a
+  byte-identical certificate per seed.
+- Every termination status is acceptable to the WWR consumer. Its
+  bound is valid for **any** dual vector (WWR plan §2.2), so on
+  `'time-limit` or `'iteration-limit` the caller takes whatever duals
+  are available (if `solution-dual-status` is not `'none`). Otherwise it
+  falls back to its subgradient `v`. The package itself only needs to
+  report status and duals faithfully. No special mode is required.
+
+### 13.6 Tests (added to §7)
+
+| # | Test | Pass condition |
+|---|---|---|
+| H1 | 3 × 3 transportation LP with hand-derived duals | objective and duals match to 1e-9 |
+| H2 | Builder vs `make-model-from-csc` on the 200 × 21 WWR instance | identical objective; duals equal up to the LP's dual degeneracy (compare objective of the recovered dual, not raw vectors) |
+| H3 | Same small LP in `'min` and `'max`, presolve on/off | `solution-duals` agrees with §13.3 in all four combinations |
+| H4 | Benchmark 1 000 × 61 and 5 000 × 61 (build + solve) | times recorded in the test log; regression gate set from the first measurement on CI hardware |
+| H5 | Determinism: solve twice, `'threads = 1` | bit-identical duals |
+| H6 | Cross-check vs `std.clpr` `clp:r-maximize` on 200 × 21 | objective parity to 1e-6 relative |
+
+### 13.7 Milestone M2b — Bulk load and duals (1.5 days)
+
+Depends on M2. Blocks WWR PR 3's "exact duals at scale" path, though
+the WWR work can proceed on its subgradient solver without it.
+
+1. `hi/model-pass-lp!` and `make-model-from-csc` (§13.2).
+2. Dual normalisation, `solution-dual-status`, and the crossover rule
+   (§13.3–13.4).
+3. Tests H1–H6.
+4. A short "Duals" subsection in `docs/stdlib/optim-highs.md` with the
+   convention from §13.3 and a transportation example.
+
+Gate: H1–H6 green. The WWR runner solves 1 000 × 61 through
+`optim.highs`, and the resulting bound passes the Lean check.
+
+### 13.8 Dependency vetting
+
+Before M0, confirm HiGHS's recent release cadence and API stability
+(the release history on GitHub since the pin in §4.1). Re-confirm that
+`v1.11.0` is still the right pin, or move to the latest stable release.
+Record the decision in §4.1.
+
+### 13.9 Acceptance checklist additions
+
+- [ ] `hi/model-pass-lp!` registered; `make-model-from-csc` exported.
+- [ ] `solution-dual-status` exported; §13.3 conventions documented.
+- [ ] Tests H1–H6 pass; H4 timings recorded.
+- [ ] §13.8 release-cadence check recorded in §4.1.
+

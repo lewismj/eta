@@ -7,7 +7,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, attribute, float, length, max, mix, positionGeometry, smoothstep, uniform, uv, varying, vec3 } from 'three/tsl';
 import { CATEGORICAL } from '../color';
-import { FrameUniforms, InstanceBuffer, clipToRect, cssColor, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
+import { FrameUniforms, rawColor, InstanceBuffer, clipToRect, cssColor, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
 import type { PointsMark } from '../marks';
 import { lerp } from '../scale';
 import { InstanceNow, planTransition } from '../transition';
@@ -66,11 +66,13 @@ export class PointsLayer {
 
     const dotColor = mix(this.uColor, vec3(1, 1, 1), sel.mul(0.18));
     const inRing = ring.div(outer.add(0.0001));
+    const alpha = max(outer, glow).mul(fade);
+    // Premultiplied output (see flatMaterial).
     this.material.colorNode = Fn(() => {
       clipToRect(u, vPixel, 24);
-      return mix(dotColor, this.uSurface, inRing);
+      return mix(dotColor, this.uSurface, inRing).mul(alpha);
     })();
-    this.material.opacityNode = max(outer, glow).mul(fade);
+    this.material.opacityNode = alpha;
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.frustumCulled = false;
@@ -78,7 +80,7 @@ export class PointsLayer {
   }
 
   refreshColors(theme: 'dark' | 'light'): void {
-    this.uColor.value.set(CATEGORICAL[theme][this.slot]);
+    this.uColor.value.copy(rawColor(CATEGORICAL[theme][this.slot]));
     this.uSurface.value.copy(cssColor('--surface-chart', theme === 'dark' ? '#1a1a19' : '#fcfcfb'));
   }
 

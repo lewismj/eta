@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from 'solid-js';
 import type { UiNode } from '../model';
 import { emitHandler } from '../model';
-import { currentTheme, seriesColor } from './color';
+import { seriesColor } from './color';
+import { theme } from '../theme';
 import { PlotEngine } from './engine';
 import { isFullX, panX, wheelFactor, zoomX } from './interact';
 import { bandCategories, legendEntries, parseMarks } from './marks';
@@ -45,6 +46,7 @@ export function Plot(props: { node: UiNode }) {
   const [tip, setTip] = createSignal<TipState | null>(null);
   const [cross, setCross] = createSignal<Crosshair | null>(null);
   const [failed, setFailed] = createSignal<string | null>(null);
+  const [ready, setReady] = createSignal(false);
 
   const xSpec = createMemo(() => axisSpec(props.node.p.x));
   const ySpec = createMemo(() => axisSpec(props.node.p.y));
@@ -52,8 +54,9 @@ export function Plot(props: { node: UiNode }) {
   const categories = createMemo(() => bandCategories(marks()));
   const full = createMemo(() => plotDomain(marks(), xSpec(), ySpec(), size()));
   const target = () => view() ?? full();
+  const yLabels = createMemo(() => yTicks(target(), size(), ySpec().format ?? 'num', categories()).map((k) => k.label));
   const margins = createMemo(() => ({
-    left: leftMargin(marks(), !!ySpec().label),
+    left: leftMargin(marks(), !!ySpec().label, yLabels()),
     right: 16,
     top: 10,
     bottom: xSpec().label ? 40 : 28,
@@ -70,6 +73,7 @@ export function Plot(props: { node: UiNode }) {
     }
     engine.init.catch((err) => setFailed(`GPU rendering unavailable: ${err}`));
     engine.onFrame = (d) => setDomain(d);
+    engine.onFirstFrame = () => setReady(true);
 
     const ro = new ResizeObserver(() => {
       const r = area.getBoundingClientRect();
@@ -78,19 +82,15 @@ export function Plot(props: { node: UiNode }) {
     });
     ro.observe(area);
 
-    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
-    const onScheme = () => engine?.setTheme(currentTheme());
-    scheme.addEventListener('change', onScheme);
-
     onCleanup(() => {
       ro.disconnect();
-      scheme.removeEventListener('change', onScheme);
       engine?.dispose();
       engine = null;
     });
   });
 
   createEffect(() => engine?.setMargins(margins()));
+  createEffect(() => engine?.setTheme(theme()));
 
   // New data (or a new full domain): retarget marks, keep any zoom window.
   createEffect(on([marks, full], ([ms, f]) => {
@@ -114,7 +114,8 @@ export function Plot(props: { node: UiNode }) {
     const lo = Math.min(a, b), hi = Math.max(a, b), eps = (hi - lo) * 1e-6;
     return v >= lo - eps && v <= hi + eps;
   };
-  const xTickList = createMemo(() => xTicks(target(), size(), xSpec().format ?? 'num'));
+  const xTickList = createMemo(() =>
+    xTicks(target(), size(), xSpec().format ?? 'num', size().w - margins().left - margins().right));
   const yTickList = createMemo(() => yTicks(target(), size(), ySpec().format ?? 'num', categories()));
   const visibleX = () => xTickList().filter((t) => inside(t.value, domain().x0, domain().x1));
   const visibleY = () => yTickList().filter((t) => inside(t.value, domain().y0, domain().y1));
@@ -239,6 +240,8 @@ export function Plot(props: { node: UiNode }) {
 
   const title = () => (typeof props.node.p.title === 'string' ? props.node.p.title : '');
   const subtitle = () => (typeof props.node.p.subtitle === 'string' ? props.node.p.subtitle : '');
+  // Fixed-height plots (explicit 'height, or bars sized by row count) keep
+  // their height in a column and fill the width in a row (see theme.css).
   const style = () => {
     const s: Record<string, string> = {};
     const cats = categories();
@@ -246,12 +249,12 @@ export function Plot(props: { node: UiNode }) {
     else if (cats) s.height = `${cats.length * ROW_HEIGHT + 90}px`;
     if (typeof props.node.p.flex === 'number') s.flex = props.node.p.flex === 0 ? 'none' : `${props.node.p.flex} 1 0`;
     else if (!s.height) s.flex = '1 1 0';
-    else s.flex = 'none';
     return s;
   };
+  const fixedHeight = () => typeof props.node.p.height === 'number' || !!categories();
 
   return (
-    <section class="plot" style={style()} data-testid="plot">
+    <section class={fixedHeight() ? 'plot fixed-height' : 'plot'} style={style()} data-testid="plot" data-ready={ready() ? 'true' : undefined}>
       <Show when={title() || subtitle() || legend().length > 1}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>
@@ -261,7 +264,7 @@ export function Plot(props: { node: UiNode }) {
               <For each={legend()}>
                 {(e) => (
                   <li class="legend-item">
-                    <span class="legend-swatch" style={{ background: seriesColor(e.slot, currentTheme()) }} />
+                    <span class="legend-swatch" style={{ background: seriesColor(e.slot, theme()) }} />
                     {e.label}
                   </li>
                 )}
@@ -335,7 +338,7 @@ export function Plot(props: { node: UiNode }) {
             {(c) => (
               <For each={c().dots}>
                 {(d) => (
-                  <span class="crosshair-dot" style={{ left: `${c().px}px`, top: `${d.py}px`, background: seriesColor(d.slot, currentTheme()) }} />
+                  <span class="crosshair-dot" style={{ left: `${c().px}px`, top: `${d.py}px`, background: seriesColor(d.slot, theme()) }} />
                 )}
               </For>
             )}
@@ -349,7 +352,7 @@ export function Plot(props: { node: UiNode }) {
             <div class="tooltip" style={tipStyle()} role="tooltip">
               <div class="tooltip-title">
                 <Show when={t().content.slot !== undefined}>
-                  <span class="tooltip-swatch" style={{ background: seriesColor(t().content.slot ?? 0, currentTheme()) }} />
+                  <span class="tooltip-swatch" style={{ background: seriesColor(t().content.slot ?? 0, theme()) }} />
                 </Show>
                 {t().content.title}
               </div>
@@ -358,7 +361,7 @@ export function Plot(props: { node: UiNode }) {
                   <div class="tooltip-row">
                     <span>
                       <Show when={r.slot !== undefined}>
-                        <span class="tooltip-swatch inline" style={{ background: seriesColor(r.slot ?? 0, currentTheme()) }} />
+                        <span class="tooltip-swatch inline" style={{ background: seriesColor(r.slot ?? 0, theme()) }} />
                       </Show>
                       {r.label}
                     </span>

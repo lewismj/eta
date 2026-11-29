@@ -15,6 +15,11 @@ describe('formatNumber', () => {
     expect(formatNumber(-0.02, 'pct', 0.01)).toBe('−2%');
     expect(formatNumber(-1e-15, 'num', 0.1)).toBe('0.0');
   });
+  it('puts the minus sign before the currency symbol', () => {
+    expect(formatNumber(-50000, 'usd', 50000)).toBe('−$50,000');
+    expect(formatNumber(1234.4, 'usd')).toBe('$1,234');
+    expect(formatNumber(-0.0001, 'usd', 1)).toBe('$0');
+  });
   it('shows a dash for missing values', () => {
     expect(formatNumber(NaN)).toBe('–');
     expect(formatNumber(Infinity)).toBe('–');

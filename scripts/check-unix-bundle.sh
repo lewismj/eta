@@ -107,6 +107,7 @@ required_sidecar_manifests=(
     stdlib/native/torch/eta.toml
     stdlib/native/nng/eta.toml
     stdlib/native/ui/eta.toml
+    stdlib/native/ui/web/index.html
 )
 missing_sidecar_manifests=()
 for manifest in "${required_sidecar_manifests[@]}"; do

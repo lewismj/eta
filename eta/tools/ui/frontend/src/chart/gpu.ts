@@ -60,16 +60,38 @@ export function clipToRect(u: FrameUniforms, pixel: N, pad = 0): void {
   );
 }
 
-export function cssColor(name: string, fallback: string): THREE.Color {
-  if (typeof document === 'undefined') return new THREE.Color(fallback);
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return new THREE.Color(v || fallback);
+/**
+ * A colour passed through to the screen unchanged. Plot rendering outputs
+ * without colour-space conversion (see PlotEngine), so blending happens on
+ * display values exactly like CSS: an 18% fill looks like 18%, and a hex
+ * from the palette appears as that hex.
+ */
+export function rawColor(hex: string): THREE.Color {
+  const c = new THREE.Color();
+  const h = hex.trim().replace('#', '');
+  const full = h.length === 3 ? h.split('').map((x) => x + x).join('') : h;
+  const n = parseInt(full.slice(0, 6), 16);
+  if (Number.isNaN(n)) return c.setRGB(0, 0, 0, THREE.LinearSRGBColorSpace);
+  return c.setRGB(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, THREE.LinearSRGBColorSpace);
 }
 
-/** A transparent, depth-free basic node material (2D overlay drawing). */
+export function cssColor(name: string, fallback: string): THREE.Color {
+  if (typeof document === 'undefined') return rawColor(fallback);
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return rawColor(v.startsWith('#') ? v : fallback);
+}
+
+/**
+ * A transparent, depth-free basic node material (2D overlay drawing).
+ * Premultiplied alpha keeps translucent marks correct on the transparent
+ * canvas (otherwise they brighten, e.g. a blue band turns cyan on light).
+ * three only switches the blend function for this flag, so every layer's
+ * colorNode must return colour * alpha itself.
+ */
 export function flatMaterial(): THREE.MeshBasicNodeMaterial {
   const m = new THREE.MeshBasicNodeMaterial();
   m.transparent = true;
+  m.premultipliedAlpha = true;
   m.depthWrite = false;
   m.depthTest = false;
   return m;

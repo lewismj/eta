@@ -23,8 +23,10 @@ and re-renders when the state changes.
 ```
 
 Run it with `etai counter.eta`. The page opens in the browser; `--ui window`
-opens a standalone window instead, and `--ui none` only prints the URL (for
-VS Code's *Eta: Open App* command, tests and remote use).
+opens a standalone window instead (Windows, using Microsoft Edge WebView2; on
+other platforms it falls back to the browser), and `--ui none` only prints the
+URL (for tests and remote use). Run from VS Code, the app opens in a panel beside the
+editor (setting `eta.ui.openInEditor`); *Eta: Open App* reopens it.
 
 ## Writing elements
 
@@ -67,6 +69,29 @@ table. `columns` is a list of specs: a field symbol, or
 anything readable with accessor procedures (see `ui:field`). Props: `'key`
 (field identifying rows), `'selected` (a key), `'on-select` (called with the
 original row), `'title`, `'height`.
+
+## Tables from data
+
+`(ui:data-table source . props)` renders data directly: a **fact table**, a
+list of **association-list rows** (what `duckdb:query` returns) or a list of
+**hash maps**. Columns and number formats are inferred (all integers: `"int"`,
+all numbers: `"num"`, otherwise text). Props: `'columns` (names to show, in
+order), `'labels` and `'formats` (alists from column name), `'key`,
+`'selected`, `'on-select` (called with the row as an alist), `'title`,
+`'height`.
+
+```scheme
+(ui:data-table (duckdb:query conn "select sector, sum(cva) as cva from book group by 1")
+  'labels '((cva . "CVA")) 'formats '((cva . "usd")) 'title "CVA by sector")
+```
+
+## Themes
+
+Apps use the Eta VS Code themes: **Eta Dark** by default, or **Eta Light**.
+`(ui:window title 'theme "light" ...)` sets an app's default. Viewers can
+switch with the header toggle (remembered per browser). In VS Code the panel
+follows the editor's theme. Chart data colours always come from the
+validated palette.
 
 ## State and events
 

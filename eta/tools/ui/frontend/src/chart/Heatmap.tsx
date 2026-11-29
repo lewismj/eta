@@ -2,7 +2,7 @@ import { For, Index, Show, createMemo, createSignal } from 'solid-js';
 import type { UiNode } from '../model';
 import { emitHandler, isHandler } from '../model';
 import { formatNumber } from '../format';
-import { currentTheme } from './color';
+import { theme } from '../theme';
 import {
   cellColor, cellInk, heatmapScale, legendGradient, legendTicks, parseHeatmap, validateHeatmap, valueAt,
 } from './heatmapModel';
@@ -23,7 +23,7 @@ export function Heatmap(props: { node: UiNode }) {
   let grid!: HTMLDivElement;
   const spec = createMemo(() => parseHeatmap(props.node.p as Record<string, unknown>));
   const problem = createMemo(() => validateHeatmap(spec()));
-  const scale = createMemo(() => heatmapScale(spec(), currentTheme()));
+  const scale = createMemo(() => heatmapScale(spec(), theme()));
   const [hover, setHover] = createSignal<Hover | null>(null);
   const handler = () => {
     const h = props.node.p['on-select'];
@@ -47,7 +47,7 @@ export function Heatmap(props: { node: UiNode }) {
   const subtitle = () => (typeof props.node.p.subtitle === 'string' ? props.node.p.subtitle : '');
 
   return (
-    <section class="plot heatmap" style={{ flex: 'none' }} data-testid="heatmap">
+    <section class="plot heatmap fixed-height" data-testid="heatmap">
       <Show when={title() || subtitle()}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>

@@ -15,7 +15,7 @@ entry = "eta_register_lgbm_extension_v1"
 [[native.targets]]
 triple = "x86_64-pc-windows-msvc"
 artifact = "libs/amd64/eta_lightgbm.dll"
-sha256 = "b8def45dd52f30f0210cab02d0e95bf51235e0bb5450e8ecd35fd74c46dc5060"
+sha256 = "969ba0db74613b419e4b4e074437f9c0d1ca57f9e467f28e0c407dcd4dfb2e5f"
 
 [[native.targets]]
 triple = "x86_64-unknown-linux-gnu"

@@ -49,8 +49,12 @@ export function formatNumber(v: number, kind: FormatKind = 'num', step?: number)
     decimals = a >= 1000 ? 0 : a >= 100 ? 1 : a >= 1 ? 2 : a === 0 ? 0 : 3;
   }
   const prefix = kind === 'usd' ? '$' : '';
-  const body = grouped(decimals).format(Math.abs(x) < 1e-12 ? 0 : x);
-  return prefix + body.replace('-', '−') + suffixFor(kind);
+  const shown = Math.abs(x) < 1e-12 ? 0 : x;
+  const body = grouped(decimals).format(Math.abs(shown));
+  // A true minus sign, before any currency symbol: −$50,000. Values that
+  // round to zero print without a sign.
+  const sign = shown < 0 && body.replace(/[0.,]/g, '') !== '' ? '−' : '';
+  return sign + prefix + body + suffixFor(kind);
 }
 
 export function formatValue(v: unknown, kind?: FormatKind): string {

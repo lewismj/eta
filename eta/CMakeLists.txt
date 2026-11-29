@@ -294,41 +294,88 @@ eta_add_stdlib_native_sidecar(eta_torch_sidecar eta_torch torch)
 eta_add_stdlib_native_sidecar(eta_nng_sidecar eta_nng nng)
 eta_add_stdlib_native_sidecar(eta_ui_sidecar eta_ui ui)
 
-# std.ui standalone window (`etai app.eta --ui window`) via webview/webview
-# (header-only). Windows uses WebView2 (SDK headers fetched at configure);
-# Linux would need WebKitGTK development packages, so the default is on for
-# Windows and macOS only. Without it, --ui window falls back to the browser.
-if(WIN32 OR APPLE)
+# std.ui standalone window (`etai app.eta --ui window`): Windows only, a Win32
+# window hosting Microsoft Edge WebView2 (runtime ships with Windows 10/11).
+# Only the WebView2 SDK is fetched (headers + static loader, so there is no
+# loader DLL to ship). Elsewhere `--ui window` falls back to the browser.
+if(WIN32 AND MSVC)
     set(_eta_ui_window_default ON)
 else()
     set(_eta_ui_window_default OFF)
 endif()
-option(ETA_UI_WINDOW "Build native window support for std.ui (webview/webview)" ${_eta_ui_window_default})
+option(ETA_UI_WINDOW "Build the native std.ui window (WebView2, Windows only)" ${_eta_ui_window_default})
+if(ETA_UI_WINDOW AND NOT (WIN32 AND MSVC))
+    message(WARNING "ETA_UI_WINDOW needs Windows with MSVC; disabling it")
+    set(ETA_UI_WINDOW OFF CACHE BOOL "" FORCE)
+endif()
 if(ETA_UI_WINDOW)
     include(FetchContent)
-    set(WEBVIEW_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_BUILD_STATIC_LIBRARY OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_INSTALL_DOCS OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_INSTALL_TARGETS OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_ENABLE_CHECKS OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_ENABLE_PACKAGING OFF CACHE BOOL "" FORCE)
-    set(WEBVIEW_USE_COMPAT_MINGW OFF CACHE BOOL "" FORCE)
+    set(ETA_WEBVIEW2_SDK_VERSION "1.0.4314.35" CACHE STRING "Microsoft.Web.WebView2 NuGet SDK version")
     FetchContent_Declare(
-        webview
-        GIT_REPOSITORY https://github.com/webview/webview.git
-        GIT_TAG        0.12.0
-        GIT_SHALLOW    TRUE
-        EXCLUDE_FROM_ALL
-        SYSTEM
+        microsoft_web_webview2
+        URL      "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${ETA_WEBVIEW2_SDK_VERSION}/microsoft.web.webview2.${ETA_WEBVIEW2_SDK_VERSION}.nupkg"
+        URL_HASH SHA256=90778deb1b77e36292828b4b5833c9255c27533f40e0ddd55891ae718944edc4
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        DOWNLOAD_NAME "microsoft.web.webview2.${ETA_WEBVIEW2_SDK_VERSION}.zip"
     )
-    FetchContent_MakeAvailable(webview)
+    FetchContent_MakeAvailable(microsoft_web_webview2)
+    set(_eta_wv2 "${microsoft_web_webview2_SOURCE_DIR}/build/native")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
+        set(_eta_wv2_arch arm64)
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(_eta_wv2_arch x64)
+    else()
+        set(_eta_wv2_arch x86)
+    endif()
     target_sources(eta_ui_sidecar PRIVATE "${ETA_STDLIB_NATIVE_UI_SRC_DIR}/eta/ui/ui_window.cpp")
-    target_link_libraries(eta_ui_sidecar PRIVATE webview::core)
-    target_compile_definitions(eta_ui_sidecar PRIVATE ETA_UI_HAS_WINDOW=1)
+    target_include_directories(eta_ui_sidecar SYSTEM PRIVATE "${_eta_wv2}/include")
+    target_link_libraries(eta_ui_sidecar PRIVATE
+        "${_eta_wv2}/${_eta_wv2_arch}/WebView2LoaderStatic.lib"
+        advapi32 ole32 shell32 shlwapi user32 version)
+    target_compile_definitions(eta_ui_sidecar PRIVATE ETA_UI_HAS_WINDOW=1 _WIN32_WINNT=0x0A00)
 endif()
+
+# std.ui demo package: the wrong-way-risk explorer compiled to .etac with
+# one-click launchers (demo/wwr). `cmake --build <dir> --target eta_ui_demo`;
+# also installed with releases under <prefix>/demo/wwr.
+set(ETA_UI_DEMO_SRC "${ETA_REPO_ROOT_DIR}/cookbook/ui/wwr")
+set(ETA_UI_DEMO_OUT "${CMAKE_BINARY_DIR}/demo/wwr")
+set(ETA_UI_DEMO_TEMPLATES "${ETA_LAYOUT_ROOT_DIR}/tools/ui/demo")
+add_custom_command(
+    OUTPUT "${ETA_UI_DEMO_OUT}/wwr.etac" "${ETA_UI_DEMO_OUT}/wwr-model.etac"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${ETA_UI_DEMO_OUT}"
+    COMMAND $<TARGET_FILE:etac> --path "${ETA_STDLIB_SOURCE_DIR}" -O --no-debug
+            "${ETA_UI_DEMO_SRC}/wwr-model.eta" -o "${ETA_UI_DEMO_OUT}/wwr-model.etac"
+    COMMAND $<TARGET_FILE:etac> --path "${ETA_STDLIB_SOURCE_DIR}" -O --no-debug
+            "${ETA_UI_DEMO_SRC}/wwr.eta" -o "${ETA_UI_DEMO_OUT}/wwr.etac"
+    WORKING_DIRECTORY "${ETA_UI_DEMO_SRC}"
+    DEPENDS etac eta_stdlib_etac eta_ui_sidecar
+            "${ETA_UI_DEMO_SRC}/wwr.eta" "${ETA_UI_DEMO_SRC}/wwr-model.eta"
+    COMMENT "Compiling the std.ui wrong-way-risk demo"
+    VERBATIM)
+set(DEMO_TITLE "Eta - Wrong-way risk explorer")
+set(DEMO_MAIN "wwr.etac")
+set(ETA_STDLIB_BUILD_DIR "${ETA_STDLIB_SOURCE_DIR}")
+if(WIN32)
+    file(TO_NATIVE_PATH "${ETA_STDLIB_SOURCE_DIR}" ETA_STDLIB_BUILD_DIR)
+endif()
+set(_eta_demo_launchers)
+foreach(_cfg_ext IN ITEMS cmd sh)
+    set(_eta_demo_name "Run WWR Demo.${_cfg_ext}")
+    if(_cfg_ext STREQUAL "sh")
+        set(_eta_demo_name "run-wwr-demo.sh")
+    endif()
+    # The etai path differs per generator configuration, so generate at build time.
+    set(ETAI_BUILD_PATH "$<TARGET_FILE:etai>")
+    configure_file("${ETA_UI_DEMO_TEMPLATES}/run-demo.${_cfg_ext}.in"
+                   "${CMAKE_BINARY_DIR}/demo-templates/${_eta_demo_name}.in" @ONLY)
+    file(GENERATE OUTPUT "${ETA_UI_DEMO_OUT}/${_eta_demo_name}"
+                  INPUT "${CMAKE_BINARY_DIR}/demo-templates/${_eta_demo_name}.in")
+    list(APPEND _eta_demo_launchers "${ETA_UI_DEMO_OUT}/${_eta_demo_name}")
+endforeach()
+add_custom_target(eta_ui_demo ALL DEPENDS "${ETA_UI_DEMO_OUT}/wwr.etac" "${ETA_UI_DEMO_OUT}/wwr-model.etac")
+install(DIRECTORY "${CMAKE_BINARY_DIR}/demo/" DESTINATION demo OPTIONAL
+        PATTERN "*.sh" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 
 # std.ui front end: a Vite/TypeScript bundle written into the eta-ui sidecar
 # package (packages/stdlib/native/ui/web) so it ships with the runtime.
@@ -362,6 +409,15 @@ if(ETA_BUILD_UI_FRONTEND)
             VERBATIM)
         add_custom_target(eta_ui_frontend ALL DEPENDS "${ETA_UI_FRONTEND_STAMP}")
         add_dependencies(eta_ui_sidecar eta_ui_frontend)
+        # Front-end unit tests (Vitest) and screenshot tests (Playwright,
+        # installed Microsoft Edge, label "visual": ctest -L visual).
+        add_test(NAME eta_ui_frontend_unit_tests
+                 COMMAND "${ETA_NPM_EXECUTABLE}" run test
+                 WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}")
+        add_test(NAME eta_ui_visual_tests
+                 COMMAND "${ETA_NPM_EXECUTABLE}" run test:visual
+                 WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}")
+        set_tests_properties(eta_ui_visual_tests PROPERTIES LABELS "visual")
     else()
         message(WARNING "npm not found: the std.ui front end will not be built. "
                         "Install Node.js or set -DETA_BUILD_UI_FRONTEND=OFF.")

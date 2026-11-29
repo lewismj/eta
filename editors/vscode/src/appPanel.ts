@@ -14,9 +14,27 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { Disposable, Uri, ViewColumn, WebviewPanel, env, window } from 'vscode';
+import { ColorThemeKind, Disposable, Uri, ViewColumn, WebviewPanel, env, window } from 'vscode';
 
-interface AppEntry {
+/** 'light' or 'dark' to match the active VS Code colour theme. */
+export function editorTheme(kind: ColorThemeKind = window.activeColorTheme.kind): 'light' | 'dark' {
+    return kind === ColorThemeKind.Light || kind === ColorThemeKind.HighContrastLight ? 'light' : 'dark';
+}
+
+/** Add (or replace) the theme parameter on an app URL. */
+export function withTheme(url: string, theme: 'light' | 'dark'): string {
+    const u = new URL(url);
+    u.searchParams.set('theme', theme);
+    return u.toString();
+}
+
+/** First std.ui URL announced in program output, e.g. "eta-ui: http://127.0.0.1:1234/?t=ab12". */
+export function findAppUrl(text: string): string | null {
+    const m = /eta-ui: (http:\/\/127\.0\.0\.1:\d+\/\?t=[0-9a-f]+)/.exec(text);
+    return m ? m[1] : null;
+}
+
+export interface AppEntry {
     id: string;
     url: string;
     modified: number;
@@ -58,24 +76,44 @@ export class EtaAppPanel {
     private static panels = new Map<string, EtaAppPanel>();
     private readonly disposables: Disposable[] = [];
 
+    private url = '';
+
     private constructor(private readonly panel: WebviewPanel, private readonly appId: string) {
         this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
     }
 
-    static async show(app: AppEntry): Promise<void> {
+    /** Re-load every open app panel with the current editor theme. */
+    static async refreshThemes(): Promise<void> {
+        for (const p of EtaAppPanel.panels.values()) await p.load(p.url);
+    }
+
+    private async load(url: string): Promise<void> {
+        this.url = url;
+        const external = await env.asExternalUri(Uri.parse(withTheme(url, editorTheme())));
+        this.panel.webview.html = EtaAppPanel.html(external.toString(true));
+    }
+
+    static async show(app: AppEntry, preserveFocus = false): Promise<void> {
         const existing = EtaAppPanel.panels.get(app.id);
-        const external = await env.asExternalUri(Uri.parse(app.url));
         if (existing) {
-            existing.panel.webview.html = EtaAppPanel.html(external.toString(true));
-            existing.panel.reveal(ViewColumn.Beside);
+            if (existing.url !== app.url) await existing.load(app.url);
+            existing.panel.reveal(ViewColumn.Beside, preserveFocus);
             return;
         }
-        const panel = window.createWebviewPanel('etaApp', `Eta: ${app.id}`, ViewColumn.Beside, {
+        const panel = window.createWebviewPanel('etaApp', `Eta: ${app.id}`, { viewColumn: ViewColumn.Beside, preserveFocus }, {
             enableScripts: true,
             retainContextWhenHidden: true,
         });
-        panel.webview.html = EtaAppPanel.html(external.toString(true));
-        EtaAppPanel.panels.set(app.id, new EtaAppPanel(panel, app.id));
+        const created = new EtaAppPanel(panel, app.id);
+        EtaAppPanel.panels.set(app.id, created);
+        await created.load(app.url);
+    }
+
+    /** Open (or retarget) the panel for a URL seen in program output. */
+    static async showUrl(url: string): Promise<void> {
+        // Panels are keyed by port: an app keeps its port across reruns.
+        const port = new URL(url).port;
+        await EtaAppPanel.show({ id: `127.0.0.1:${port}`, url, modified: Date.now() }, true);
     }
 
     private static html(src: string): string {

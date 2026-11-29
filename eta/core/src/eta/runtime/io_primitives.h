@@ -10,6 +10,7 @@
 #include "eta/runtime/memory/heap.h"
 #include "eta/runtime/memory/intern_table.h"
 #include "eta/runtime/nanbox.h"
+#include "eta/runtime/port.h"
 #include "eta/runtime/types/types.h"
 #include "eta/runtime/value_formatter.h"
 #include "eta/runtime/vm/vm.h"
@@ -96,6 +97,14 @@ inline void register_io_primitives(BuiltinEnvironment& env, Heap& heap, InternTa
 
         auto result = (*port_obj)->port->write_string("\n");
         if (!result) return std::unexpected(result.error());
+
+        /// Console output is line-buffered: flush on newline so output
+        /// appears promptly even when stdout is redirected (pipes, IDEs,
+        /// tools that watch for a line such as std.ui's URL).
+        if (dynamic_cast<ConsolePort*>((*port_obj)->port.get()) != nullptr) {
+            auto flushed = (*port_obj)->port->flush();
+            if (!flushed) return std::unexpected(flushed.error());
+        }
 
         return nanbox::Nil;
     });

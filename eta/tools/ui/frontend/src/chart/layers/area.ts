@@ -7,7 +7,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, attribute, float, mix, pow, uniform, varying, vec3 } from 'three/tsl';
 import { CATEGORICAL } from '../color';
-import { FrameUniforms, clipToRect, dataToPixel, flatMaterial } from '../gpu';
+import { FrameUniforms, rawColor, clipToRect, dataToPixel, flatMaterial } from '../gpu';
 import type { AreaMark } from '../marks';
 import { lerp } from '../scale';
 import { areaTriangles, planArea } from '../geometry';
@@ -35,11 +35,13 @@ export class AreaLayer {
     const fade = mix(alphaPair.x, alphaPair.y, t);
     // Gradient: strongest at the upper edge, fading to ~10% at the lower one.
     const ramp = mix(float(1), float(0.08).add(pow(v, 1.3).mul(0.92)), this.uGradient);
+    const alpha = this.uOpacity.mul(ramp).mul(fade);
+    // Premultiplied output (see flatMaterial).
     this.material.colorNode = Fn(() => {
       clipToRect(u, vPixel);
-      return this.uColor;
+      return this.uColor.mul(alpha);
     })();
-    this.material.opacityNode = this.uOpacity.mul(ramp).mul(fade);
+    this.material.opacityNode = alpha;
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 1;
@@ -57,7 +59,7 @@ export class AreaLayer {
   }
 
   refreshColors(theme: 'dark' | 'light'): void {
-    this.uColor.value.set(CATEGORICAL[theme][this.slot]);
+    this.uColor.value.copy(rawColor(CATEGORICAL[theme][this.slot]));
   }
 
   /** Triangle list at eased time t. */

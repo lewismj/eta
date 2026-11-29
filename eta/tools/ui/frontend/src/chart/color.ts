@@ -23,7 +23,7 @@ const BLUE_RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f
 
 const DIVERGING: Record<Theme, { neg: string; mid: string; pos: string }> = {
   // Negative = blue, positive = red (risk up reads warm).
-  dark: { neg: '#3987e5', mid: '#383835', pos: '#e66767' },
+  dark: { neg: '#3987e5', mid: '#3a4048', pos: '#e66767' },
   light: { neg: '#2a78d6', mid: '#f0efec', pos: '#e34948' },
 };
 

@@ -98,7 +98,7 @@ export function Table(props: { node: UiNode }) {
   };
 
   return (
-    <section class="table-card" style={{ height: height(), flex: height() ? 'none' : undefined }} data-testid="table">
+    <section class={height() ? 'table-card fixed-height' : 'table-card'} style={{ height: height() }} data-testid="table">
       <Show when={title()}>
         <header class="plot-head"><span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{spec().rows.length} rows</span></header>

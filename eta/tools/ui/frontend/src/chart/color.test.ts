@@ -57,7 +57,7 @@ describe('sequentialScale', () => {
 describe('divergingScale', () => {
   const d = divergingScale(-1, 0, 1, 'dark');
   it('midpoint is the neutral grey', () => {
-    expect(rgbToHex(d.color(0))).toBe('#383835');
+    expect(rgbToHex(d.color(0))).toBe('#3a4048');
   });
   it('poles are the palette blue and red', () => {
     expect(rgbToHex(d.color(-1))).toBe('#3987e5');
@@ -66,10 +66,10 @@ describe('divergingScale', () => {
   it('saturates beyond the domain and is neutral for NaN', () => {
     expect(rgbToHex(d.color(-5))).toBe('#3987e5');
     expect(rgbToHex(d.color(5))).toBe('#e66767');
-    expect(rgbToHex(d.color(NaN))).toBe('#383835');
+    expect(rgbToHex(d.color(NaN))).toBe('#3a4048');
   });
   it('equal distances from the midpoint get equally strong colours', () => {
-    const mid = rgbToOklab(hexToRgb('#383835'));
+    const mid = rgbToOklab(hexToRgb('#3a4048'));
     const dist = (v: number) => {
       const c = rgbToOklab(d.color(v));
       return Math.hypot(c[0] - mid[0], c[1] - mid[1], c[2] - mid[2]);
@@ -86,7 +86,7 @@ describe('divergingScale', () => {
   it('legend runs from negative pole to positive pole', () => {
     const stops = d.legend(5);
     expect(stops[0]).toBe('#3987e5');
-    expect(stops[2]).toBe('#383835');
+    expect(stops[2]).toBe('#3a4048');
     expect(stops[4]).toBe('#e66767');
   });
 });

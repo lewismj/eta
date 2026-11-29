@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { UiNode } from '../model';
 import { parseMarks } from './marks';
 import {
-  barAt, barTooltip, crosshairAt, crosshairLines, leftMargin, plotDomain, pointTooltip, tickCountX, xTicks, yTicks,
+  barAt, barTooltip, crosshairAt, crosshairLines, labelWidth, leftMargin, plotDomain, pointTooltip, tickCountX, xTicks,
+  yTicks,
 } from './plotModel';
 
 const node = (t: string, id: string, p: Record<string, unknown>): UiNode => ({ t, id, p, c: [] });
@@ -25,6 +26,18 @@ describe('plotDomain', () => {
     expect(d.x0).toBe(0);
     expect(d.x1).toBeGreaterThanOrEqual(7);
   });
+  it('series plots (lines and areas only) run edge to edge on x', () => {
+    const marks = parseMarks([
+      node('area', 'a', { xs: [0.25, 5], y1s: [1, 2] }),
+      node('line', 'l', { xs: [0.25, 5], ys: [1, 2] }),
+    ]);
+    const d = plotDomain(marks, {}, {}, size);
+    expect([d.x0, d.x1]).toEqual([0.25, 5]);
+  });
+  it('scatter plots keep padded x domains', () => {
+    const marks = parseMarks([node('points', 'p', { xs: [0.25, 5], ys: [1, 2], keys: [1, 2] })]);
+    expect(plotDomain(marks, {}, {}, size).x0).toBeLessThan(0.25);
+  });
   it('respects zero and explicit bounds on continuous axes', () => {
     const marks = parseMarks([node('line', 'l', { xs: [1, 2], ys: [5, 6] })]);
     const d = plotDomain(marks, { min: 0, max: 10 }, { zero: true }, size);
@@ -43,7 +56,21 @@ describe('margins and ticks', () => {
     expect(leftMargin(parseMarks([node('bars', 'b', { categories: ['x'.repeat(200)], values: [1] })]), false)).toBe(180);
   });
   it('y title widens the margin of continuous plots', () => {
-    expect(leftMargin([], true)).toBeGreaterThan(leftMargin([], false));
+    expect(leftMargin([], true, ['$100,000'])).toBeGreaterThan(leftMargin([], false, ['$100,000']));
+  });
+  it('the margin fits the widest y tick label', () => {
+    const narrow = leftMargin([], false, ['1', '2']);
+    const wide = leftMargin([], false, ['−$250,000', '$300,000']);
+    expect(narrow).toBe(44);
+    expect(wide).toBeGreaterThanOrEqual(labelWidth('−$250,000') + 14);
+  });
+  it('x ticks thin out until their labels fit', () => {
+    const d = { x0: 0, x1: 10000, y0: 0, y1: 1 };
+    const roomy = xTicks(d, { w: 800, h: 300 }, 'usd', 760);
+    const tight = xTicks(d, { w: 800, h: 300 }, 'usd', 160);
+    expect(tight.length).toBeLessThan(roomy.length);
+    const need = tight.reduce((s, t) => s + labelWidth(t.label) + 18, 0);
+    expect(tight.length === 2 || need <= 160).toBe(true);
   });
   it('category ticks label every row', () => {
     expect(yTicks({ x0: 0, x1: 1, y0: 1.5, y1: -0.5 }, size, 'num', ['A', 'B'])).toEqual([

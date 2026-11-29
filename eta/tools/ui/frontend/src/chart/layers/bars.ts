@@ -10,7 +10,7 @@ import {
   Fn, abs, attribute, float, length, max, min, mix, positionGeometry, select, smoothstep, uniform, varying, vec2, vec3,
 } from 'three/tsl';
 import { CATEGORICAL } from '../color';
-import { FrameUniforms, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
+import { FrameUniforms, rawColor, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, quadGeometry } from '../gpu';
 import type { BarsMark } from '../marks';
 import { lerp } from '../scale';
 import { BarNow, planBars } from '../geometry';
@@ -84,11 +84,13 @@ export class BarsLayer {
     const emphasis = mix(float(1), mix(float(0.45), float(1), s), this.uDim);
     const color = mix(this.uColor, vec3(1, 1, 1), hov.mul(0.12).add(s.mul(0.1)));
 
+    const alpha = inside.mul(fade).mul(emphasis);
+    // Premultiplied output (see flatMaterial).
     this.material.colorNode = Fn(() => {
       clipToRect(u, vPixel);
-      return color;
+      return color.mul(alpha);
     })();
-    this.material.opacityNode = inside.mul(fade).mul(emphasis);
+    this.material.opacityNode = alpha;
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.frustumCulled = false;
@@ -96,7 +98,7 @@ export class BarsLayer {
   }
 
   refreshColors(theme: 'dark' | 'light'): void {
-    this.uColor.value.set(CATEGORICAL[theme][this.slot]);
+    this.uColor.value.copy(rawColor(CATEGORICAL[theme][this.slot]));
   }
 
   private nowAt(t: number): BarNow[] {

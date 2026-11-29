@@ -33,7 +33,7 @@ import {
     Executable,
 } from 'vscode-languageclient/node';
 import { HeapInspectorPanel } from './heapView';
-import { openEtaApp } from './appPanel';
+import { EtaAppPanel, findAppUrl, openEtaApp } from './appPanel';
 import { EnvironmentInspectorPanel } from './environmentView';
 import {
     EnvironmentTreeProvider,
@@ -151,6 +151,12 @@ export function activate(context: ExtensionContext) {
     log(`Eta extension version: ${context.extension.packageJSON.version}`);
     seedModulePathFromEnvIfUnset();
 
+    // -- std.ui apps (independent of the debugger) --------------------------
+    context.subscriptions.push(
+        commands.registerCommand('eta.openApp', () => openEtaApp()),
+        window.onDidChangeActiveColorTheme(() => void EtaAppPanel.refreshThemes()),
+    );
+
     // -- Environment tree view -------------------------------------------
     environmentProvider = new EnvironmentTreeProvider();
     const environmentView = window.createTreeView('etaEnvironment', {
@@ -242,7 +248,6 @@ export function activate(context: ExtensionContext) {
             },
         }),
         debug.registerDebugConfigurationProvider('eta', new EtaDebugConfigurationProvider()),
-        commands.registerCommand('eta.openApp', () => openEtaApp()),
         commands.registerCommand('eta.runFile', (uri?: Uri) => {
             const target = resolveEtaTarget(uri);
             if (!target) return;
@@ -762,6 +767,19 @@ class EtaDebugAdapterTracker implements DebugAdapterTracker {
         this.scheduleProgramFlush();
     }
 
+    private appOutputTail = '';
+
+    /** Open the std.ui app panel when a program announces its URL. */
+    private maybeOpenApp(text: string): void {
+        if (!workspace.getConfiguration('eta.ui').get<boolean>('openInEditor', true)) return;
+        // Output can arrive split across events; keep a short tail.
+        this.appOutputTail = (this.appOutputTail + text).slice(-512);
+        const url = findAppUrl(this.appOutputTail);
+        if (!url) return;
+        this.appOutputTail = '';
+        void EtaAppPanel.showUrl(url);
+    }
+
     onWillStartSession(): void {
         this.channel.appendLine('[DAP] Debug session starting...');
         this.programChannel.clear();
@@ -836,6 +854,7 @@ class EtaDebugAdapterTracker implements DebugAdapterTracker {
             if (event === 'eta-output') {
                 const text: string = message?.body?.text ?? '';
                 this.queueProgramOutput(text);
+                this.maybeOpenApp(text);
             } else if (event === 'output') {
                 const output: string = message?.body?.output ?? '';
                 if (output) { this.channel.append(output); }
@@ -1125,6 +1144,10 @@ class EtaDebugAdapterFactory implements DebugAdapterDescriptorFactory {
         }
         if (modulePath) {
             env['ETA_MODULE_PATH'] = modulePath;
+        }
+        // std.ui apps show in an editor panel instead of an external browser.
+        if (workspace.getConfiguration('eta.ui').get<boolean>('openInEditor', true) && !('ETA_UI' in (configEnv ?? {}))) {
+            env['ETA_UI'] = 'none';
         }
 
         const dapArgs: string[] = [];

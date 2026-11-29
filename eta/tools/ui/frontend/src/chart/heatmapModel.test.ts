@@ -60,7 +60,7 @@ describe('heatmapScale', () => {
   });
   it('zero maps to the neutral midpoint', () => {
     const s = heatmapScale(parseHeatmap(p), 'dark');
-    expect(cellColor(s, 0)).toBe('#383835');
+    expect(cellColor(s, 0)).toBe('#3a4048');
   });
 });
 

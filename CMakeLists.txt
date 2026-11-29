@@ -215,6 +215,7 @@ foreach(_t IN ITEMS
     eta_torch_sidecar
     eta_nng_sidecar
     eta_ui_sidecar
+    eta_ui_demo
     eta_lsp
     eta_dap
     eta_jupyter
