@@ -37,16 +37,29 @@ provided they do not parse as a number. Idiomatic style uses
 
 The numeric tower has two concrete representations:
 
-| Type     | Range / precision                      | Predicate              |
-| :------- | :------------------------------------- | :--------------------- |
-| Fixnum   | 48-bit signed int (NaN-box payload)    | `integer?`, `fixnum?`  |
-| Float    | IEEE-754 double                        | `real?`, `float?`      |
+| Type          | Range / precision                                       | Predicate                   |
+| :------------ | :------------------------------------------------------ | :-------------------------- |
+| Exact integer | 64-bit signed (48-bit values inline, larger on the heap) | `exact?`, `exact-integer?`  |
+| Float         | IEEE-754 double (inexact)                                | `inexact?`                  |
 
-Mixed-arity arithmetic promotes fixnums to floats. Integer overflow
-promotes silently to float. There is no native bignum / rational type.
+Mixed arithmetic promotes exact integers to floats. Integer overflow
+promotes silently to float. There is no native bignum / rational type, so
+every exact number is an integer.
+
+`integer?` tests the *value*: `(integer? 13.0)` is `#t`. To know whether a
+number is exact, use `exact?` or `exact-integer?`: `(exact-integer? 13.0)`
+is `#f`. `(exact 13.0)` converts an integral float within the 64-bit range
+to an exact integer and is an error otherwise (`(exact 2.5)` has no exact
+equivalent without rationals); `(inexact 3)` gives `3.0`.
+
+Floats print with the shortest digits that read back as the same number,
+and keep a decimal point when integral: `0.1`, `0.30000000000000004`,
+`13.0`, `1e+20`, `+inf.0`, `-inf.0`, `+nan.0`. So
+`(string->number (number->string x))` is always `x` again.
 
 Useful operations: `+ - * / quotient remainder modulo expt abs min max
-floor ceiling round truncate sqrt exp log sin cos tan asin acos atan`.
+floor ceiling round truncate exact inexact sqrt exp log sin cos tan asin
+acos atan`.
 
 > [!NOTE]
 > The NaN-box layout is documented in [NaN-Boxing](./reference/nanboxing.md);

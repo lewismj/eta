@@ -347,4 +347,44 @@ BOOST_AUTO_TEST_CASE(file_imports_use_cwd_and_configured_roots_before_importer_s
     }
 }
 
+BOOST_AUTO_TEST_CASE(nested_modules_import_by_dotted_name_from_the_program_root) {
+    /// A program split into subfolders: wwr/app.eta imports wwr.model and
+    /// shared.book by dotted name, which only resolve from the folder of the
+    /// file being run (the program root), not from wwr/ itself.
+    TempDir temp;
+    temp.write_file("prog/wwr/model.eta",
+                    "(module wwr.model (export model-value) (define model-value 40))\n");
+    temp.write_file("prog/shared/book.eta",
+                    "(module shared.book (export book-value) (define book-value 1))\n");
+    temp.write_file("prog/wwr/app.eta",
+                    "(module wwr.app (import wwr.model shared.book) (export app-value)"
+                    " (define app-value (+ model-value book-value)))\n");
+    const auto main = temp.write_file(
+        "prog/main.eta",
+        "(module main (import wwr.app) (begin (display app-value)))\n");
+    const auto elsewhere = temp.path / "elsewhere";
+    fs::create_directories(elsewhere);
+
+    eta::session::Driver driver(
+        eta::interpreter::ModulePathResolver({elsewhere}), 8u * 1024u * 1024u);
+    std::string output;
+    driver.set_stream_sinks([&](std::string_view text) { output.append(text); }, {});
+    if (!driver.run_file(main)) {
+        std::ostringstream diagnostics;
+        driver.diagnostics().print_all(diagnostics, /*use_color=*/false, driver.file_resolver());
+        BOOST_FAIL("run_file failed:\n" + diagnostics.str());
+    }
+    BOOST_TEST(output == "41");
+    /// The root belongs to the run: cleared afterwards.
+    BOOST_TEST(driver.resolver().program_root().empty());
+
+    eta::session::Driver compiler(
+        eta::interpreter::ModulePathResolver({elsewhere}), 8u * 1024u * 1024u);
+    if (!compiler.compile_file(main)) {
+        std::ostringstream diagnostics;
+        compiler.diagnostics().print_all(diagnostics, /*use_color=*/false, compiler.file_resolver());
+        BOOST_FAIL("compile_file failed:\n" + diagnostics.str());
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

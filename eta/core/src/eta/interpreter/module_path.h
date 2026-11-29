@@ -410,15 +410,18 @@ public:
     /**
      * @brief Resolve all module candidates in search-order.
      *
-     * Per root, `.etac` is preferred over `.eta`.
+     * Search order: the configured roots, then the program root (the folder
+     * of the file being run, see ProgramRootScope), so a program's own
+     * subfolders resolve by dotted name (`wwr.model` -> `<root>/wwr/model.eta`)
+     * from any module in it. Per root, `.etac` is preferred over `.eta`.
      */
     [[nodiscard]] std::vector<fs::path> resolve_all(const std::string& module_name) const {
         const auto rel_eta = module_to_relative(module_name, ".eta");
         const auto rel_etac = module_to_relative(module_name, ".etac");
 
         std::vector<fs::path> matches;
-        matches.reserve(dirs_.size());
-        for (const auto& dir : dirs_) {
+        matches.reserve(dirs_.size() + 1u);
+        const auto probe = [&](const fs::path& dir) {
             std::error_code ec;
             const std::array<fs::path, 2> candidates = prefer_source_
                 ? std::array<fs::path, 2>{dir / rel_eta, dir / rel_etac}
@@ -426,11 +429,13 @@ public:
             for (const auto& candidate : candidates) {
                 if (fs::is_regular_file(candidate, ec) && !ec) {
                     matches.push_back(util::canonicalize_path(candidate));
-                    break;
+                    return;
                 }
                 ec.clear();
             }
-        }
+        };
+        for (const auto& dir : dirs_) probe(dir);
+        if (!program_root_.empty() && !has_dir(program_root_)) probe(program_root_);
         return matches;
     }
 
@@ -488,12 +493,18 @@ public:
     [[nodiscard]] bool prefer_source() const noexcept { return prefer_source_; }
 
     void add_dir(fs::path dir) {
-        const auto key = util::canonical_path_key(dir);
-        for (const auto& existing : dirs_) {
-            if (util::canonical_path_key(existing) == key) return;
-        }
+        if (has_dir(dir)) return;
         dirs_.push_back(std::move(dir));
     }
+
+    /**
+     * @brief The program root: the folder of the top-level file being run,
+     * searched after the configured roots (and an importer's own folder).
+     * Set and cleared by ProgramRootScope; empty when no file is running.
+     */
+    [[nodiscard]] const fs::path& program_root() const noexcept { return program_root_; }
+    void set_program_root(fs::path dir) { program_root_ = std::move(dir); }
+    void clear_program_root() noexcept { program_root_.clear(); }
     void set_strict_shadow_scan(bool enabled) noexcept { strict_shadow_scan_ = enabled; }
     void set_prefer_source(bool enabled) noexcept { prefer_source_ = enabled; }
 
@@ -584,9 +595,43 @@ private:
         return ModulePathEntry{ModulePathEntryKind::Auto, fs::path(entry)};
     }
 
+    [[nodiscard]] bool has_dir(const fs::path& dir) const {
+        const auto key = util::canonical_path_key(dir);
+        for (const auto& existing : dirs_) {
+            if (util::canonical_path_key(existing) == key) return true;
+        }
+        return false;
+    }
+
     std::vector<fs::path> dirs_;
+    fs::path program_root_;
     bool strict_shadow_scan_{false};
     bool prefer_source_{false};
+};
+
+/**
+ * @brief Makes the folder of a top-level file the resolver's program root
+ * while it runs or compiles.
+ *
+ * Only the outermost scope sets the root: imported modules are run through
+ * the same entry points while the program's file is still running, and must
+ * not move the root to their own folder. The scope that set it clears it.
+ */
+class ProgramRootScope {
+public:
+    ProgramRootScope(ModulePathResolver& resolver, const fs::path& file)
+        : resolver_(resolver), owner_(resolver.program_root().empty()) {
+        if (owner_) resolver_.set_program_root(file.parent_path());
+    }
+    ~ProgramRootScope() {
+        if (owner_) resolver_.clear_program_root();
+    }
+    ProgramRootScope(const ProgramRootScope&) = delete;
+    ProgramRootScope& operator=(const ProgramRootScope&) = delete;
+
+private:
+    ModulePathResolver& resolver_;
+    bool owner_;
 };
 
 } ///< namespace eta::interpreter

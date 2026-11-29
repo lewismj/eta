@@ -470,7 +470,7 @@ What was built, and where it differs from the sections above:
   `ETA_UI_WINDOW` is on for Windows (MSVC) only. Without it, `--ui window` falls back to the
   browser. `webview/webview` was dropped: no release since 0.12.0 (Sep 2024), which fails to
   compile on MSVC 14.5x.
-- **The WWR demo** (`cookbook/ui/wwr/`) uses an analytic Hull–White one-factor Gaussian-copula
+- **The WWR demo** (now the Wrong-way risk tab of `demo/risk-workbench/`) uses an analytic Hull–White one-factor Gaussian-copula
   model (`wwr-model.eta`), so every assumption change re-prices the 30-counterparty book
   interactively. Results are cached per assumption set, so selecting a counterparty re-renders
   without re-pricing.
@@ -500,8 +500,9 @@ What was built, and where it differs from the sections above:
 - **Screenshot tests.** Playwright drives the installed Edge, on WebGL2/SwiftShader with reduced
   motion. Each GPU view sets `data-ready` after its first frame. The tolerance is tight (0.01%
   of pixels), because a 0.2% tolerance once hid a real axis move.
-- **Demo.** The WWR app is plain Eta in `cookbook/ui/wwr` and is not part of the build. Run it
-  with `etai --path stdlib cookbook/ui/wwr/wwr.eta` (`--ui window` for a standalone window).
+- **Demo.** The WWR app is plain Eta, now a tab of the risk workbench package in
+  `demo/risk-workbench/`, and is not part of the build. Run it with `eta run` in that folder
+  (`ETA_UI=window` for a standalone window).
   Releases ship the front-end bundle inside `packages/stdlib/native/ui/web`.
 
 ## 7d. Implementation notes (WWR explorer: one view, causal graph, timer, help)
@@ -527,7 +528,19 @@ What was built, and where it differs from the sections above:
 - **Panel help.** `'info` (markdown) on any panel, chart or table adds an ⓘ that opens a
   non-modal drawer. Maths renders as MathML via Temml (pinned 0.14.0), chosen over KaTeX for
   size (168 KB against 273 KB minified) and loaded on first use. The WWR texts live in
-  `cookbook/ui/wwr/docs/`, one file per panel, and also form `docs/featured/wwr-explorer.md`.
+  `demo/risk-workbench/docs/`, one file per panel, and also form `docs/featured/risk-workbench.md`.
+- **Code tab.** `'source` (from `ui:source`, which cuts named definitions out of the
+  app's own `.eta` files) adds Explain / Code tabs to the drawer; the tab choice carries
+  across panels so a presenter can walk the app in code. Colouring is a ~100-line tokenizer
+  (`highlight.ts`), no dependency. Read-only; live edit is a possible next step, pending a
+  check that a running module's definition can be replaced.
+- **Drawer beside the page.** With the drawer open, the page keeps its width and scrolls
+  sideways in the space left of it; the panel asked about is scrolled into view, so the
+  drawer never covers it. An open drawer follows its panel's live props.
+- **Portfolios.** `ui:file-button` (browser file picker, text to Eta, 1 MB cap) plus a
+  picker of shipped CSVs; the WWR model carries the book in the `'portfolio` assumption and
+  the ML restarts on it. The Book panel's ⓘ is a live year-by-year CVA breakdown that adds
+  up to the priced CVA, with the core pricing functions on the Code tab.
 - **Scatter legends.** `chart:points 'series` names a scatter mark in the legend (drawn as a
   dot); `'label` remains the per-point tooltip field.
 

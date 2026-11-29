@@ -7,7 +7,7 @@ import { Plot } from './chart/Plot';
 import { Heatmap } from './chart/Heatmap';
 import { Surface } from './chart/Surface';
 import { Dag } from './chart/Dag';
-import { Slider, Select, Toggle } from './inputs';
+import { FileButton, Slider, Select, Toggle } from './inputs';
 import { Table } from './Table';
 import { InfoButton, hasInfo } from './info';
 
@@ -27,6 +27,10 @@ function boxStyle(p: Record<string, unknown>): JSX.CSSProperties {
   if (typeof p.height === 'number') s.height = `${p.height}px`;
   // 'flex 0 means "size to content".
   if (typeof p.flex === 'number') s.flex = p.flex === 0 ? 'none' : `${p.flex} 1 0`;
+  // 'align: cross-axis alignment of the children ("start", "center", "end").
+  if (p.align === 'start' || p.align === 'center' || p.align === 'end') {
+    s['align-items'] = p.align === 'center' ? 'center' : `flex-${p.align}`;
+  }
   return s;
 }
 
@@ -42,12 +46,67 @@ const Column: Component<NodeProps> = (props) => (
   </div>
 );
 
+/** One entry of a tab bar: `[id, label]` from Eta, or a bare id. */
+export function parseTabs(v: unknown): { id: string; label: string }[] {
+  if (!Array.isArray(v)) return [];
+  return v.map((t) => (Array.isArray(t) ? { id: String(t[0]), label: String(t[1] ?? t[0]) } : { id: String(t), label: String(t) }));
+}
+
+/**
+ * A tab bar over the active tab's content. Eta builds only the active tab,
+ * so the children are that tab; choosing another tab sends its id to
+ * 'on-change. Arrow keys move between tabs (WAI-ARIA tabs pattern).
+ */
+const Tabs: Component<NodeProps> = (props) => {
+  const tabs = () => parseTabs(props.node.p.tabs);
+  const active = () => str(props.node.p.value, tabs()[0]?.id ?? '');
+  const choose = (id: string) => {
+    if (id === active()) return;
+    const h = props.node.p['on-change'];
+    if (isHandler(h)) emitHandler(h, { value: id });
+  };
+  const onKey = (ev: KeyboardEvent, i: number) => {
+    const n = tabs().length;
+    const next = ev.key === 'ArrowRight' ? (i + 1) % n : ev.key === 'ArrowLeft' ? (i + n - 1) % n : -1;
+    if (next < 0) return;
+    ev.preventDefault();
+    choose(tabs()[next].id);
+    const bar = (ev.currentTarget as HTMLElement).parentElement;
+    (bar?.children[next] as HTMLElement | undefined)?.focus();
+  };
+  return (
+    <div class="tabs" style={{ flex: '1 1 0', ...boxStyle(props.node.p) }}>
+      <div class="tab-bar" role="tablist">
+        <For each={tabs()}>
+          {(t, i) => (
+            <button
+              type="button"
+              role="tab"
+              class="tab"
+              id={`${props.node.id}-tab-${t.id}`}
+              aria-selected={t.id === active()}
+              tabindex={t.id === active() ? 0 : -1}
+              onClick={() => choose(t.id)}
+              onKeyDown={(ev) => onKey(ev, i())}
+            >
+              {t.label}
+            </button>
+          )}
+        </For>
+      </div>
+      <div class="tab-panel" role="tabpanel" aria-labelledby={`${props.node.id}-tab-${active()}`}>
+        <Children node={props.node} />
+      </div>
+    </div>
+  );
+};
+
 const Panel: Component<NodeProps> = (props) => (
   <section class={props.node.t === 'card' ? 'card' : 'panel'} style={boxStyle(props.node.p)}>
     <Show when={str(props.node.p.title) || hasInfo(props.node.p)}>
       <div class="panel-head">
         <div class="panel-title">{str(props.node.p.title)}</div>
-        <InfoButton id={props.node.id} title={str(props.node.p.title)} info={props.node.p.info} />
+        <InfoButton id={props.node.id} title={str(props.node.p.title)} p={props.node.p as Record<string, unknown>} />
       </div>
     </Show>
     <Children node={props.node} />
@@ -56,8 +115,14 @@ const Panel: Component<NodeProps> = (props) => (
 
 const Heading: Component<NodeProps> = (props) => <h2 class="heading">{str(props.node.p.text)}</h2>;
 
+// 'muted dims the text; 'tone "critical" marks it as an error.
 const Text: Component<NodeProps> = (props) => (
-  <p class={props.node.p.muted === true ? 'text muted' : 'text'}>{str(props.node.p.text)}</p>
+  <p
+    class={`text${props.node.p.muted === true ? ' muted' : ''}${props.node.p.tone === 'critical' ? ' critical' : ''}`}
+    role={props.node.p.tone === 'critical' ? 'alert' : undefined}
+  >
+    {str(props.node.p.text)}
+  </p>
 );
 
 const Stat: Component<NodeProps> = (props) => (
@@ -124,6 +189,8 @@ const registry: Record<string, Component<NodeProps>> = {
   slider: Slider,
   select: Select,
   toggle: Toggle,
+  'file-button': FileButton,
+  tabs: Tabs,
 };
 
 export function NodeView(props: NodeProps) {

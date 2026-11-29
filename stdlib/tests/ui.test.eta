@@ -1,7 +1,7 @@
 ;;; stdlib/tests/ui.test.eta - Tests for std.ui and std.chart (no front end needed).
 
 (module ui.tests
-  (import std.test std.ui std.chart std.fact_table)
+  (import std.core std.test std.ui std.chart std.fact_table std.fs)
   (begin
 
     (define test-parse-props-and-children
@@ -172,6 +172,43 @@
             (assert-equal "fx" (car (cdr opts)))
             ((handler-of s "on-change") (hash-map "value" "fx"))
             (assert-equal "fx" (vector-ref got 0))))))
+
+    (define test-tabs
+      (make-test
+        "ui:tabs sends (id label) pairs, the active id and only the active content"
+        (lambda ()
+          (let* ((got (vector #f))
+                 (t
+                   (ui:tabs
+                     (list (cons "wwr" "Wrong-way risk") "scen")
+                     'value
+                     "wwr"
+                     'on-change
+                     (lambda (id) (vector-set! got 0 id))
+                     (ui:text "wwr content"))))
+            (assert-equal "tabs" (hash-map-ref (car (ui:render t)) "t"))
+            (assert-equal "wwr" (hash-map-ref (wire-props t) "value"))
+            (assert-equal 1 (length (ui:node-children t)))
+            ((handler-of t "on-change") (hash-map "value" "scen"))
+            (assert-equal "scen" (vector-ref got 0))))))
+
+    (define test-file-button
+      (make-test
+        "ui:file-button passes the file name and text"
+        (lambda ()
+          (let* ((got (vector #f #f))
+                 (b
+                   (ui:file-button
+                     "Load CSV"
+                     'accept
+                     ".csv"
+                     'on-load
+                     (lambda (name text) (vector-set! got 0 name) (vector-set! got 1 text)))))
+            (assert-equal "file-button" (hash-map-ref (car (ui:render b)) "t"))
+            (assert-equal ".csv" (hash-map-ref (wire-props b) "accept"))
+            ((handler-of b "on-load") (hash-map "name" "book.csv" "text" "name,hazard"))
+            (assert-equal "book.csv" (vector-ref got 0))
+            (assert-equal "name,hazard" (vector-ref got 1))))))
 
     (define test-toggle
       (make-test
@@ -414,6 +451,41 @@
           (assert-true
             (raises? (lambda () (ui:data-table (list (list (cons 'a 1))) 'columns '(nope))))))))
 
+    (define test-source-excerpts
+      (make-test
+        "ui:source extracts definitions with their comments, dedented"
+        (lambda ()
+          (let ((path (fs:temp-file)))
+            (let ((out (open-output-file path)))
+              (display
+                (string-append
+                  "(module m\n"
+                  "  (begin\n"
+                  "    (define unrelated 1)\n"
+                  "\n"
+                  "    ;; Parens inside strings, chars and comments: ) ( \"\n"
+                  "    (defun tricky (x)\n"
+                  "      (list \")(\" #\\) #\\( #\\\\ x)) ; trailing )\n"
+                  "\n"
+                  "    (define (shaped y) y)\n"
+                  "    (defun tricky-two () 2)))\n")
+                out)
+              (close-port out))
+            (let ((got (ui:source path "tricky" "shaped" "tricky-two")))
+              (assert-equal 3 (length got))
+              (assert-equal "tricky" (hash-map-ref (car got) "name"))
+              (assert-equal
+                (string-append
+                  ";; Parens inside strings, chars and comments: ) ( \"\n"
+                  "(defun tricky (x)\n"
+                  "  (list \")(\" #\\) #\\( #\\\\ x))")
+                (hash-map-ref (car got) "code"))
+              (assert-equal "(define (shaped y) y)" (hash-map-ref (cadr got) "code"))
+              (assert-equal "(defun tricky-two () 2)" (hash-map-ref (caddr got) "code"))
+              (assert-true (raises? (lambda () (ui:source path "missing")))))
+            (fs:delete-file path)
+            (assert-equal '() (ui:source path "tricky"))))))
+
     (define suite
       (make-group
         "std.ui"
@@ -429,6 +501,8 @@
           test-slider-without-handler
           test-select
           test-toggle
+          test-file-button
+          test-tabs
           test-ui-field
           test-table-columns
           test-table-plain-columns-and-select
@@ -440,6 +514,7 @@
           test-data-table-fact-table
           test-data-table-alist-rows
           test-data-table-hash-rows-and-overrides
-          test-data-table-edge-cases)))
+          test-data-table-edge-cases
+          test-source-excerpts)))
 
     (print-tap (run suite))))

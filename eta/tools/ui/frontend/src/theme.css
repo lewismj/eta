@@ -60,6 +60,16 @@
   --dag-driver: var(--accent);
   --dag-outcome: var(--series-4);
 
+  /* Eta source in the info drawer's Code tab */
+  --code-comment: #7d8590;
+  --code-string: #7fc4a0;
+  --code-number: #e0a458;
+  --code-constant: #e0a458;
+  --code-symbol: #c7a0e8;
+  --code-special: #6fa8e8;
+  --code-def: #f0d080;
+  --code-paren: #5d6670;
+
   /* Shape & motion */
   --radius-s: 6px;
   --radius-m: 10px;
@@ -107,6 +117,14 @@
   --accent-ink: #000000;
   --accent-soft: rgba(149, 168, 184, 0.25);
   --highlight: #9e5b72;
+  --code-comment: #6f6d68;
+  --code-string: #18794e;
+  --code-number: #a35c00;
+  --code-constant: #a35c00;
+  --code-symbol: #7a3fb0;
+  --code-special: #1f5fb4;
+  --code-def: #8a5a00;
+  --code-paren: #a9a7a1;
   --dag-pos: #e34948;
   --dag-neg: #2a78d6;
 }
@@ -205,6 +223,24 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--gap);
+}
+
+/* With the info drawer open the page keeps its full width and scrolls
+   sideways in the space beside the drawer, so the drawer never covers a
+   panel; the panel asked about is scrolled into view (info.tsx). */
+.app {
+  --drawer-w: min(480px, 92vw);
+}
+.app.info-code {
+  --drawer-w: min(640px, 92vw);
+}
+.app.info-open .app-body {
+  margin-right: var(--drawer-w);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.app.info-open .app-body > * {
+  min-width: calc(100vw - 2 * var(--gap));
 }
 
 .app-empty {
@@ -341,6 +377,18 @@ body {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
+}
+.file-button {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.text.critical {
+  color: var(--critical);
+}
+.field-error {
+  font-size: var(--fs-xs);
+  color: var(--critical);
 }
 .button:focus-visible {
   outline: 2px solid var(--accent);
@@ -610,6 +658,13 @@ body {
   outline: none;
   position: relative;
   z-index: 1;
+}
+.heatmap.sized .heatmap-grid {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.heatmap.sized .heatmap-cell {
+  min-height: 0;
 }
 .heatmap-cell.selected {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
@@ -884,6 +939,58 @@ body {
   margin-left: 4px;
 }
 
+/* Tabs: a bar of tab buttons over the active tab's content. */
+.tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+.tab-bar {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.tab {
+  font: inherit;
+  font-size: var(--fs-m);
+  font-weight: 550;
+  color: var(--text-muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 6px 14px 8px;
+  cursor: pointer;
+}
+.tab:hover {
+  color: var(--text-primary);
+}
+.tab[aria-selected='true'] {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.tab-panel {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+/* A panel or card in a column keeps its natural height: the column scrolls
+   instead of each panel clipping its own content. */
+.column > .panel,
+.column > .card {
+  flex-shrink: 0;
+}
+
 /* Fixed-height content keeps its height in a column and fills the width in a row. */
 .column > .fixed-height {
   flex: none;
@@ -1129,7 +1236,7 @@ body {
   top: 44px;
   right: 0;
   bottom: 0;
-  width: min(480px, 92vw);
+  width: var(--drawer-w, min(480px, 92vw));
   display: flex;
   flex-direction: column;
   background: var(--surface-raised);
@@ -1174,6 +1281,65 @@ body {
   background: var(--accent-soft);
   color: var(--text-primary);
 }
+.info-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 22px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.info-tab {
+  font: inherit;
+  font-size: var(--fs-s);
+  color: var(--text-muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.info-tab:hover {
+  color: var(--text-primary);
+}
+.info-tab[aria-selected='true'] {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+.code-snippet {
+  margin: 14px 0 0;
+}
+.code-snippet figcaption {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.code-snippet .code-name {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  color: var(--text-secondary);
+}
+pre.code {
+  margin: 0;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  padding: 10px 12px;
+  overflow: auto;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  tab-size: 2;
+}
+.tok-comment { color: var(--code-comment); font-style: italic; }
+.tok-string { color: var(--code-string); }
+.tok-number { color: var(--code-number); }
+.tok-constant { color: var(--code-constant); }
+.tok-symbol { color: var(--code-symbol); }
+.tok-special { color: var(--code-special); font-weight: 600; }
+.tok-def { color: var(--code-def); font-weight: 600; }
+.tok-paren { color: var(--code-paren); }
 .info-body {
   flex: 1;
   overflow: auto;

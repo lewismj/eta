@@ -475,6 +475,44 @@ BOOST_AUTO_TEST_CASE(floor_ceiling_truncate) {
     });
 }
 
+/**
+ * Exactness (R7RS): fixnums are exact, flonums inexact; `exact` converts
+ * integral flonums within int64 and refuses everything else (no rationals)
+ */
+
+BOOST_AUTO_TEST_CASE(exactness) {
+    check_cases({
+        {"(exact? 1)", boolean(true)},
+        {"(exact? max64)", boolean(true)},
+        {"(exact? 1.0)", boolean(false)},
+        {"(inexact? 1.0)", boolean(true)},
+        {"(inexact? 1)", boolean(false)},
+        {"(exact-integer? 13)", boolean(true)},
+        {"(exact-integer? 13.0)", boolean(false)},   ///< integer? says #t: value, not type
+        {"(exact-integer? 'a)", boolean(false)},     ///< any object, no error
+        {"(integer? 13.0)", boolean(true)},
+        {"(exact 13.0)", fix(13)},
+        {"(exact -0.0)", fix(0)},
+        {"(exact 7)", fix(7)},
+        {"(exact (ceiling 12.3))", fix(13)},
+        {"(exact 4503599627370497.0)", fix(4503599627370497)},
+        {"(exact -9223372036854775808.0)", fix(INT64_MIN)},
+        {"(exact 2.5)", raises("exact: not an integer (no exact rationals): 2.5")},
+        {"(exact +inf.0)", raises("exact: no exact equivalent: +inf.0")},
+        {"(exact +nan.0)", raises("exact: no exact equivalent: +nan.0")},
+        {"(exact 9223372036854775808.0)",
+         raises("exact: outside the exact integer range: 9223372036854775808.0")},
+        {"(inexact 3)", flo(3.0)},
+        {"(inexact -0)", flo(0.0)},
+        {"(inexact max64)", flo(kTwo63)},
+        {"(inexact 2.5)", flo(2.5)},
+        {"(exact? 'a)", raises("exact?: argument is not a number")},
+        {"(inexact? \"x\")", raises("inexact?: argument is not a number")},
+        {"(exact 'a)", raises("exact: argument is not a number")},
+        {"(inexact #t)", raises("inexact: argument is not a number")},
+    });
+}
+
 BOOST_AUTO_TEST_CASE(round_ties_to_even) {
     constexpr double inf = std::numeric_limits<double>::infinity();
     check_cases({

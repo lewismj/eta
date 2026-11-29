@@ -286,7 +286,9 @@ Create **`app.eta`** in the same directory:
 explicit path is set), then searches the directory of the source file that
 contains each import. This sibling fallback applies even when an explicit
 module path is configured and follows transitive imports into each imported
-file's directory:
+file's directory. Last, it searches the **program root**, the directory of the
+file you run, so a program split into subfolders imports its parts by dotted
+name from anywhere inside it (`wwr.model` is `<program root>/wwr/model.eta`):
 
 ```bash
 etai app.eta          # prints: Hello, world!

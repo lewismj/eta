@@ -76,4 +76,4 @@ For the featured end-to-end engines see
 [Portfolio](../../featured/portfolio.md)
 and
 [XVA with WWR](../../featured/xva-wwr.md), and the live
-[WWR Explorer](../../featured/wwr-explorer.md).
+[Risk Workbench](../../featured/risk-workbench.md).

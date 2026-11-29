@@ -44,16 +44,23 @@ export function Heatmap(props: { node: UiNode }) {
     setHover({ row, col, x: c.left - r.left + c.width / 2, y: c.top - r.top });
   };
 
+  // An explicit 'height fixes the section; rows then share the space left
+  // after the header and legend instead of keeping their natural height.
+  const height = () => (typeof props.node.p.height === 'number' ? props.node.p.height : null);
   const title = () => (typeof props.node.p.title === 'string' ? props.node.p.title : '');
   const subtitle = () => (typeof props.node.p.subtitle === 'string' ? props.node.p.subtitle : '');
 
   return (
-    <section class="plot heatmap fixed-height" data-testid="heatmap">
+    <section
+      class={height() === null ? 'plot heatmap fixed-height' : 'plot heatmap fixed-height sized'}
+      style={height() === null ? undefined : { height: `${height()}px` }}
+      data-testid="heatmap"
+    >
       <Show when={title() || subtitle() || hasInfo(props.node.p)}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{subtitle()}</span>
-          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} />
+          <InfoButton id={props.node.id} title={title()} p={props.node.p as Record<string, unknown>} />
         </header>
       </Show>
       <Show when={!problem()} fallback={<div class="plot-fallback" role="alert">{problem()}</div>}>
@@ -63,7 +70,10 @@ export function Heatmap(props: { node: UiNode }) {
           role="grid"
           aria-rowcount={spec().rows.length}
           aria-colcount={spec().cols.length}
-          style={{ 'grid-template-columns': `max-content repeat(${spec().cols.length}, minmax(44px, 1fr))` }}
+          style={{
+            'grid-template-columns': `max-content repeat(${spec().cols.length}, minmax(44px, 1fr))`,
+            'grid-template-rows': height() === null ? undefined : `auto repeat(${spec().rows.length}, minmax(0, 1fr))`,
+          }}
           onMouseLeave={() => setHover(null)}
         >
           <span class="heatmap-corner" />

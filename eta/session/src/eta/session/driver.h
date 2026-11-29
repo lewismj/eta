@@ -43,6 +43,7 @@ namespace eta::session {
 
 namespace fs = std::filesystem;
 using eta::interpreter::ModulePathResolver;
+using eta::interpreter::ProgramRootScope;
 
 /**
  * @brief Compilation + execution driver for the eta language.

@@ -58,6 +58,20 @@ describe('Heatmap', () => {
     expect(sent.at(-1)?.data).toMatchObject({ row: 0, key: 'CP-01' });
   });
 
+  it('an explicit height fixes the section and shares it among the rows', () => {
+    render(() => <Heatmap node={node({ height: 300 })} />);
+    const section = screen.getByTestId('heatmap');
+    expect(section.style.height).toBe('300px');
+    expect(section.classList.contains('sized')).toBe(true);
+    expect(screen.getByRole('grid').style.gridTemplateRows).toBe('auto repeat(2, minmax(0, 1fr))');
+  });
+
+  it('keeps its natural height without one', () => {
+    render(() => <Heatmap node={node()} />);
+    expect(screen.getByTestId('heatmap').style.height).toBe('');
+    expect(screen.getByRole('grid').style.gridTemplateRows).toBe('');
+  });
+
   it('highlights the selected row', () => {
     render(() => <Heatmap node={node({ 'selected-row': 'CP-02' })} />);
     expect(screen.getByText('CP-02').classList.contains('selected')).toBe(true);

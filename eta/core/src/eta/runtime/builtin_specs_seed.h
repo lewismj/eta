@@ -63,6 +63,13 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("procedure?", 1, false);
     r("integer?",   1, false);
 
+    /// Exactness (R7RS)
+    r("exact?",         1, false);
+    r("inexact?",       1, false);
+    r("exact-integer?", 1, false);
+    r("exact",          1, false);
+    r("inexact",        1, false);
+
     /// Numeric predicates
     r("zero?",     1, false);
     r("positive?", 1, false);

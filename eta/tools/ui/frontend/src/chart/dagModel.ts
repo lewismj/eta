@@ -211,16 +211,49 @@ export interface DagLayout {
   nodeW: number;
   nodeH: number;
   columns: number;
+  /** Each node's label as one line, or two when it is too wide for the node. */
+  lines: Map<string, string[]>;
 }
 
-/** Pixel positions (node centres) inside a w × h box. */
+/** Space kept between columns so an edge label ("β 2.91") sits clear of the nodes. */
+export const DAG_GAP_MIN = 52;
+/** Approximate width of one node-label character (11px uppercase, tracked). */
+export const DAG_LABEL_CHAR_W = 7.4;
+const NODE_W_MIN = 72;
+const NODE_W_MAX = 150;
+
+/**
+ * A label as one line when it fits `width`, else split at the space nearest
+ * its middle into two (a label without spaces stays one line).
+ */
+export function labelLines(label: string, width: number, charW = DAG_LABEL_CHAR_W): string[] {
+  if (label.length * charW <= width) return [label];
+  let best = -1;
+  for (let i = 0; i < label.length; i++) {
+    if (label[i] === ' ' && (best < 0 || Math.abs(i - label.length / 2) < Math.abs(best - label.length / 2))) best = i;
+  }
+  return best < 0 ? [label] : [label.slice(0, best), label.slice(best + 1)];
+}
+
+/**
+ * Pixel positions (node centres) inside a w × h box. Nodes shrink (down to
+ * a minimum) before the gaps between columns do, so edge labels never land
+ * on a node; labels too wide for the node wrap onto a second line, and the
+ * nodes grow taller only when one does.
+ */
 export function layoutDag(d: DagSpec, ranks: Map<string, number>, w: number, h: number): DagLayout {
   const cols = orderColumns(d, ranks);
   const k = Math.max(1, cols.length);
   const pad = 8;
-  const nodeH = 46;
-  // Leave at least ~45% of each column for edges, within sensible bounds.
-  const nodeW = Math.round(Math.max(92, Math.min(150, (w - 2 * pad) / (k * 1.45))));
+  const inner = w - 2 * pad;
+  // Leave ~45% of each column for edges, and never less than DAG_GAP_MIN.
+  const byShare = inner / (k * 1.45);
+  const byGap = k > 1 ? (inner - (k - 1) * DAG_GAP_MIN) / k : inner;
+  const nodeW = Math.round(Math.max(NODE_W_MIN, Math.min(NODE_W_MAX, byShare, byGap)));
+  const lines = new Map<string, string[]>();
+  for (const n of d.nodes) lines.set(n.id, labelLines(n.label.toUpperCase(), nodeW - 14));
+  const wrapped = [...lines.values()].some((l) => l.length > 1);
+  const nodeH = wrapped ? 58 : 46;
   const pos = new Map<string, Point>();
   const x0 = pad + nodeW / 2;
   const x1 = w - pad - nodeW / 2;
@@ -229,7 +262,7 @@ export function layoutDag(d: DagSpec, ranks: Map<string, number>, w: number, h: 
     const slot = (h - 2 * pad) / col.length;
     col.forEach((id, i) => pos.set(id, { x: Math.round(x), y: Math.round(pad + slot * (i + 0.5)) }));
   });
-  return { pos, nodeW, nodeH, columns: k };
+  return { pos, nodeW, nodeH, columns: k, lines };
 }
 
 export interface EdgeGeometry {

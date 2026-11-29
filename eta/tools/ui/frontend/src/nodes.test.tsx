@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Children, NodeView } from './nodes';
+import { Children, NodeView, parseTabs } from './nodes';
 import { captureSent, n } from './testing';
 
 afterEach(cleanup);
@@ -21,6 +21,17 @@ describe('element registry', () => {
   it("'flex 0 sizes to content", () => {
     render(() => <NodeView node={n('row', { flex: 0 })} />);
     expect(['none', '0 0 auto']).toContain((document.querySelector('.row') as HTMLElement).style.flex);
+  });
+
+  it("'align sets the cross-axis alignment", () => {
+    render(() => <NodeView node={n('row', { align: 'end' })} />);
+    expect((document.querySelector('.row') as HTMLElement).style.alignItems).toBe('flex-end');
+  });
+
+  it("text with 'tone critical is an alert", () => {
+    render(() => <NodeView node={n('text', { text: 'bad file', tone: 'critical' })} />);
+    expect(screen.getByRole('alert').textContent).toBe('bad file');
+    expect(screen.getByRole('alert').classList.contains('critical')).toBe(true);
   });
 
   it('stat formats numbers', () => {
@@ -51,5 +62,45 @@ describe('element registry', () => {
       <Children node={n('column', {}, [n('text', { text: 'a' }, [], 'r/0'), n('text', { text: 'b' }, [], 'r/1')])} />
     ));
     expect(Array.from(document.querySelectorAll('.text')).map((e) => e.textContent)).toEqual(['a', 'b']);
+  });
+});
+
+describe('tabs', () => {
+  const tabs = (value: string) =>
+    n(
+      'tabs',
+      { tabs: [['wwr', 'Wrong-way risk'], ['scen', 'Scenario analysis']], value, 'on-change': { $h: 'r/t#on-change' } },
+      [n('text', { text: `content of ${value}` }, [], 'r/t/0')],
+      'r/t',
+    );
+
+  it('renders a tab bar with the active tab selected, and its content', () => {
+    render(() => <NodeView node={tabs('wwr')} />);
+    const all = screen.getAllByRole('tab');
+    expect(all.map((t) => t.textContent)).toEqual(['Wrong-way risk', 'Scenario analysis']);
+    expect(all[0].getAttribute('aria-selected')).toBe('true');
+    expect(all[1].getAttribute('tabindex')).toBe('-1');
+    expect(screen.getByRole('tabpanel').textContent).toBe('content of wwr');
+  });
+
+  it('choosing another tab sends its id; the active one sends nothing', () => {
+    const sent = captureSent();
+    render(() => <NodeView node={tabs('wwr')} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Wrong-way risk' }));
+    expect(sent).toHaveLength(0);
+    fireEvent.click(screen.getByRole('tab', { name: 'Scenario analysis' }));
+    expect(sent.at(-1)).toEqual({ type: 'event', h: 'r/t#on-change', data: { value: 'scen' } });
+  });
+
+  it('arrow keys move to the next tab', () => {
+    const sent = captureSent();
+    render(() => <NodeView node={tabs('wwr')} />);
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Wrong-way risk' }), { key: 'ArrowRight' });
+    expect(sent.at(-1)?.data).toEqual({ value: 'scen' });
+  });
+
+  it('parses [id, label] pairs and bare ids', () => {
+    expect(parseTabs([['a', 'A'], 'b'])).toEqual([{ id: 'a', label: 'A' }, { id: 'b', label: 'b' }]);
+    expect(parseTabs(undefined)).toEqual([]);
   });
 });

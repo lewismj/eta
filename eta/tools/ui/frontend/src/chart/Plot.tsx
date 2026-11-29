@@ -272,7 +272,7 @@ export function Plot(props: { node: UiNode }) {
               </For>
             </ul>
           </Show>
-          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} />
+          <InfoButton id={props.node.id} title={title()} p={props.node.p as Record<string, unknown>} />
         </header>
       </Show>
       <div

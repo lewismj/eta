@@ -126,6 +126,26 @@ Sweeping `ρ̄ ∈ {0.1, …, 1.0}` produces the verified envelope
 `[L(ρ̄), U(ρ̄)]`, which is plotted against the Gaussian-copula CVA at
 the matching rank correlation.
 
+**Computing the envelope as lines (A3, `wwr-envelope.eta`).** For any
+multiplier `μ`, `U(ρ̄) ≤ T(c − μg) + |μ|ρ̄` holds for **every** `ρ̄`, with
+`T` the transport bound of §2.2 (any prices). So each `μ` is one Sinkhorn
+solve that yields a whole line, valid everywhere, and the envelope is the
+lower edge of a handful of lines: valid at every `ρ̄`, not only on a grid,
+with no per-`ρ̄` optimisation. Lines are placed at multiples (0.25 … 3) of
+the average slope from independence to the unconstrained witness, smallest
+first; a side stops at its first overshoot (the witness's `ρ_S` changes
+sign). Each solve's witness is an attainable point under the curve.
+Measured (CP-17, 150 paths): 6 solves, 3.3 s; `U` runs from $11,337 at
+`ρ̄ = 0` to the unconstrained $16,860 by `ρ̄ ≈ 0.37`, while the copula
+gives $3,006 (ρ = 0) to $9,776 (ρ = 0.9), all inside. The lower envelope
+is flat near $0: with zero drift, default can always avoid exposure.
+
+**Matching rank correlation: measure it, do not convert it.** Place each
+copula point at `ρ_S(π_copula)`: the same linear functional evaluated on
+the copula's own coupling of the same paths and buckets. The textbook
+`ρ_S = (6/π) arcsin(ρ/2)` relates the latent normals, not "exposure score
+against default time", so it would not match the constraint.
+
 ### 2.5 Financial reading of the certificate
 
 `vⱼ` is the price of default protection for bucket `j`. `uₙ` is a
@@ -157,8 +177,17 @@ one:
    (subtraction/compare). The bound itself, scaled to an integer
    `B = D·Σₙ uₙ + N·Σⱼ Pⱼ vⱼ` (i.e. `U = B / (N·D)`), is **computed by
    Lean**. Eta also computes it in float for display, never for the proof.
-5. **Guard.** The emitter asserts `(integer? x)` on every emitted value,
-   so a silent float promotion fails loudly before Lean sees anything.
+5. **Exactness, by construction.** `integer?` is **not** a guard: it
+   returns `#t` for integral floats (`13.0`, even an overflowed `1e+20`).
+   The core now has R7RS `exact`, `inexact`, `exact?`, `inexact?` and
+   `exact-integer?` (2026-11-29; before that, `number->string` also
+   printed floats to 6 significant digits, so a float reaching the emitter
+   would have corrupted the certificate silently). The encoder converts
+   with `exact` and checks every emitted value with `exact-integer?`.
+6. **Magnitudes stay in int64 in Eta.** `Σₙ uₙ ≤ N·max c ≈ 10¹¹` and
+   `Σⱼ Pⱼ vⱼ ≤ D·max|v| ≈ 10¹⁷` (since `Σ Pⱼ = D`). Only the scaled
+   `B = D·Σuₙ + N·ΣPⱼvⱼ` (up to ~10²⁰) needs big integers, and only Lean
+   forms it.
 
 If a bignum/rational package lands later, item 4's restriction can be
 dropped, but nothing here depends on it.
@@ -167,30 +196,38 @@ dropped, but nothing here depends on it.
 
 ## 4. Eta Side
 
-New directory `cookbook/xva-wwr-bound/`. It imports from
-`cookbook/xva-wwr/` (`market`, hazard/recovery tables) without modifying
-it.
+The Eta code lives beside the WWR explorer in `demo/risk-workbench/src/wwr/`
+(`wwr-bound.eta`, `wwr-bound.test.eta`), and the Lean project in
+`demo/risk-workbench/lean/`. It builds on the explorer's model
+(`wwr-model.eta`), so bounds are per counterparty, follow macro shocks,
+and compare against the CVA the explorer already prices. Keeping it in
+one folder keeps the single run command (imports resolve from the
+importing file's folder). Nothing is added to CMake or CI by default.
 
 ### 4.1 Path-level exposure (`exposure.eta`)
 
-`cookbook/xva-wwr/paths.eta:simulate-paths` returns **one shocked EE
-curve per counterparty**. That is not path-level exposure, so it cannot
-feed the bound. Add a self-contained generator:
+Simulate the explorer's netting set for the selected counterparty:
+`V(t) = μt + σW(t)` on the model's monthly grid (J = 60 over 5 years),
+with the counterparty's `μ`, `σ` and the current assumptions.
 
-- One netting set: a small book (2–3 IRS + 1 FX forward) for a single
-  CP, priced analytically under a 1-factor Hull–White rate and lognormal
-  FX, with `std.torch` `randn` for shocks and a fixed seed.
-- Output: `N × J` matrix of `Eₙ⁺(tⱼ)` (netted, uncollateralised in v1;
-  collateral via MPoR lag is a stretch).
-- If the v2 notebook's path simulator (`simulate-paths` macro, xva_wwr2
-  §5.4) lands first, add an adapter and retire this generator.
+- Uncollateralised: `Eₙ(tⱼ) = Vₙ(tⱼ)⁺`. Under a CSA: the move over the
+  margin period of risk above the threshold, `(ΔV_m − H)⁺`, drawn per
+  bucket (windows shorter than a month are independent).
+- Deterministic pure-Eta random numbers (Park–Miller + Box–Muller,
+  `wwr-rng.eta`) so the same seed gives a byte-identical certificate;
+  no torch needed for A1.
+- Output: the `N × J` matrix of `Eₙ(tⱼ)`. Its column means must match
+  the model's closed-form expected exposure (a test).
+- The richer IRS/FX book on `cookbook/xva-wwr`'s market model stays a
+  later adapter.
 
 ### 4.2 Marginals (`marginals.eta`)
 
-- `pⱼ` from the CP's hazard curve (flat hazard from `market.eta` in v1;
-  bootstrapped curve when available), then integer `Pⱼ` per §3.
-- Discount factors `D(tⱼ)` from `base-risk-free-rate`, and LGD from
-  `recovery-rates`.
+- `pⱼ = S(tⱼ₋₁) − S(tⱼ)` with `S(t) = e^{−λt}` and `λ` the model's
+  shocked hazard (`shocked-hazard`); `p_{J+1} = S(t_J)`. Integer `Pⱼ`
+  per §3 (largest-remainder rounding, `Σ Pⱼ = D` exactly).
+- Discount factors `e^{−r tⱼ}` with the model's rate, and LGD `1 − R`
+  from the counterparty.
 
 ### 4.3 Dual optimiser (`dual.eta`)
 
@@ -210,15 +247,25 @@ solver affects tightness only. The gap is always reported.
   to integer cents, discard the path potentials and **recompute
   `uₙ = maxⱼ(cₙⱼ − vⱼ)` exactly** in integers. Float error in Sinkhorn
   can only widen the gap, never invalidate the bound.
-- **Polish: subgradient.** `∂f/∂vⱼ = pⱼ − (#{n : argmax = j}) / N`,
-  starting from the Sinkhorn `v`, with a diminishing step, keeping the
-  best `v` seen. This is also the zero-dependency fallback when
-  `std.torch` is unavailable (warm-start from the `cₙⱼ` column means).
+- **Implemented (A2, `demo/risk-workbench/src/wwr/dual.eta`).** The torch
+  bindings reduce only whole tensors, but `softmax` takes a dimension, so
+  the price update is `v ← v + τ(log meanₙ softmax((C − v)/τ)ₙⱼ − log pⱼ)`
+  on costs scaled to [−1, 1], with τ from 1 to 10⁻⁵ (11 stages × 150
+  sweeps). Prices are centred on their median afterwards (U is invariant
+  to a common shift; centring minimises `Σ|vⱼ|`, the rounding term).
+- **Measured** (CP-17, 61 buckets): gap 0.02% at 200 paths, 0.46% at 500
+  (~1 s per bound), 1.2% at 1 000 (~4.5 s; 400 sweeps give 0.28% in
+  ~12 s). Example at 200 paths: U = $16,871 against an attainable
+  $16,868, independent CVA $2,916, L ≈ −$1.66 (attainable $0).
+- **Subgradient polish: tried and dropped.** Polyak steps toward the
+  witness value did not tighten the bound at all (the target sits below
+  the optimum, so the steps overshoot) and cost 5–14 s.
 - **Lower bound:** the same routine on `−c`.
-- **Primal witness for the gap.** From the final `v`, build a feasible
-  coupling by greedy transport (paths sorted by `cₙⱼ − vⱼ`, filling
-  bucket capacities `pⱼ`). `CVA(π_greedy) ≤ sup ≤ U`, so the reported
-  gap `U − CVA(π_greedy)` bounds the slack.
+- **Primal witness for the gap.** Round the final entropic plan to an
+  exactly feasible coupling (rows are exact; over-full columns are scaled
+  down and the shortfall restored with a rank-one fill, Altschuler, Weed
+  and Rigollet 2017), all in torch. `CVA(π) ≤ sup ≤ U`, so the reported
+  gap `U − CVA(π)` bounds the slack.
 - **Exact cross-check** on small instances (`N·(J+1) ≲ 2 000`): solve the
   primal LP with `clp:r-maximize` (`std.clpr`) and compare.
 - Budget variant: outer loop over `λ ≥ 0` (1–2 dims, golden-section or
@@ -226,6 +273,11 @@ solver affects tightness only. The gap is always reported.
   cost `cₙⱼ − Σₖ λₖ g⁽ᵏ⁾ₙⱼ`, warm-started from the previous `λ`.
 - The report records the solver path (sinkhorn / subgradient / clpr),
   `ε` schedule, iterations and gap.
+- **Exact re-check (independent of the solver).** A small checker
+  recomputes `uₙ = maxⱼ(cₙⱼ − vⱼ)` from the integer certificate, the two
+  int64 sums `Σuₙ` and `ΣPⱼvⱼ` (§3.6), and confirms `Σ Pⱼ = D`. The bound
+  is `U = Σuₙ / N + ΣPⱼvⱼ / D`. The UI badge reads *exact-checked* from
+  this, and *Lean-checked* once Track B lands.
 - **HiGHS (deferred, optional).** Only worth adding if the measured gap
   at target sizes is unacceptable, or for the portfolio-level
   multi-marginal problem (§10). If added: build the transportation LP
@@ -243,17 +295,20 @@ namespace EtaCert.Generated.Run20261128
 def N : ℕ := 1000
 def M : ℕ := 61          -- J + 1
 def D : ℕ := 1000000000
-def cHi : Array (Array ℤ) := #[ ... ]   -- cents
-def P   : Array ℕ := #[ ... ]           -- sums to D
-def v   : Array ℤ := #[ ... ]
+def cHi : List (List ℤ) := [ ... ]   -- cents; lists, not arrays (§5)
+def P   : List ℕ := [ ... ]          -- sums to D
+def v   : List ℤ := [ ... ]
+def B   : ℤ := 183421700000000000    -- claimed scaled bound
 
--- the scaled integer bound, evaluated by the kernel
-theorem bound_value : scaledUpper cHi P v = 183421700000000000 := by decide
+-- the kernel runs the checker on the data
+theorem checked : checkUpper N D cHi P v B = true := by decide
 
+-- any marginals within 1/D of P/D (rounding inside the theorem, §7)
 theorem wwr_upper :
-    ∀ π, IsCoupling (uniform N) (fun j => (P[j]! : ℚ) / D) π →
-      cva (toQ cHi) π ≤ 183421700000000000 / (N * D) :=
-  upper_of_dual cHi P v bound_value
+    ∀ p π, (∀ j, |p j - (P.get j : ℚ) / D| ≤ 1 / D) →
+      IsCoupling (uniform N) p π →
+      cva (toQ cHi) π ≤ B / (N * D) + (∑ j, |(v.get j : ℚ)|) / D :=
+  upper_of_check checked
 ```
 
 (The numbers above are placeholders.) Also writes a JSON sidecar with
@@ -279,7 +334,7 @@ with Lean and Mathlib pinned in `lean-toolchain` / `lake-manifest.json`.
 | `EtaCert/Coupling.lean` | `IsCoupling a p π` over `Fin N → Fin M → ℚ`; `cva` | small |
 | `EtaCert/Bound.lean` | `cva_le_dual` (§2.2) using `Finset.sup'`, `cva_ge_dual` (§2.3) using `Finset.inf'` | ~60 lines |
 | `EtaCert/Budget.lean` | `cva_le_dual_budget` (§2.4), `K` constraints with `λ ≥ 0` | ~60 lines |
-| `EtaCert/Compute.lean` | computable `scaledUpper/Lower` over `Array ℤ`; lemma that it equals the `Finset` expression scaled by `N·D` | **hardest part**: Array ↔ Finset sum plumbing |
+| `EtaCert/Check.lean` | computable `checkUpper/Lower` over `List`, structurally recursive (kernel-reducible); **one soundness theorem** each: `check … = true → bound`; marginal tolerance `|p − P/D| ≤ 1/D` handled inside | **hardest part**: list ↔ `Finset` sum plumbing, proved once |
 | `EtaCert/Examples.lean` | hand-checkable 2×2 and 3×3 instances | small |
 
 Core lemma shape:
@@ -292,11 +347,19 @@ theorem cva_le_dual {N M : ℕ} [NeZero M]
                              fun j => c n j - v j) + ∑ j, p j * v j
 ```
 
-Trusted path: instance theorems use `decide` (kernel evaluation). If
-kernel evaluation is too slow at target sizes, the fallback order is
-(a) split `scaledUpper` into per-chunk lemmas reduced with `decide`, and
+Trusted path: instance theorems use kernel evaluation (`decide`, kernel
+only). Data is `List` with structurally recursive functions: `Array`
+operations are defined by well-founded recursion, which the kernel often
+cannot reduce, so `decide` can simply fail on them. If kernel evaluation
+is too slow at target sizes, the fallback order is (a) per-chunk lemmas,
 then (b) `native_decide`. Option (b) trusts Lean's compiler, so any run
 using it is **labelled as such** in the report. Do not use it silently.
+
+**B0 feasibility spike (first Lean step, ~1 day).** Before any library
+work: emit synthetic certificates at 200×21, 1 000×61 and 5 000×61, check
+them with a minimal `checkUpper`, and record elaboration time, kernel
+time and memory. This decides list literals vs packed encodings, chunking,
+and whether B2 targets 1 000 paths or a smaller showcase size.
 
 ---
 
@@ -315,14 +378,22 @@ parallel with A3–A4 if there is capacity; it just doesn't block the demo.
 Lean and Mathlib; the Mathlib cache is a multi-GB first download). It is
 not installed on the development machine as of 2026-11-29.
 
+**Order** (agreed 2026-11-29): A1 → A2 → A3 → A4, then the B0 spike as
+a **decision gate**. If B0 shows small certificates check quickly, do
+B1–B2 at a showcase size (e.g. 200×21) for a genuine *Lean-checked*
+badge; B3 only if an audience asks for scale or the budget theorem. If
+B0 shows trouble, stop: Track A with the exact re-check stands on its
+own.
+
 | # | Slice | Deliverable |
 |---|---|---|
-| A1 | Eta exposure + marginals | `exposure.eta`, `marginals.eta`, integer encoding (§3), Spearman constants fixed |
-| A2 | Eta dual + witness | `dual.eta`: Sinkhorn (torch) + subgradient polish/fallback, greedy primal, CLP(R) cross-check on small sizes; upper and lower |
-| A3 | Budget sweep | λ-loop and `ρ̄` sweep producing the `[L(ρ̄), U(ρ̄)]` envelope; copula CVA on the same paths (§8.3) |
-| A4 | Report + UI | console report; a new panel in the WWR explorer (`cookbook/ui/wwr`, see [featured](../featured/wwr-explorer.md)): copula CVA(ρ) curve inside the `[L, U]` envelope, dual prices `vⱼ` (the super-hedge, §2.5), gap per point, status badge (*unchecked* until B lands), and an ⓘ help file in `cookbook/ui/wwr/docs/` |
-| B1 | Lean library core | Lake project, `Coupling`, `Bound` (upper + lower), `Examples`; builds in CI job (optional, §8) |
-| B2 | Emitter + `Compute.lean` + runner | end-to-end at `N=200, J=20`; negative test (§8.4); UI badge goes live (✓ / ✗) |
+| A1 | Paths + marginals + encoding | **Done:** `wwr-bound.eta`: paths from the explorer's model (§4.1), bucket probabilities (§4.2), exact integer encoding (§3), Spearman constants fixed |
+| A2 | Dual + witness + exact check | **Done:** Sinkhorn (torch), rounded-plan witness, CLP(R) cross-check on small sizes, the exact re-check (§4.3); upper and lower. Default panel size 500 paths (gap ≈ 0.5%, ~1 s per bound) |
+| A3 | Budget envelope | **Done:** `wwr-envelope.eta`: the envelope as the lower edge of bound lines (§2.4), filled one solve per step for UI ticks; Gaussian-copula CVA on the same paths, rank correlation measured directly (§8.3) |
+| A4 | Report + UI | **Done:** "Model-free bounds" panel (bottom row) and a *Compute model-free bounds* control; 300 paths, one unit of work per tick, restarts when the inputs settle; exact-checked in ~12-16 s for CP-17. Originally: console report; a new panel in the WWR explorer (`demo/risk-workbench`, see [featured](../featured/risk-workbench.md)): copula CVA(ρ) curve inside the `[L, U]` envelope, dual prices `vⱼ` (the super-hedge, §2.5), gap per point, status badge (*unchecked* until B lands), and an ⓘ help file in `demo/risk-workbench/docs/wwr/` |
+| B0 | Feasibility spike (gate) | timings at 200×21, 1 000×61, 5 000×61 (§5) |
+| B1 | Lean library core | Lake project in `demo/risk-workbench/lean/`, `Coupling`, `Bound` (upper + lower), `Examples` |
+| B2 | Emitter + `Check.lean` + runner | end-to-end at the B0-chosen size; negative test (§8.4); UI badge goes live (✓ / ✗) |
 | B3 | Budget theorem + scale | `Budget.lean`; measure kernel time at 1 000×61 and 5 000×61; chunking/fallbacks |
 | (opt) | HiGHS dual | only if A2's measured gap is unacceptable at target sizes (§4.3) |
 
@@ -337,7 +408,7 @@ not installed on the development machine as of 2026-11-29.
 | Instance theorem (data + `decide`) | checked by Lean | unless `native_decide` (labelled) |
 | Eta dual optimiser | **no** | any `v` gives a valid bound |
 | Integer rounding of `c` | **trusted, outside Lean** | conservative ceil/floor with margin (§3) |
-| `Pⱼ` rounding | **outside Lean** | theorem is about the rounded marginals; the deviation is reported |
+| `Pⱼ` rounding | checked by Lean | the theorem holds for any marginals within `1/D` of `Pⱼ/D`, at a cost of `Σ|vⱼ|/D` |
 | Exposure simulation, pricing, netting | **outside Lean** | the theorem is conditional on the emitted matrix |
 
 The headline wording in reports must match this table: *"no dependence
@@ -374,13 +445,14 @@ assumption, given these exposure scenarios and default probabilities"*.
 
 | Risk | Mitigation |
 |---|---|
-| Kernel `decide` too slow at 5 000 × 61 | Measure in PR 5; chunked lemmas; ship the 1 000-path size as the default; `native_decide` only as a labelled fallback |
-| `Compute.lean` Array↔Finset proof plumbing takes longer than estimated | Start with `List` + `List.sum` and `Fin` lookup; keep data small until the lemma is done; this is the critical path, so start it in PR 1 alongside `Bound.lean` |
+| Kernel `decide` too slow at 5 000 × 61 | B0 measures it first; chunked lemmas; showcase size as the default; `native_decide` only as a labelled fallback |
+| `Array` functions do not reduce in the kernel | Lists with structural recursion throughout (§5) |
+| `Check.lean` list↔Finset soundness proof takes longer than estimated | Proved once, not per run; keep data small until it is done; critical path of Track B |
 | Large literal arrays make Lean elaboration slow or memory-hungry | Base64/packed `String` literal decoded by a verified-by-`decide` parser, or split across files; measure first |
 | Dual not tight, so the gap is large | Gap is reported, not hidden; Sinkhorn with ε-scaling, then subgradient polish; CLP(R) exact check on small sizes; HiGHS only as a deferred option (§4.3) |
 | Sinkhorn underflow / slow at small ε | Log-domain updates; stop ε-scaling once the gap stops improving; any `v` is still valid |
 | Mathlib API churn (monthly releases) breaks `EtaCert` | Pin the toolchain and Mathlib; bump deliberately with a single PR; library is small (< 300 lines) |
-| Silent int→float promotion in Eta corrupts data | `integer?` guard on every emitted value (§3.5); keep products out of Eta |
+| Silent int→float promotion in Eta corrupts data | Exact conversion by construction and an `exact-integer?` check on every emitted value (§3.5; `integer?` cannot detect it); keep large products out of Eta (§3.6) |
 | Spearman normalisation subtleties with ties / discrete marginals | Fix the formula against brute-force rank correlation in PR 2 before using it as a constraint |
 | Readers over-read "verified CVA" | Mandatory wording from §7 in every report and chart caption |
 
@@ -406,26 +478,28 @@ assumption, given these exposure scenarios and default probabilities"*.
 
 | Slice | Effort |
 |---|---|
+| **Track A** | |
+| Paths (explorer model) + marginals + exact encoding | 1.0 d |
+| Dual (Sinkhorn + subgradient) + greedy witness + CLP(R) check + exact re-check | 1.5 d |
+| Budget sweep + envelope + copula on the same paths | 1.0 d |
+| Explorer panel + ⓘ help | 1.0 d |
+| *Track A subtotal* | *≈ 4.5 d* |
+| **Track B** (after the B0 gate) | |
+| B0 feasibility spike | 1.0 d |
 | Lean project, `Coupling`, `Bound` (upper/lower), examples | 1.5 d |
-| `Compute.lean` (Array↔Finset, scaled integer bound) | 2.0 d |
-| `Budget.lean` | 1.0 d |
-| Path-level exposure generator + marginals + integer encoding | 1.5 d |
-| Dual optimiser (Sinkhorn + subgradient) + greedy witness + CLP(R) cross-check | 1.5 d |
+| `Check.lean` (soundness, marginal tolerance) | 2.0 d |
 | Emitter + runner + negative tests | 1.0 d |
-| Scale measurements, chunking/fallbacks | 1.0 d |
-| Report + optional UI envelope chart | 1.0 d |
-| Optional CI job for Lean | 0.5 d |
-| **Total** | **≈ 11 engineering days** |
+| *B3 (optional): `Budget.lean`, scale, chunking* | *2.0 d* |
+| **Total** | **≈ 11 d with B3, ≈ 9 d without** |
 
 ---
 
 ## 12. Open Questions
 
-1. Which counterparty/netting set is the reference case? The plan
-   assumes a synthetic single-CP book in v1.
-2. Should Lean live in this repo (`cookbook/xva-wwr-bound/lean/`) or a
-   separate repo to keep Mathlib's size out of clones? Lake fetches
-   Mathlib on demand, so in-repo costs only the small `EtaCert` sources.
+1. ~~Reference case?~~ **Decided:** the explorer's selected
+   counterparty (its `wwr-model` netting set and hazard).
+2. ~~Where does Lean live?~~ **Decided:** in this repo,
+   `demo/risk-workbench/lean/`; Lake fetches Mathlib on demand.
 3. Is the optional CI job acceptable (Mathlib cache download ~ a few
    GB on first run), or should the Lean check be local-only?
 4. ~~Bring HiGHS forward?~~ **Decided: no, deferred.** The dual has
@@ -434,4 +508,8 @@ assumption, given these exposure scenarios and default probabilities"*.
    it with no new native dependency. Revisit only if the measured gap
    at target sizes is unacceptable, or for the portfolio-level problem.
 5. ~~Lean before UI?~~ **Decided: UI first** (Track A then Track B, §6).
-   The UI shows *unchecked* until the Lean check lands.
+   The UI shows *exact-checked* (§4.3) until the Lean check lands.
+6. ~~Is Lean worth it?~~ **Decided (2026-11-29):** Track A is the
+   substance (a model-free bound is a risk number in its own right); Lean
+   is positioning for technical audiences. Proceed to Track B only through
+   the B0 gate (§6).

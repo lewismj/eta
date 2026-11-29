@@ -1,6 +1,7 @@
 /**
- * Input elements: slider, select and toggle. Each sends its handler a
- * `{ value }` payload; std.ui unwraps it so Eta handlers receive the value.
+ * Input elements: slider, select, toggle and file button. Each sends its
+ * handler a `{ value }` payload (the file button sends `{ name, text }`);
+ * std.ui unwraps it so Eta handlers receive plain values.
  */
 
 import { For, createEffect, createSignal, onCleanup } from 'solid-js';
@@ -117,6 +118,55 @@ export function Toggle(props: NodeProps) {
         onChange={(ev) => send(props.node, 'on-change', ev.currentTarget.checked)}
       />
       <label for={id} class="field-label">{str(props.node.p.label)}</label>
+    </div>
+  );
+}
+
+const readText = (file: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result ?? ''));
+    r.onerror = () => reject(r.error);
+    r.readAsText(file);
+  });
+
+/** Largest file the file button reads and sends to Eta. */
+export const FILE_MAX_BYTES = 1 << 20;
+
+/**
+ * A button that opens the browser's file picker and sends the chosen file's
+ * name and text to Eta. Nothing is uploaded anywhere else; files over
+ * FILE_MAX_BYTES are refused with an inline message.
+ */
+export function FileButton(props: NodeProps) {
+  let input!: HTMLInputElement;
+  const [problem, setProblem] = createSignal<string | null>(null);
+  const onPick = async () => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > FILE_MAX_BYTES) {
+      setProblem(`${file.name} is larger than ${FILE_MAX_BYTES >> 20} MB`);
+      return;
+    }
+    setProblem(null);
+    const text = await readText(file);
+    const h = props.node.p['on-load'];
+    if (isHandler(h)) emitHandler(h, { name: file.name, text });
+  };
+  return (
+    <div class="field file-button">
+      <input
+        ref={input}
+        type="file"
+        hidden
+        accept={typeof props.node.p.accept === 'string' ? props.node.p.accept : undefined}
+        onChange={() => void onPick()}
+      />
+      <button type="button" class="button" onClick={() => input.click()}>
+        {str(props.node.p.label)}
+      </button>
+      {problem() && <span class="field-error" role="alert">{problem()}</span>}
     </div>
   );
 }

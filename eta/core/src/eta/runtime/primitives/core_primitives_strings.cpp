@@ -1,5 +1,6 @@
 #include <expected>
 #include <functional>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -11,6 +12,7 @@
 #include "eta/runtime/numeric_value.h"
 #include "eta/runtime/regex_builtins.h"
 #include "eta/runtime/string_view.h"
+#include "eta/util/number_format.h"
 
 namespace eta::runtime {
 
@@ -81,14 +83,9 @@ void PrimReg::register_strings() {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, "number->string: not a number"}});
         }
-        std::string out;
-        if (numeric.is_flonum()) {
-            std::ostringstream oss;
-            oss << numeric.float_val;
-            out = oss.str();
-        } else {
-            out = std::to_string(numeric.int_val);
-        }
+        /// Flonums print so that string->number reads back the same double.
+        const std::string out = numeric.is_flonum() ? ::eta::util::format_flonum(numeric.float_val)
+                                                    : std::to_string(numeric.int_val);
         return make_string(heap, intern_table, out);
     });
 
@@ -100,6 +97,10 @@ void PrimReg::register_strings() {
         }
 
         std::string text(sv->view());
+        /// R7RS spellings of the special values (what number->string prints).
+        if (text == "+inf.0") return make_flonum(std::numeric_limits<double>::infinity());
+        if (text == "-inf.0") return make_flonum(-std::numeric_limits<double>::infinity());
+        if (text == "+nan.0" || text == "-nan.0") return make_flonum(std::numeric_limits<double>::quiet_NaN());
         try {
             std::size_t pos = 0;
             const auto integer_value = std::stoll(text, &pos);

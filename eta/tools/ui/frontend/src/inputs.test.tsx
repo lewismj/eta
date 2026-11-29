@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library';
+import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Select, Slider, Toggle, parseOptions } from './inputs';
+import { FILE_MAX_BYTES, FileButton, Select, Slider, Toggle, parseOptions } from './inputs';
 import { captureSent, n } from './testing';
 
 afterEach(cleanup);
@@ -101,5 +101,39 @@ describe('Toggle', () => {
     expect(box.checked).toBe(true);
     fireEvent.click(box);
     expect(sent.at(-1)).toEqual({ type: 'event', h: 'r/t#on-change', data: { value: false } });
+  });
+});
+
+describe('FileButton', () => {
+  const node = n('file-button', { label: 'Load CSV', accept: '.csv', 'on-load': { $h: 'r/f#on-load' } });
+  const pick = (file: File) => {
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    fireEvent.change(input);
+  };
+
+  it('a button opens a hidden picker restricted by accept', () => {
+    render(() => <FileButton node={node} />);
+    expect(screen.getByRole('button', { name: 'Load CSV' })).toBeTruthy();
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.hidden).toBe(true);
+    expect(input.accept).toBe('.csv');
+  });
+
+  it('sends the file name and text', async () => {
+    const sent = captureSent();
+    render(() => <FileButton node={node} />);
+    const text = 'name,hazard\nA,0.01\n';
+    pick(new File([text], 'book.csv', { type: 'text/csv' }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ type: 'event', h: 'r/f#on-load', data: { name: 'book.csv', text } });
+  });
+
+  it('refuses a file over the limit without sending', async () => {
+    const sent = captureSent();
+    render(() => <FileButton node={node} />);
+    pick(new File(['x'.repeat(FILE_MAX_BYTES + 1)], 'huge.csv'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('huge.csv'));
+    expect(sent).toHaveLength(0);
   });
 });

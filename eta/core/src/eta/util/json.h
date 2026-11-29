@@ -16,6 +16,8 @@
 #include <variant>
 #include <vector>
 
+#include "eta/util/number_format.h"
+
 namespace eta::json {
 
 class Value;
@@ -117,7 +119,7 @@ inline void serialize(std::ostream& os, const Value& v) {
         } else if constexpr (std::is_same_v<T, int64_t>) {
             os << val;
         } else if constexpr (std::is_same_v<T, double>) {
-            os << val;
+            os << ::eta::util::format_double(val); // shortest text that reads back exactly
         } else if constexpr (std::is_same_v<T, std::string>) {
             escape_string(os, val);
         } else if constexpr (std::is_same_v<T, Array>) {

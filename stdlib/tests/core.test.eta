@@ -86,6 +86,39 @@
               (make-test "string=?" (lambda () (assert-true (string=? "abc" "abc"))))
               (make-test "string<?" (lambda () (assert-true (string<? "abc" "abd"))))
               (make-test "number->string" (lambda () (assert-equal "42" (number->string 42))))
+              (make-test
+                "number->string: floats print every digit needed"
+                (lambda ()
+                  (assert-equal "0.1" (number->string 0.1))
+                  (assert-equal "0.1234567" (number->string 0.1234567))
+                  (assert-equal "123456789.0" (number->string 123456789.0))
+                  (assert-equal "0.30000000000000004" (number->string (+ 0.1 0.2)))
+                  (assert-equal "1e+20" (number->string 1e20))
+                  (assert-equal "1.5e-07" (number->string 1.5e-7))))
+              (make-test
+                "number->string: inexact integers keep a decimal point"
+                (lambda ()
+                  (assert-equal "13.0" (number->string 13.0))
+                  (assert-equal "13.0" (number->string (ceiling 12.3)))
+                  (assert-equal "-0.0" (number->string -0.0))
+                  (assert-equal "13" (number->string (exact 13.0)))))
+              (make-test
+                "number->string: R7RS special values, read back by string->number"
+                (lambda ()
+                  (assert-equal "+inf.0" (number->string +inf.0))
+                  (assert-equal "-inf.0" (number->string -inf.0))
+                  (assert-equal "+nan.0" (number->string +nan.0))
+                  (assert-true (= +inf.0 (string->number "+inf.0")))
+                  (assert-true (= -inf.0 (string->number "-inf.0")))
+                  (let ((nan (string->number "+nan.0"))) (assert-true (not (= nan nan))))))
+              (make-test
+                "number->string / string->number round-trip exactly"
+                (lambda ()
+                  (for-each
+                    (lambda (x) (assert-true (= x (string->number (number->string x)))))
+                    (list 0.1 (+ 0.1 0.2) 1e-300 1.7976931348623157e308 123456789.123456789 -2.5 13.0))
+                  (assert-true (inexact? (string->number (number->string 13.0))))
+                  (assert-true (exact? (string->number (number->string 13))))))
               (make-test "string->number" (lambda () (assert-equal 42 (string->number "42"))))))
 
           ;; ── Type predicates ──────────────────────────────────────
@@ -97,7 +130,23 @@
               (make-test "symbol?" (lambda () (assert-true (symbol? 'foo))))
               (make-test "pair?" (lambda () (assert-true (pair? '(1 2)))))
               (make-test "boolean?" (lambda () (assert-true (boolean? #t))))
-              (make-test "procedure?" (lambda () (assert-true (procedure? car))))))
+              (make-test "procedure?" (lambda () (assert-true (procedure? car))))
+              (make-test
+                "exact? inexact? exact-integer?"
+                (lambda ()
+                  (assert-true (exact? 13))
+                  (assert-true (inexact? 13.0))
+                  (assert-true (integer? 13.0))
+                  (assert-true (not (exact-integer? 13.0)))
+                  (assert-true (exact-integer? 13))
+                  (assert-true (not (exact-integer? "13")))))
+              (make-test
+                "exact and inexact convert"
+                (lambda ()
+                  (assert-true (exact-integer? (exact 1234567890123.0)))
+                  (assert-equal "1234567890123" (number->string (exact 1234567890123.0)))
+                  (assert-true (inexact? (inexact 3)))
+                  (assert-true (= 3 (inexact 3)))))))
 
           ;; ── std.core combinators ─────────────────────────────────
           (make-group

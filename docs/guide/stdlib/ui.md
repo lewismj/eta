@@ -43,6 +43,14 @@ and `'()` are ignored, so `(if cond node #f)` and `(map ...)` work inline.
   `$$...$$` display), rendered as MathML by Temml, which loads on first use.
   A `$` is maths only when tight: `$x$` is maths, `$5 and $10` is text, and
   `\$` is a literal dollar.
+- `'source` (a list from `ui:source`) adds the code behind a node: the ⓘ
+  drawer gets **Explain** and **Code** tabs (or just the code when there is
+  no `'info`). `(ui:source path name ...)` cuts each named top-level
+  `defun` or `define`, with the `;;` comments directly above it, out of an
+  Eta file exactly as formatted, so the excerpt always matches the running
+  code; it returns `'()` when the file is missing. The Code tab colours
+  comments, strings, numbers, quoted symbols, special forms and the defined
+  name through `--code-*` theme tokens.
 - `'key` gives a child a stable identity, so the front end can animate it.
 
 ## Layout and content
@@ -50,9 +58,9 @@ and `'()` are ignored, so `(if cond node #f)` and `(map ...)` work inline.
 | Symbol | Description |
 | --- | --- |
 | `(ui:window title . children)` | Root of an app. `'id` names the app (port, saved session, reconnect); defaults to the title. `'window-width`, `'window-height` size the standalone window. |
-| `(ui:row . children)` / `(ui:column . children)` | Flex layout. `'width` (px), `'height` (px), `'flex` (grow factor; `0` sizes to content). |
+| `(ui:row . children)` / `(ui:column . children)` | Flex layout. `'width` (px), `'height` (px), `'flex` (grow factor; `0` sizes to content), `'align` (`"start"`, `"center"`, `"end"` on the cross axis). Panels in a column keep their natural height; the column scrolls. |
 | `(ui:panel . children)` / `(ui:card . children)` | Surface with an optional `'title`. |
-| `(ui:heading text)` / `(ui:text text)` | Text; `(ui:text s 'muted #t)` for secondary notes. |
+| `(ui:heading text)` / `(ui:text text)` | Text; `(ui:text s 'muted #t)` for secondary notes, `'tone "critical"` for an error (announced as an alert). |
 | `(ui:stat label value)` | Headline figure. `'format`: `"num"`, `"pct"`, `"bp"`, `"int"`, `"usd"`. |
 | `(ui:kv rows)` | Key/value list from `(label . value)` pairs. |
 | `(ui:button label)` | `'on-click`, `'variant "primary"`. |
@@ -67,6 +75,8 @@ Input handlers receive the new value directly.
 | `(ui:slider label)` | `'min`, `'max`, `'step`, `'value`, `'format`, `'on-change`. Sends live (throttled) updates while dragging; `'live #f` sends only on release. |
 | `(ui:select label options)` | `options`: strings or `(value . label)` pairs. `'value`, `'on-change` (value string). |
 | `(ui:toggle label)` | `'value` (`#t`/`#f`), `'on-change` (boolean). |
+| `(ui:tabs tabs)` | Tab bar over the active tab's content. `tabs`: ids or `(id . label)` pairs; `'value` (active id), `'on-change` (chosen id). Pass only the active tab's content as children, so only the tab on screen is built and sent. |
+| `(ui:file-button label)` | Opens the browser's file picker. `'accept` (e.g. `".csv"`), `'on-load` (called with the file name and its text). Files over 1 MB are refused in the browser. |
 
 ## Tables
 

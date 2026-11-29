@@ -124,7 +124,9 @@ export function Dag(props: { node: UiNode }) {
   const subtitle = () => (typeof props.node.p.subtitle === 'string' ? props.node.p.subtitle : '');
   const style = () => {
     const h = props.node.p.height;
-    return typeof h === 'number' ? { height: `${h}px`, flex: 'none' } : { flex: '1 1 0' };
+    const f = props.node.p.flex;
+    if (typeof h === 'number') return { height: `${h}px`, flex: 'none' };
+    return { flex: typeof f === 'number' && f > 0 ? `${f} 1 0` : '1 1 0' };
   };
 
   const valueText = (id: string) => {
@@ -139,7 +141,7 @@ export function Dag(props: { node: UiNode }) {
         <header class="plot-head">
           <span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{subtitle()}</span>
-          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} />
+          <InfoButton id={props.node.id} title={title()} p={props.node.p as Record<string, unknown>} />
         </header>
       </Show>
       <Show when={!problem()} fallback={<div class="plot-fallback" role="alert">{problem()}</div>}>
@@ -202,6 +204,7 @@ export function Dag(props: { node: UiNode }) {
                       const p = () => L().pos.get(id) ?? ORIGIN;
                       const w = () => L().nodeW;
                       const h = () => L().nodeH;
+                      const lines = () => L().lines.get(id) ?? [n().label];
                       const delta = () => deltas().get(id);
                       onCleanup(() => halos.delete(id));
                       const cls = () =>
@@ -242,10 +245,16 @@ export function Dag(props: { node: UiNode }) {
                           />
                           <rect class="dag-box" x={-w() / 2} y={-h() / 2} width={w()} height={h()} />
                           <rect class="dag-tag" x={-w() / 2} y={-h() / 2} width={3} height={h()} />
-                          <text class="dag-label" y={-5}>
-                            {n().label}
+                          <text class="dag-label" y={lines().length > 1 ? -11 : -5}>
+                            <For each={lines()}>
+                              {(line, i) => (
+                                <tspan x={0} dy={i() === 0 ? 0 : 12}>
+                                  {line}
+                                </tspan>
+                              )}
+                            </For>
                           </text>
-                          <text class="dag-value num" y={13}>
+                          <text class="dag-value num" y={lines().length > 1 ? 19 : 13}>
                             {valueText(id)}
                           </text>
                           <Show when={delta() !== undefined}>

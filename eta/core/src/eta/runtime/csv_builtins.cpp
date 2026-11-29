@@ -22,6 +22,7 @@
 #include "eta/runtime/string_view.h"
 #include "eta/runtime/types/types.h"
 #include "eta/runtime/value_formatter.h"
+#include "eta/util/number_format.h"
 
 namespace eta::runtime {
 using namespace eta::runtime::nanbox;
@@ -877,11 +878,7 @@ std::expected<CsvCell, RuntimeError> value_to_cell(
 
     auto n = classify_numeric(value, heap);
     if (n.is_fixnum()) return CsvCell{std::to_string(n.int_val), true};
-    if (n.is_flonum()) {
-        std::ostringstream oss;
-        oss << n.float_val;
-        return CsvCell{oss.str(), true};
-    }
+    if (n.is_flonum()) return CsvCell{::eta::util::format_double(n.float_val), true};
 
     if (ops::is_boxed(value) && ops::tag(value) == Tag::Symbol) {
         auto text = intern_table.get_string(ops::payload(value));

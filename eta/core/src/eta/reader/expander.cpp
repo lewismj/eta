@@ -48,6 +48,7 @@ namespace eta::reader::expander {
             "cons","car","cdr","list","append","apply","not",
             "eq?","eqv?","equal?","null?","pair?","number?","boolean?",
             "string?","char?","symbol?","procedure?","integer?","vector?",
+            "exact?","inexact?","exact-integer?","exact","inexact",
             "set-car!","set-cdr!",
             "map","for-each","length","reverse","list-ref","list-tail",
 

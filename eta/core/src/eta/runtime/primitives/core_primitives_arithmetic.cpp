@@ -15,6 +15,7 @@
 #include "eta/runtime/types/tape.h"
 #include "eta/runtime/types/tape_ref.h"
 #include "eta/runtime/vm/vm.h"
+#include "eta/util/number_format.h"
 
 namespace eta::runtime {
 
@@ -327,6 +328,69 @@ void PrimReg::register_arithmetic() {
                        : nanbox::False;
         }
         return nanbox::False;
+    });
+
+    /**
+     * Exactness (R7RS): exact? inexact? exact-integer? exact inexact
+     *
+     * Eta's numbers are exact integers (fixnums, int64) and inexact reals
+     * (flonums, IEEE double); there are no exact rationals or bignums. So
+     * every exact number is an integer, and `exact` of a flonum that is not
+     * an integer, is not finite, or lies outside int64 is an error (R7RS
+     * allows this when no exact equivalent exists). `integer?` stays a test
+     * of value: (integer? 13.0) is #t, (exact-integer? 13.0) is #f.
+     */
+
+    auto require_number = [&heap](const char* name, LispVal v) -> std::expected<NumericValue, RuntimeError> {
+        const auto n = classify_numeric(v, heap);
+        if (!n.is_valid()) {
+            return std::unexpected(RuntimeError{VMError{
+                RuntimeErrorCode::TypeError, std::string(name) + ": argument is not a number"}});
+        }
+        return n;
+    };
+
+    env.register_builtin("exact?", 1, false, [require_number](Args args) -> std::expected<LispVal, RuntimeError> {
+        const auto n = require_number("exact?", args[0]);
+        if (!n) return std::unexpected(n.error());
+        return n->is_fixnum() ? nanbox::True : nanbox::False;
+    });
+
+    env.register_builtin("inexact?", 1, false, [require_number](Args args) -> std::expected<LispVal, RuntimeError> {
+        const auto n = require_number("inexact?", args[0]);
+        if (!n) return std::unexpected(n.error());
+        return n->is_flonum() ? nanbox::True : nanbox::False;
+    });
+
+    /// Any object: #t only for exact integers (no error for non-numbers).
+    env.register_builtin("exact-integer?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        return classify_numeric(args[0], heap).is_fixnum() ? nanbox::True : nanbox::False;
+    });
+
+    env.register_builtin("exact", 1, false, [&heap, require_number](Args args) -> std::expected<LispVal, RuntimeError> {
+        const auto n = require_number("exact", args[0]);
+        if (!n) return std::unexpected(n.error());
+        if (n->is_fixnum()) return args[0];
+        const double d = n->float_val;
+        const auto fail = [d](const char* why) {
+            return std::unexpected(RuntimeError{VMError{
+                RuntimeErrorCode::TypeError,
+                std::string("exact: ") + why + ": " + ::eta::util::format_flonum(d)}});
+        };
+        if (!std::isfinite(d)) return fail("no exact equivalent");
+        if (d != std::floor(d)) return fail("not an integer (no exact rationals)");
+        /// int64 covers [-2^63, 2^63); both bounds are exact doubles.
+        if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) {
+            return fail("outside the exact integer range");
+        }
+        return make_fixnum(heap, static_cast<int64_t>(d));
+    });
+
+    env.register_builtin("inexact", 1, false, [require_number](Args args) -> std::expected<LispVal, RuntimeError> {
+        const auto n = require_number("inexact", args[0]);
+        if (!n) return std::unexpected(n.error());
+        if (n->is_flonum()) return args[0];
+        return make_flonum(static_cast<double>(n->int_val));
     });
 
     /**

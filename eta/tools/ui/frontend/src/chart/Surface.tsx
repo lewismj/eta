@@ -344,7 +344,7 @@ export function Surface(props: { node: UiNode }) {
         <header class="plot-head">
           <span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{subtitle()}</span>
-          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} />
+          <InfoButton id={props.node.id} title={title()} p={props.node.p as Record<string, unknown>} />
         </header>
       </Show>
       <div class="plot-area surface-area" ref={area} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>

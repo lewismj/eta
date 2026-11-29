@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cascade, edgeGeometry, edgeSign, edgeWidth, flowSeconds, focusSet, layoutDag, maxAbsWeight, numericValues,
+  DAG_GAP_MIN, cascade, labelLines, edgeGeometry, edgeSign, edgeWidth, flowSeconds, focusSet, layoutDag, maxAbsWeight, numericValues,
   orderColumns, parseDag, rankNodes, topoOrder, validateDag,
 } from './dagModel';
 
@@ -110,8 +110,22 @@ describe('layoutDag', () => {
   });
   it('a lone node in a column is vertically centred', () => expect(L.pos.get('cva')!.y).toBe(150));
   it('node width shrinks in narrow boxes but stays readable', () => {
-    expect(layoutDag(d, rankNodes(d), 300, 300).nodeW).toBe(92);
+    expect(layoutDag(d, rankNodes(d), 300, 300).nodeW).toBe(72);
     expect(layoutDag(d, rankNodes(d), 2000, 300).nodeW).toBe(150);
+  });
+  it('keeps a gap for edge labels between columns before nodes reach their minimum', () => {
+    for (const w of [480, 520, 640]) {
+      const l = layoutDag(d, rankNodes(d), w, 300);
+      const xs = [...new Set([...l.pos.values()].map((p) => p.x))].sort((a, b) => a - b);
+      for (let i = 1; i < xs.length; i++) expect(xs[i] - xs[i - 1] - l.nodeW).toBeGreaterThanOrEqual(DAG_GAP_MIN - 1);
+    }
+  });
+  it('wraps a label too wide for its node and makes the nodes taller', () => {
+    const narrow = layoutDag(d, rankNodes(d), 440, 300);
+    expect(narrow.lines.get('factor')).toEqual(['SYSTEMIC', 'FACTOR']);
+    expect(narrow.lines.get('cva')).toEqual(['CVA']);
+    expect(narrow.nodeH).toBe(58);
+    expect(layoutDag(d, rankNodes(d), 2000, 300).nodeH).toBe(46);
   });
 });
 
@@ -167,5 +181,14 @@ describe('focusSet', () => {
     const f = focusSet(parseDag(wwr), 'hazard');
     expect([...f.nodes].sort()).toEqual(['cva', 'default', 'hazard', 'oil', 'usd']);
     expect([...f.edges].sort()).toEqual(['default->cva', 'hazard->default', 'oil->hazard', 'usd->hazard']);
+  });
+});
+
+describe('labelLines', () => {
+  it('keeps a label that fits, splits at the space nearest the middle, never splits one word', () => {
+    expect(labelLines('CVA', 60)).toEqual(['CVA']);
+    expect(labelLines('DEFAULT BY 5Y', 70)).toEqual(['DEFAULT', 'BY 5Y']);
+    expect(labelLines('EE | DEFAULT', 60)).toEqual(['EE |', 'DEFAULT']);
+    expect(labelLines('SUPERCALIFRAGILISTIC', 40)).toEqual(['SUPERCALIFRAGILISTIC']);
   });
 });

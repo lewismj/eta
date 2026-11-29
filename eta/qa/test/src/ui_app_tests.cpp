@@ -1,6 +1,6 @@
 /**
  * @file ui_app_tests.cpp
- * @brief End-to-end tests of std.ui apps: launch the real cookbook programs
+ * @brief End-to-end tests of std.ui apps: launch the real cookbook and demo programs
  * with etai (ETA_UI=none), connect like a browser over the WebSocket, and
  * drive them through their event handlers.
  *
@@ -76,6 +76,10 @@ std::string handler_id(const json::Value& node, const std::string& prop) {
     BOOST_REQUIRE_MESSAGE(h.is_object() && h["$h"].is_string(), "node has no handler " + prop);
     return h["$h"].as_string();
 }
+
+/// The risk workbench demo, relative to the cookbook (demo/ is its sibling).
+const std::string kWorkbench = "../demo/risk-workbench/src/risk_workbench.eta";
+const std::string kWorkbenchId = "eta.demo.risk-workbench";
 
 double number(const json::Value& v) {
     if (v.is_int()) return static_cast<double>(v.as_int());
@@ -187,6 +191,19 @@ private:
     DecodedFrame last_frame_;
 };
 
+namespace {
+/// Take the first render, choose tab `id` in the tab bar, and return the
+/// render that follows.
+json::Value open_tab(AppSession& app, const std::string& id) {
+    auto msg = app.next_render();
+    const auto* tabs = find_one(msg["tree"], "tabs");
+    BOOST_REQUIRE(tabs);
+    if ((*tabs)["p"]["value"].as_string() == id) return msg;
+    app.event(handler_id(*tabs, "on-change"), "{\"value\":" + ui::json_quote(id) + "}");
+    return app.next_render();
+}
+}  // namespace
+
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(ui_app_tests)
@@ -228,14 +245,14 @@ BOOST_AUTO_TEST_CASE(frontier_app_renders_and_handles_events) {
 }
 
 BOOST_AUTO_TEST_CASE(wwr_app_renders_every_view) {
-    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    AppSession app(kWorkbench, kWorkbenchId);
     if (app.skipped()) {
         BOOST_TEST_MESSAGE("etai or cookbook not available - skipping");
         return;
     }
-    auto msg = app.next_render();
+    auto msg = open_tab(app, "wwr");
     const auto& tree = msg["tree"];
-    BOOST_TEST(tree["p"]["title"].as_string() == "Wrong-way risk explorer");
+    BOOST_TEST(tree["p"]["title"].as_string() == "Risk workbench");
 
     // Exposure profile: band + fill + three lines over 60 monthly steps.
     const auto* profile = find_one(tree, "plot", with_title_prefix("Exposure profile - CP-17"));
@@ -248,20 +265,21 @@ BOOST_AUTO_TEST_CASE(wwr_app_renders_every_view) {
     find_nodes(*profile, "area", areas);
     BOOST_TEST(areas.size() == 2u);
 
-    // Bars: 10 counterparties, always including the selected CP-17.
+    // Bars: all 30 counterparties, largest CVA first, CP-17 selected.
     const auto* bars = find_one(tree, "bars");
     BOOST_REQUIRE(bars);
-    BOOST_TEST((*bars)["p"]["categories"].as_array().size() == 10u);
-    bool has_selected = false;
-    for (const auto& c : (*bars)["p"]["categories"].as_array()) has_selected = has_selected || c.as_string() == "CP-17";
-    BOOST_TEST(has_selected);
+    const auto& cats = (*bars)["p"]["categories"].as_array();
+    BOOST_TEST(cats.size() == 30u);
     BOOST_TEST((*bars)["p"]["selected"].as_string() == "CP-17");
 
-    // Heatmap: 10 x 3 elasticities, CP-17 selected.
+    // Heatmap: 30 x 3 elasticities, rows in the same order as the bars.
     const auto* heat = find_one(tree, "heatmap");
     BOOST_REQUIRE(heat);
     BOOST_TEST((*heat)["p"]["cols"].as_array().size() == 3u);
-    BOOST_TEST(app.buffer_length((*heat)["p"]["values"]) == 30u);
+    BOOST_TEST(app.buffer_length((*heat)["p"]["values"]) == 90u);
+    const auto& heat_rows = (*heat)["p"]["rows"].as_array();
+    BOOST_REQUIRE(heat_rows.size() == cats.size());
+    for (std::size_t i = 0; i < cats.size(); ++i) BOOST_TEST(heat_rows[i].as_string() == cats[i].as_string());
 
     // Hedge alternatives for CP-17: three macro instruments and a CDS.
     const auto* hedge_table = find_one(tree, "table", with_title_prefix("Hedge alternatives - CP-17"));
@@ -292,9 +310,9 @@ BOOST_AUTO_TEST_CASE(wwr_app_renders_every_view) {
 }
 
 BOOST_AUTO_TEST_CASE(wwr_app_reprices_on_assumption_changes) {
-    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    AppSession app(kWorkbench, kWorkbenchId);
     if (app.skipped()) return;
-    auto first = app.next_render();
+    auto first = open_tab(app, "wwr");
     const auto* stat = find_one(first["tree"], "stat", with_label("Book CVA with wrong-way risk"));
     BOOST_REQUIRE(stat);
     const double cva0 = number((*stat)["p"]["value"]);
@@ -331,9 +349,9 @@ BOOST_AUTO_TEST_CASE(wwr_app_reprices_on_assumption_changes) {
 }
 
 BOOST_AUTO_TEST_CASE(wwr_app_links_selection_across_views) {
-    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    AppSession app(kWorkbench, kWorkbenchId);
     if (app.skipped()) return;
-    auto first = app.next_render();
+    auto first = open_tab(app, "wwr");
     const auto* bars = find_one(first["tree"], "bars");
     BOOST_REQUIRE(bars);
     const std::string target = (*bars)["p"]["categories"].as_array().at(3).as_string();
@@ -375,9 +393,9 @@ double dag_value(const json::Value& dag, const std::string& id) {
 } // namespace
 
 BOOST_AUTO_TEST_CASE(wwr_app_intervenes_from_the_causal_graph) {
-    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    AppSession app(kWorkbench, kWorkbenchId);
     if (app.skipped()) return;
-    auto first = app.next_render();
+    auto first = open_tab(app, "wwr");
     const auto* dag = find_one(first["tree"], "dag");
     BOOST_REQUIRE(dag);
     const double hazard0 = dag_value(*dag, "hazard");
@@ -427,9 +445,9 @@ int progress(const json::Value& tree, const std::string& label) {
 // The timer ('on-tick) drives training: after one click, renders keep
 // arriving with no further events until the run completes.
 BOOST_AUTO_TEST_CASE(wwr_app_animates_torch_calibration_on_ticks) {
-    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    AppSession app(kWorkbench, kWorkbenchId);
     if (app.skipped()) return;
-    auto first = app.next_render();
+    auto first = open_tab(app, "wwr");
     BOOST_TEST(progress(first["tree"], "Epoch") == 1);
     const auto* start = find_one(first["tree"], "button", with_label("Calibrate betas (torch)"));
     BOOST_REQUIRE(start);
@@ -464,9 +482,9 @@ BOOST_AUTO_TEST_CASE(wwr_app_animates_torch_calibration_on_ticks) {
 }
 
 BOOST_AUTO_TEST_CASE(wwr_app_animates_causal_study_on_ticks) {
-    AppSession app("ui/wwr/wwr.eta", "eta.cookbook.wwr");
+    AppSession app(kWorkbench, kWorkbenchId);
     if (app.skipped()) return;
-    auto first = app.next_render();
+    auto first = open_tab(app, "wwr");
     const int days0 = progress(first["tree"], "Days observed");
     const auto* start = find_one(first["tree"], "button", with_label("Run causal study"));
     BOOST_REQUIRE(start);
@@ -483,6 +501,79 @@ BOOST_AUTO_TEST_CASE(wwr_app_animates_causal_study_on_ticks) {
     }
     BOOST_TEST(last == 240);
     BOOST_TEST(number(*kv_value(msg["tree"], "DR-learner RMSE")) < number(*kv_value(msg["tree"], "Naive RMSE")));
+}
+
+// Model-free bounds fill in on ticks after one click, ending exact-checked.
+BOOST_AUTO_TEST_CASE(wwr_app_computes_model_free_bounds_on_ticks) {
+    AppSession app(kWorkbench, kWorkbenchId);
+    if (app.skipped()) return;
+    auto first = open_tab(app, "wwr");
+    BOOST_TEST(kv_value(first["tree"], "Model-free bounds")->as_string() == "off");
+    BOOST_REQUIRE(find_one(first["tree"], "plot", with_title_prefix("Model-free bounds")));
+    const auto* start = find_one(first["tree"], "button", with_label("Compute model-free bounds"));
+    BOOST_REQUIRE(start);
+    app.event(handler_id(*start, "on-click"));
+
+    json::Value msg;
+    std::string status;
+    for (int i = 0; i < 400 && status != "exact-checked" && status != "exact check FAILED"; ++i) {
+        msg = app.next_render();
+        status = kv_value(msg["tree"], "Model-free bounds")->as_string();
+    }
+    BOOST_TEST(status == "exact-checked");
+
+    // The chart: the range as a band, the independent line, attained worst
+    // cases and the nine copula points.
+    const auto* plot = find_one(msg["tree"], "plot", with_title_prefix("Model-free bounds"));
+    BOOST_REQUIRE(plot);
+    std::vector<const json::Value*> bands, points;
+    find_nodes(*plot, "area", bands);
+    find_nodes(*plot, "points", points);
+    BOOST_TEST(bands.size() == 1u);
+    BOOST_REQUIRE(points.size() == 2u);
+    BOOST_TEST((*points[1])["p"]["keys"].as_array().size() == 9u);
+}
+
+BOOST_AUTO_TEST_CASE(workbench_opens_on_scenarios_and_solves_a_reverse_stress_test) {
+    AppSession app(kWorkbench, kWorkbenchId);
+    if (app.skipped()) {
+        BOOST_TEST_MESSAGE("etai or demo not available - skipping");
+        return;
+    }
+    auto first = app.next_render();
+    const auto* tabs = find_one(first["tree"], "tabs");
+    BOOST_REQUIRE(tabs);
+    BOOST_TEST((*tabs)["p"]["value"].as_string() == "scenarios");
+    BOOST_TEST((*tabs)["p"]["tabs"].as_array().size() == 2u);
+
+    // Seven standard scenarios, every counterparty under each.
+    const auto* bars = find_one(first["tree"], "bars");
+    BOOST_REQUIRE(bars);
+    BOOST_TEST((*bars)["p"]["categories"].as_array().size() == 7u);
+    const auto* heat = find_one(first["tree"], "heatmap");
+    BOOST_REQUIRE(heat);
+    BOOST_TEST(app.buffer_length((*heat)["p"]["values"]) == 30u * 7u);
+
+    // Solve for the smallest move to +50% book CVA: one counterparty is
+    // tabulated per tick, then the answer is re-priced exactly.
+    const auto* solve = find_one(first["tree"], "button", with_label("Solve"));
+    BOOST_REQUIRE(solve);
+    app.event(handler_id(*solve, "on-click"));
+    json::Value msg;
+    std::string status;
+    for (int i = 0; i < 200 && status.rfind("solved", 0) != 0; ++i) {
+        msg = app.next_render();
+        status = kv_value(msg["tree"], "Status")->as_string();
+    }
+    BOOST_TEST(status == "solved, exact CVA checked");
+    BOOST_TEST(kv_value(msg["tree"], "Change")->as_string() == "+50.0%");
+
+    // The answer becomes an eighth scenario.
+    const auto* add = find_one(msg["tree"], "button", with_label("Add as a scenario"));
+    BOOST_REQUIRE(add);
+    app.event(handler_id(*add, "on-click"));
+    auto added = app.next_render();
+    BOOST_TEST(find_one(added["tree"], "bars")->operator[]("p")["categories"].as_array().size() == 8u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

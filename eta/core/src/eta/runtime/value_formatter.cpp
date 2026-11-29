@@ -1,5 +1,7 @@
 #include "eta/runtime/value_formatter.h"
 
+#include "eta/util/number_format.h"
+
 namespace eta::runtime {
 
 using namespace eta::runtime::nanbox;
@@ -30,17 +32,9 @@ std::string format_value(LispVal v, FormatMode mode, Heap& heap, InternTable& in
     if (v == nanbox::False) return "#f";
 
     if (!ops::is_boxed(v)) {
-        /// Raw double (unboxed flonum)
-        std::ostringstream oss;
-        double d = std::bit_cast<double>(v);
-        oss << d;
-        std::string s = oss.str();
-        /// Ensure there's a decimal point for write mode
-        if (mode == FormatMode::Write && s.find('.') == std::string::npos && s.find('e') == std::string::npos
-            && s.find('E') == std::string::npos && s != "inf" && s != "-inf" && s != "nan" && s != "-nan") {
-            s += ".0";
-        }
-        return s;
+        /// Raw double (unboxed flonum): shortest round-trip text, "13.0" for
+        /// integral values in every mode (R7RS), "+inf.0" / "+nan.0".
+        return ::eta::util::format_flonum(std::bit_cast<double>(v));
     }
 
     Tag t = ops::tag(v);
@@ -137,11 +131,7 @@ std::string format_value(LispVal v, FormatMode mode, Heap& heap, InternTable& in
         if (n.is_fixnum()) {
             return std::to_string(n.int_val);
         }
-        if (n.is_flonum()) {
-            std::ostringstream oss;
-            oss << n.float_val;
-            return oss.str();
-        }
+        if (n.is_flonum()) return ::eta::util::format_flonum(n.float_val);
 
         /// Cons (pair / list)
         if (auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(id)) {

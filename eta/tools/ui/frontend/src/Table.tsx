@@ -103,7 +103,7 @@ export function Table(props: { node: UiNode }) {
       <Show when={title() || hasInfo(props.node.p)}>
         <header class="plot-head"><span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{spec().rows.length} rows</span>
-          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} /></header>
+          <InfoButton id={props.node.id} title={title()} p={props.node.p as Record<string, unknown>} /></header>
       </Show>
       <div class="table-scroll" ref={scroller}>
         <table style={{ width: `${table.getTotalSize()}px` }}>

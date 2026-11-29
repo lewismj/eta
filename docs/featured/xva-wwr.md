@@ -8,7 +8,7 @@
 
 ## Summary
 
-> **See it live:** the [WWR Explorer](wwr-explorer.md) is an interactive
+> **See it live:** the [Risk Workbench](risk-workbench.md) is an interactive
 > `std.ui` app built on a closed-form version of this model: causal graph
 > with interventions, 3D exposure given default, torch beta calibration
 > and a DR-learner causal study.

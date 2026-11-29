@@ -284,6 +284,7 @@ bool Driver::run_file(const fs::path& path) {
     if (!ensure_current_thread_actor_identity("run_file")) {
         return false;
     }
+    const ProgramRootScope program_root(resolver_, path);
     if (!ensure_package_sidecars_loaded(path.parent_path())) {
         return false;
     }
@@ -306,6 +307,7 @@ std::optional<Driver::CompileResult> Driver::compile_file(const fs::path& path) 
     if (!ensure_current_thread_actor_identity("compile_file")) {
         return std::nullopt;
     }
+    const ProgramRootScope program_root(resolver_, path);
     if (!ensure_package_sidecars_loaded(path.parent_path())) {
         return std::nullopt;
     }
@@ -564,6 +566,7 @@ bool Driver::run_etac_file(const fs::path& path) {
     if (!ensure_current_thread_actor_identity("run_etac_file")) {
         return false;
     }
+    const ProgramRootScope program_root(resolver_, path);
     return etac_loader_.run_etac_file(path);
 }
 

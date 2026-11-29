@@ -48,6 +48,8 @@
     ui:slider
     ui:select
     ui:toggle
+    ui:file-button
+    ui:tabs
     ui:table
     ui:data-table
     ui:field
@@ -61,6 +63,8 @@
     ui:state-clean!
     ;; events
     ui:event-ref
+    ;; source excerpts
+    ui:source
     ;; running
     ui:run
     ui:render
@@ -115,6 +119,186 @@
     (defun ui:prop (node name . default)
       (let ((hit (assq name (ui:node-props node))))
         (cond (hit (cdr hit)) ((pair? default) (car default)) (else #f))))
+
+    ;; ------------------------------------------------------------------
+    ;; Source excerpts: a panel's 'source (the info drawer's Code tab).
+    ;; ------------------------------------------------------------------
+
+    (defun %ui-read-file (path)
+      (let ((in (open-input-file path)) (out (open-output-string)))
+        (let
+          loop
+          ()
+          (let ((ch (read-char in)))
+            (if (eq? ch #f)
+              (begin (close-port in) (get-output-string out))
+              (begin (write-char ch out) (loop)))))))
+
+    (defun %ui-match-at? (s pat i)
+      (let ((m (string-length pat)))
+        (let
+          loop
+          ((k 0))
+          (cond ((= k m) #t)
+            ((eqv? (string-ref s (+ i k)) (string-ref pat k)) (loop (+ k 1)))
+            (else #f)))))
+
+    ;; Index of `pat` in `s` at or after `from`, or #f.
+    (defun %ui-search (s pat from)
+      (let ((last (- (string-length s) (string-length pat))))
+        (let
+          loop
+          ((i from))
+          (cond ((> i last) #f)
+            ((%ui-match-at? s pat i) i)
+            (else (loop (+ i 1)))))))
+
+    ;; Start of the line holding index `i`.
+    (defun %ui-line-start (s i)
+      (let
+        loop
+        ((j i))
+        (cond ((= j 0) 0)
+          ((eqv? (string-ref s (- j 1)) #\newline) j)
+          (else (loop (- j 1))))))
+
+    ;; Index of the newline ending the line holding `i` (or the length).
+    (defun %ui-line-end (s i)
+      (let ((n (string-length s)))
+        (let
+          loop
+          ((j i))
+          (cond ((>= j n) n)
+            ((eqv? (string-ref s j) #\newline) j)
+            (else (loop (+ j 1)))))))
+
+    ;; Index just past the closing quote of a string whose body starts at `i`.
+    (defun %ui-string-end (s i)
+      (let ((n (string-length s)))
+        (let
+          loop
+          ((j i))
+          (cond ((>= j n) n)
+            ((eqv? (string-ref s j) #\\) (loop (+ j 2)))
+            ((eqv? (string-ref s j) #\") (+ j 1))
+            (else (loop (+ j 1)))))))
+
+    ;; First index in [from, to) that is not a space or carriage return, or #f.
+    (defun %ui-first-nonblank (s from to)
+      (let
+        loop
+        ((j from))
+        (cond ((>= j to) #f)
+          ((or (eqv? (string-ref s j) #\space) (eqv? (string-ref s j) #\return)) (loop (+ j 1)))
+          (else j))))
+
+    (defun %ui-name-end? (s i)
+      (or
+        (>= i (string-length s))
+        (let ((c (string-ref s i)))
+          (or (eqv? c #\space) (eqv? c #\newline) (eqv? c #\return) (eqv? c #\))))))
+
+    ;; Index of the `(` opening the top-level definition of `name`, or #f:
+    ;; the first line that starts with (defun name, (define name or
+    ;; (define (name, followed by a delimiter.
+    (defun %ui-find-definition (s name)
+      (let
+        try
+        ((pats
+           (list
+             (string-append "(defun " name)
+             (string-append "(define " name)
+             (string-append "(define (" name))))
+        (if (null? pats)
+          #f
+          (let
+            scan
+            ((from 0))
+            (let ((p (%ui-search s (car pats) from)))
+              (cond ((not p) (try (cdr pats)))
+                ((and
+                   (%ui-name-end? s (+ p (string-length (car pats))))
+                   (not (%ui-first-nonblank s (%ui-line-start s p) p)))
+                 p)
+                (else (scan (+ p 1)))))))))
+
+    ;; Index just past the form opening at `p`, skipping strings, character
+    ;; literals and comments.
+    (defun %ui-form-end (s p)
+      (let ((n (string-length s)))
+        (let
+          loop
+          ((i p) (depth 0))
+          (if (>= i n)
+            n
+            (let ((c (string-ref s i)))
+              (cond ((eqv? c #\;) (loop (%ui-line-end s i) depth))
+                ((eqv? c #\") (loop (%ui-string-end s (+ i 1)) depth))
+                ((and (eqv? c #\#) (< (+ i 1) n) (eqv? (string-ref s (+ i 1)) #\\)) (loop (+ i 3) depth))
+                ((eqv? c #\() (loop (+ i 1) (+ depth 1)))
+                ((eqv? c #\)) (if (= depth 1) (+ i 1) (loop (+ i 1) (- depth 1))))
+                (else (loop (+ i 1) depth))))))))
+
+    ;; Start of the run of `;` comment lines directly above line start `ls`.
+    (defun %ui-comment-start (s ls)
+      (if (= ls 0)
+        0
+        (let* ((prev (%ui-line-start s (- ls 1))) (first (%ui-first-nonblank s prev (- ls 1))))
+          (if (and first (eqv? (string-ref s first) #\;)) (%ui-comment-start s prev) ls))))
+
+    ;; Remove up to `col` leading spaces from every line, and carriage returns.
+    (defun %ui-dedent (text col)
+      (let ((out (open-output-string)) (n (string-length text)))
+        (let
+          loop
+          ((i 0) (at-start #t) (skipped 0))
+          (if (>= i n)
+            (get-output-string out)
+            (let ((c (string-ref text i)))
+              (cond ((eqv? c #\return) (loop (+ i 1) at-start skipped))
+                ((and at-start (eqv? c #\space) (< skipped col)) (loop (+ i 1) #t (+ skipped 1)))
+                ((eqv? c #\newline) (write-char c out) (loop (+ i 1) #t 0))
+                (else (write-char c out) (loop (+ i 1) #f skipped))))))))
+
+    (defun %ui-basename (path)
+      (let
+        loop
+        ((i (string-length path)))
+        (cond ((= i 0) path)
+          ((or (eqv? (string-ref path (- i 1)) #\/) (eqv? (string-ref path (- i 1)) #\\))
+           (substring path i (string-length path)))
+          (else (loop (- i 1))))))
+
+    ;;@doc (ui:source path name ...)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Source excerpts for a node's 'source property, shown in the info
+    ;; drawer's Code tab next to its 'info. Each name is a top-level
+    ;; definition (defun or define) in the Eta file at `path`; its excerpt is
+    ;; the definition as formatted in the file, dedented, with the `;;`
+    ;; comment lines directly above it. Returns a list of hash-maps with
+    ;; "file", "name" and "code"; '() when the file does not exist, so an
+    ;; app run from elsewhere just shows no Code tab. A name that the file
+    ;; does not define is an error.
+    ;;@example
+    ;; (chart:plot 'title "Loss" 'source (ui:source "app.eta" "loss-plot") ...)
+    (defun ui:source (path . names)
+      (if (not (file-exists? path))
+        '()
+        (let ((text (%ui-read-file path)) (file (%ui-basename path)))
+          (map
+            (lambda (name)
+              (let ((p (%ui-find-definition text name)))
+                (unless p (error "ui:source: no top-level definition in file" name path))
+                (let* ((ls (%ui-line-start text p)) (start (%ui-comment-start text ls)))
+                  (hash-map
+                    "file"
+                    file
+                    "name"
+                    name
+                    "code"
+                    (%ui-dedent (substring text start (%ui-form-end text p)) (- p ls))))))
+            names))))
 
     ;;@doc (ui:window title . props-and-children)
     ;;@category UI
@@ -225,6 +409,45 @@
         'on-change
         (%ui-value-handler (%ui-opt opts 'on-change #f))
         (%ui-without opts '(on-change))))
+
+    ;;@doc (ui:tabs tabs . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A tab bar over the active tab's content. `tabs` is a list of ids or
+    ;; (id . label) pairs; 'value is the active id; 'on-change is called with
+    ;; the chosen id. The children are the active tab's content only, so an
+    ;; app builds (and sends) just the tab on screen.
+    ;;@example
+    ;; (ui:tabs (list (cons "a" "First") (cons "b" "Second")) 'value "a" (ui:text "first tab"))
+    (defun ui:tabs (tabs . args)
+      (let ((f (%ui-opt args 'on-change #f)))
+        (apply
+          ui:node
+          'tabs
+          'tabs
+          (map (lambda (t) (if (pair? t) (list (car t) (cdr t)) t)) tabs)
+          'on-change
+          (%ui-value-handler f)
+          (%ui-without args '(on-change)))))
+
+    ;;@doc (ui:file-button label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A button that opens the browser's file picker and sends the chosen
+    ;; file to Eta. Props: 'accept (e.g. ".csv"), 'on-load (called with the
+    ;; file name and its text). Files over 1 MB are refused in the browser.
+    ;;@example
+    ;; (ui:file-button "Load CSV" 'accept ".csv" 'on-load (lambda (name text) (display name)))
+    (defun ui:file-button (label . opts)
+      (let ((f (%ui-opt opts 'on-load #f)))
+        (apply
+          ui:node
+          'file-button
+          'label
+          label
+          'on-load
+          (and f (lambda (ev) (f (ui:event-ref ev "name" "") (ui:event-ref ev "text" ""))))
+          (%ui-without opts '(on-load)))))
 
     ;; ------------------------------------------------------------------
     ;; Fields and tables

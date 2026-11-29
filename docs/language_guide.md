@@ -294,7 +294,10 @@ the current working directory, then configured `--path` arguments (or
 `ETA_MODULE_PATH` when `--path` is omitted), followed by the directory of the
 source file containing each import. When no explicit path list is provided,
 project and stdlib roots are discovered before that importer-directory
-fallback. The fallback applies to transitive imports too.
+fallback. The fallback applies to transitive imports too. Last comes the
+program root, the directory of the file being run (or compiled): a module in
+`wwr/` can import `wwr.model` or `shared.book` by dotted name, resolved from
+the program root.
 
 | Clause                                | Effect                                  |
 | :------------------------------------ | :-------------------------------------- |

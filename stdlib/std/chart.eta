@@ -234,7 +234,8 @@
     ;; column) or a flat row-major vector. Props: 'scale ("diverging"
     ;; default, symmetric around 0; or "sequential"), 'min, 'max, 'format,
     ;; 'show-values, 'selected-row (a row label), 'on-select (called with
-    ;; the row label and the column label), 'title.
+    ;; the row label and the column label), 'title, 'height (pixels; the
+    ;; rows then share it instead of keeping their natural height).
     ;;@example
     ;; (chart:heatmap '("CP-01") '("oil" "fx") '((0.5 -0.2)))
     (defun chart:heatmap (row-labels col-labels cells . opts)
@@ -360,7 +361,7 @@
     ;; ("driver", "latent", "control", "outcome") and 'note (tooltip).
     ;; `edges` are (from to), (from -> to [weight]) or maps with 'from 'to
     ;; and optional 'weight (signed strength: colour and thickness), 'label
-    ;; and 'format. Props: 'title, 'subtitle, 'height, 'selected (node id),
+    ;; and 'format. Props: 'title, 'subtitle, 'height, 'flex, 'selected (node id),
     ;; 'selectable (list of ids), 'on-select (called with the node id).
     ;; When values change, a pulse travels downstream from the moved nodes.
     ;;@example

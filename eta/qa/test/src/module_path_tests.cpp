@@ -101,6 +101,7 @@ BOOST_AUTO_TEST_SUITE(module_path_resolver_tests)
 
 /// Bring the class name into scope within this test suite namespace.
 using eta::interpreter::ModulePathResolver;
+using eta::interpreter::ProgramRootScope;
 
 /// from_path_string
 
@@ -991,6 +992,46 @@ BOOST_AUTO_TEST_CASE(importer_fallback_follows_search_roots_without_mutating_the
     BOOST_TEST(matches[2] == fs::weakly_canonical(sibling_module));
     BOOST_TEST(!resolver.resolve("sibling-only"));
     BOOST_TEST(!resolver.resolve("missing", importer_dir.path));
+}
+
+BOOST_AUTO_TEST_CASE(program_root_resolves_dotted_names_after_configured_and_importer_roots) {
+    TempDir configured;
+    TempDir program;
+    const auto nested = program.create_file("wwr/model.eta");
+    const auto configured_copy = configured.create_file("shadow.eta");
+    const auto program_copy = program.create_file("shadow.eta");
+    const auto importer = program.path / "wwr";
+
+    ModulePathResolver resolver({configured.path});
+    BOOST_TEST(!resolver.resolve("wwr.model", importer));
+
+    resolver.set_program_root(program.path);
+    BOOST_TEST(resolver.resolve("wwr.model", importer).value() == fs::weakly_canonical(nested));
+    BOOST_TEST(resolver.resolve("wwr.model").value() == fs::weakly_canonical(nested));
+    const auto both = resolver.resolve_all("shadow");
+    BOOST_REQUIRE_EQUAL(both.size(), 2u);
+    BOOST_TEST(both[0] == fs::weakly_canonical(configured_copy));
+    BOOST_TEST(both[1] == fs::weakly_canonical(program_copy));
+
+    /// A program root that is also a configured root is searched once.
+    ModulePathResolver same({program.path});
+    same.set_program_root(program.path);
+    BOOST_TEST(same.resolve_all("shadow").size() == 1u);
+}
+
+BOOST_AUTO_TEST_CASE(program_root_scope_is_set_by_the_outermost_file_only) {
+    TempDir dir;
+    ModulePathResolver resolver;
+    {
+        ProgramRootScope outer(resolver, dir.path / "main.eta");
+        BOOST_TEST(resolver.program_root() == dir.path);
+        {
+            ProgramRootScope inner(resolver, dir.path / "wwr" / "app.eta");
+            BOOST_TEST(resolver.program_root() == dir.path);
+        }
+        BOOST_TEST(resolver.program_root() == dir.path);
+    }
+    BOOST_TEST(resolver.program_root().empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -362,6 +362,7 @@ objects from a prior cycle.
 **Equivalence:** `eq?`, `eqv?`, `equal?`, `not`
 **Pairs/Lists:** `cons`, `car`, `cdr`, `pair?`, `null?`, `list`, `set-car!`, `set-cdr!`
 **Type predicates:** `number?`, `boolean?`, `string?`, `char?`, `symbol?`, `procedure?`, `integer?`
+**Exactness:** `exact?`, `inexact?`, `exact-integer?`, `exact`, `inexact`
 **Numeric:** `zero?`, `positive?`, `negative?`, `abs`, `min`, `max`, `modulo`, `remainder`
 **Lists:** `length`, `append`, `reverse`, `list-ref`, `list-tail`
 **Higher-order:** `apply`, `map`, `for-each`

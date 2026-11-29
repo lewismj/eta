@@ -8,7 +8,7 @@ import { Connection, Message, Status } from './protocol';
 import type { UiNode } from './model';
 import { setSender, str } from './model';
 import { Children } from './nodes';
-import { InfoDrawer, info } from './info';
+import { InfoDrawer, drawerOnCode, info } from './info';
 import { applyTheme, hostControlsTheme, initTheme, initialTheme, theme, toggleTheme } from './theme';
 
 interface Toast {
@@ -103,7 +103,7 @@ function App() {
   });
 
   return (
-    <div class={info() ? 'app info-open' : 'app'}>
+    <div class={`app${info() ? ' info-open' : ''}${drawerOnCode() ? ' info-code' : ''}`}>
       <header class="app-header">
         <span class="app-title">{title()}</span>
         <span class="app-brand">Eta</span>

@@ -32,6 +32,21 @@ For the actor APIs, see [`std.actor`](docs/stdlib/actor.md), [`std.actor.supervi
 
 ---
 
+## Showcase: Risk Workbench
+
+[![The risk workbench: book CVA under macro scenarios, attribution by driver, every counterparty under every scenario, and a solved reverse stress test](docs/featured/img/workbench-scenarios.png)](docs/featured/risk-workbench.md)
+
+A live risk app written entirely in Eta with `std.ui`. It prices a book's counterparty credit risk (CVA) under macro scenarios and **solves for the scenario** that takes CVA to a target (a reverse stress test, re-priced exactly). A second tab digs into wrong-way risk: the causal mechanism behind each number, torch calibrating the model, a DR-learner estimating a causal effect, and bounds on CVA under *every* possible dependence, re-checked in exact arithmetic. Load your own portfolio or scenarios from CSV; every panel explains itself and shows the Eta code behind it.
+
+```console
+cd demo/risk-workbench
+eta run
+```
+
+Read the [full walkthrough](docs/featured/risk-workbench.md).
+
+---
+
 ## Getting Started
 
 The easiest way to experience Eta is through the pre-built release bundles, which include the full toolchain and standard library.
