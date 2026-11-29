@@ -4,6 +4,7 @@ import { emitHandler } from '../model';
 import { seriesColor } from './color';
 import { theme } from '../theme';
 import { PlotEngine } from './engine';
+import { InfoButton, hasInfo } from '../info';
 import { isFullX, panX, wheelFactor, zoomX } from './interact';
 import { bandCategories, legendEntries, parseMarks } from './marks';
 import {
@@ -255,7 +256,7 @@ export function Plot(props: { node: UiNode }) {
 
   return (
     <section class={fixedHeight() ? 'plot fixed-height' : 'plot'} style={style()} data-testid="plot" data-ready={ready() ? 'true' : undefined}>
-      <Show when={title() || subtitle() || legend().length > 1}>
+      <Show when={title() || subtitle() || legend().length > 1 || hasInfo(props.node.p)}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{subtitle()}</span>
@@ -271,6 +272,7 @@ export function Plot(props: { node: UiNode }) {
               </For>
             </ul>
           </Show>
+          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} />
         </header>
       </Show>
       <div

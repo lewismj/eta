@@ -5,6 +5,7 @@ import { createVirtualizer } from '@tanstack/solid-virtual';
 import { For, Show, createMemo, createSignal } from 'solid-js';
 import type { UiNode } from './model';
 import { emitHandler, isHandler, str } from './model';
+import { InfoButton, hasInfo } from './info';
 import {
   ColumnSpec, TABLE_ROW_HEIGHT, TableRow, VIRTUALIZE_ABOVE, compareCells, formatCell, parseTable,
 } from './tableModel';
@@ -99,9 +100,10 @@ export function Table(props: { node: UiNode }) {
 
   return (
     <section class={height() ? 'table-card fixed-height' : 'table-card'} style={{ height: height() }} data-testid="table">
-      <Show when={title()}>
+      <Show when={title() || hasInfo(props.node.p)}>
         <header class="plot-head"><span class="plot-title">{title()}</span>
-          <span class="plot-subtitle">{spec().rows.length} rows</span></header>
+          <span class="plot-subtitle">{spec().rows.length} rows</span>
+          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} /></header>
       </Show>
       <div class="table-scroll" ref={scroller}>
         <table style={{ width: `${table.getTotalSize()}px` }}>

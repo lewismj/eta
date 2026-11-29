@@ -17,6 +17,7 @@ import { heatScale, sequentialScale } from './color';
 import { theme } from '../theme';
 import { easeInOutCubic, ticks } from './scale';
 import { forceWebGL, reducedMotion } from './engine';
+import { InfoButton, hasInfo } from '../info';
 import {
   Box, boxX, boxZ, displayResolution, nearestCell, parseSurface, resampleGrid, validateSurface, zRange,
 } from './surfaceModel';
@@ -339,10 +340,11 @@ export function Surface(props: { node: UiNode }) {
 
   return (
     <section class="plot surface" style={{ height: height(), flex: height() ? 'none' : '1 1 0' }} data-testid="surface" data-ready={drawn() ? 'true' : undefined}>
-      <Show when={title() || subtitle()}>
+      <Show when={title() || subtitle() || hasInfo(props.node.p)}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{subtitle()}</span>
+          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} />
         </header>
       </Show>
       <div class="plot-area surface-area" ref={area} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>

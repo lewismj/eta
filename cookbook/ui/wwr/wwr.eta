@@ -17,8 +17,55 @@
 ;;;       etai --ui window --path stdlib cookbook/ui/wwr/wwr.eta   (standalone window)
 
 (module wwr-app
-  (import std.core std.collections std.ui std.chart wwr-model wwr-ml)
+  (import std.core std.collections std.fs std.ui std.chart wwr-model wwr-ml)
   (begin
+
+    ;; ------------------------------------------------------------------
+    ;; Panel help: one markdown file per panel in docs/, shown by the
+    ;; panel's info button. Read once; the app runs from the repository
+    ;; root or from inside the cookbook, and simply shows no help when the
+    ;; files are not found.
+    ;; ------------------------------------------------------------------
+
+    (defun read-text (path)
+      (let ((in (open-input-file path)) (out (open-output-string)))
+        (let
+          loop
+          ()
+          (let ((ch (read-char in)))
+            (if (eq? ch #f)
+              (begin (close-port in) (get-output-string out))
+              (begin (write-char ch out) (loop)))))))
+
+    (define docs-dir
+      (let
+        loop
+        ((cs '("cookbook/ui/wwr/docs" "ui/wwr/docs" "wwr/docs" "docs")))
+        (cond ((null? cs) #f)
+          ((fs:file-exists? (fs:path-join (car cs) "causal-graph.md")) (car cs))
+          (else (loop (cdr cs))))))
+
+    (define help-docs
+      (foldl
+        (lambda (acc name)
+          (let ((path (and docs-dir (fs:path-join docs-dir (string-append name ".md")))))
+            (if (and path (fs:file-exists? path)) (hash-map-assoc acc name (read-text path)) acc)))
+        (hash-map)
+        '("assumptions"
+          "machine-learning"
+          "causal-graph"
+          "exposure-surface"
+          "exposure-profile"
+          "beta-calibration"
+          "training-loss"
+          "causal-study"
+          "cva-bars"
+          "elasticity"
+          "hedges"
+          "counterparties")))
+
+    ;; Markdown for a panel's 'info, or #f (no info button).
+    (defun info (name) (hash-map-ref help-docs name #f))
 
     (define epochs-per-tick 5)
     (define days-per-tick 8)
@@ -239,6 +286,8 @@
     (defun assumptions-panel (s b)
       (let ((coll (ui:get s 'collateralised)))
         (ui:panel
+          'info
+          (info "assumptions")
           'title
           "Assumptions"
           (ui:slider
@@ -294,6 +343,8 @@
              (epoch (number->string (calibration-epoch c)))
              (days (number->string (study-observed st))))
         (ui:panel
+          'info
+          (info "machine-learning")
           'title
           "Machine learning"
           (ui:button
@@ -342,6 +393,8 @@
              (p (hash-map-ref (cp-results s cp-name) 'profile))
              (ts (hash-map-ref p 'times)))
         (chart:plot
+          'info
+          (info "exposure-profile")
           'title
           (string-append "Exposure profile - " cp-name)
           'subtitle
@@ -385,6 +438,8 @@
           (hash-map-ref sf 'times)
           (hash-map-ref sf 'quantiles)
           (hash-map-ref sf 'z)
+          'info
+          (info "exposure-surface")
           'title
           "Exposure | default"
           'subtitle
@@ -414,6 +469,8 @@
         (chart:dag
           (hash-map-ref g 'nodes)
           (hash-map-ref g 'edges)
+          'info
+          (info "causal-graph")
           'title
           (string-append "Causal mechanism - " cp-name)
           'subtitle
@@ -431,6 +488,8 @@
     (defun calibration-plot (s)
       (let ((c (ui:get s 'calib)))
         (chart:plot
+          'info
+          (info "beta-calibration")
           'title
           "Beta calibration (torch)"
           'subtitle
@@ -470,6 +529,8 @@
       (let ((trace (calibration-trace (ui:get s 'calib)))
             (epochs (list->vector (iota calibration-epochs 1))))
         (chart:plot
+          'info
+          (info "training-loss")
           'title
           "Training loss"
           'subtitle
@@ -488,6 +549,8 @@
     (defun study-plot (s)
       (let* ((st (ui:get s 'study)) (rows (study-results st)))
         (chart:plot
+          'info
+          (info "causal-study")
           'title
           "Causal ML: oil-shock effect"
           'subtitle
@@ -520,6 +583,8 @@
           'width
           440
           (chart:plot
+            'info
+            (info "cva-bars")
             'title
             "CVA by counterparty"
             'subtitle
@@ -539,6 +604,8 @@
             top-names
             driver-labels
             elastic
+            'info
+            (info "elasticity")
             'title
             "CVA elasticity to macro shocks"
             'subtitle
@@ -554,6 +621,8 @@
             hedge-columns
             'key
             'hedge
+            'info
+            (info "hedges")
             'title
             (string-append "Hedge alternatives - " cp)
             'height
@@ -590,6 +659,8 @@
                     'name
                     'selected
                     cp
+                    'info
+                    (info "counterparties")
                     'title
                     "Counterparties"
                     'height

@@ -14,6 +14,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMou
 import type { UiNode } from '../model';
 import { emitHandler, isHandler } from '../model';
 import { formatNumber } from '../format';
+import { InfoButton, hasInfo } from '../info';
 import {
   DagEdge, DagLayout, DagNode, cascade, edgeGeometry, edgeSign, edgeWidth, flowSeconds, focusSet, layoutDag, maxAbsWeight,
   numericValues, parseDag, parents, rankNodes, validateDag,
@@ -134,10 +135,11 @@ export function Dag(props: { node: UiNode }) {
 
   return (
     <section class="plot dag" style={style()} data-testid="dag">
-      <Show when={title() || subtitle()}>
+      <Show when={title() || subtitle() || hasInfo(props.node.p)}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{subtitle()}</span>
+          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} />
         </header>
       </Show>
       <Show when={!problem()} fallback={<div class="plot-fallback" role="alert">{problem()}</div>}>

@@ -1079,3 +1079,199 @@ body {
     animation: none;
   }
 }
+
+/* ------------------------------------------------------------ panel help */
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.info-button {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    color var(--t-fast) var(--ease-out),
+    background var(--t-fast) var(--ease-out);
+}
+.legend + .info-button {
+  margin-left: 8px;
+}
+.info-button:hover,
+.info-button.open {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.info-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.info-drawer {
+  position: fixed;
+  top: 44px;
+  right: 0;
+  bottom: 0;
+  width: min(480px, 92vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-raised);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
+  transform: translateX(105%);
+  visibility: hidden;
+  transition:
+    transform var(--t-med) var(--ease-out),
+    visibility 0s linear var(--t-med);
+  z-index: 8;
+}
+.info-drawer.open {
+  transform: none;
+  visibility: visible;
+  transition: transform var(--t-med) var(--ease-out);
+}
+.info-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 16px 12px 22px;
+  border-bottom: 1px solid var(--border);
+}
+.info-head h1 {
+  margin: 0;
+  font-size: var(--fs-l);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.info-close {
+  margin-left: auto;
+  display: inline-flex;
+  padding: 6px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.info-close:hover {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+.info-body {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 22px 28px;
+}
+
+.markdown {
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  color: var(--text-primary);
+  margin: 1.2em 0 0.4em;
+  font-weight: 600;
+}
+.markdown h2 {
+  font-size: var(--fs-l);
+}
+.markdown h3 {
+  font-size: var(--fs-m);
+}
+.markdown h4 {
+  font-size: var(--fs-s);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown table,
+.markdown pre,
+.markdown blockquote {
+  margin: 0.6em 0;
+}
+.markdown ul,
+.markdown ol {
+  padding-left: 1.3em;
+}
+.markdown li + li {
+  margin-top: 0.25em;
+}
+.markdown strong {
+  color: var(--text-primary);
+}
+.markdown a {
+  color: var(--accent);
+}
+.markdown code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.92em;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.markdown pre {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  padding: 10px 12px;
+  overflow: auto;
+}
+.markdown pre code {
+  border: none;
+  padding: 0;
+}
+.markdown table {
+  border-collapse: collapse;
+  font-size: var(--fs-s);
+  width: 100%;
+}
+.markdown th,
+.markdown td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.markdown th {
+  color: var(--text-primary);
+  border-bottom-color: var(--border-strong);
+}
+.markdown blockquote {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  padding: 4px 12px;
+}
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.2em 0;
+}
+.markdown .math {
+  color: var(--text-primary);
+}
+.markdown .math-block {
+  margin: 0.8em 0;
+  overflow-x: auto;
+  text-align: center;
+}
+.markdown .math-error {
+  font-family: ui-monospace, Consolas, monospace;
+  color: var(--serious);
+}

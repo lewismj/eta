@@ -2,6 +2,7 @@ import { For, Index, Show, createMemo, createSignal } from 'solid-js';
 import type { UiNode } from '../model';
 import { emitHandler, isHandler } from '../model';
 import { formatNumber } from '../format';
+import { InfoButton, hasInfo } from '../info';
 import { theme } from '../theme';
 import {
   cellColor, cellInk, heatmapScale, legendGradient, legendTicks, parseHeatmap, validateHeatmap, valueAt,
@@ -48,10 +49,11 @@ export function Heatmap(props: { node: UiNode }) {
 
   return (
     <section class="plot heatmap fixed-height" data-testid="heatmap">
-      <Show when={title() || subtitle()}>
+      <Show when={title() || subtitle() || hasInfo(props.node.p)}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>
           <span class="plot-subtitle">{subtitle()}</span>
+          <InfoButton id={props.node.id} title={title()} info={props.node.p.info} />
         </header>
       </Show>
       <Show when={!problem()} fallback={<div class="plot-fallback" role="alert">{problem()}</div>}>

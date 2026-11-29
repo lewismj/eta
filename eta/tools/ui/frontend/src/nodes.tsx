@@ -9,6 +9,7 @@ import { Surface } from './chart/Surface';
 import { Dag } from './chart/Dag';
 import { Slider, Select, Toggle } from './inputs';
 import { Table } from './Table';
+import { InfoButton, hasInfo } from './info';
 
 type NodeProps = { node: UiNode };
 
@@ -43,8 +44,11 @@ const Column: Component<NodeProps> = (props) => (
 
 const Panel: Component<NodeProps> = (props) => (
   <section class={props.node.t === 'card' ? 'card' : 'panel'} style={boxStyle(props.node.p)}>
-    <Show when={str(props.node.p.title)}>
-      <div class="panel-title">{str(props.node.p.title)}</div>
+    <Show when={str(props.node.p.title) || hasInfo(props.node.p)}>
+      <div class="panel-head">
+        <div class="panel-title">{str(props.node.p.title)}</div>
+        <InfoButton id={props.node.id} title={str(props.node.p.title)} info={props.node.p.info} />
+      </div>
     </Show>
     <Children node={props.node} />
   </section>

@@ -36,6 +36,13 @@ and `'()` are ignored, so `(if cond node #f)` and `(map ...)` work inline.
 
 - A property whose value is a procedure becomes an **event handler**.
 - A property whose name starts with `%` stays in Eta and is never sent.
+- `'info` (a markdown string) on a panel, card, chart or table adds an ⓘ
+  button to its header that opens the text in a side drawer. The app stays
+  usable while it is open; Esc closes it. Markdown covers headings, lists,
+  tables, block quotes, code, links and LaTeX maths (`$...$` inline,
+  `$$...$$` display), rendered as MathML by Temml, which loads on first use.
+  A `$` is maths only when tight: `$x$` is maths, `$5 and $10` is text, and
+  `\$` is a literal dollar.
 - `'key` gives a child a stable identity, so the front end can animate it.
 
 ## Layout and content
