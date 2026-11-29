@@ -193,14 +193,22 @@ private:
 
 namespace {
 /// Take the first render, choose tab `id` in the tab bar, and return the
-/// render that follows.
+/// first render showing it. Background work (the scenario tab's response
+/// tables) also renders on ticks, so renders from before the switch can
+/// arrive first.
 json::Value open_tab(AppSession& app, const std::string& id) {
     auto msg = app.next_render();
     const auto* tabs = find_one(msg["tree"], "tabs");
     BOOST_REQUIRE(tabs);
     if ((*tabs)["p"]["value"].as_string() == id) return msg;
     app.event(handler_id(*tabs, "on-change"), "{\"value\":" + ui::json_quote(id) + "}");
-    return app.next_render();
+    for (int i = 0; i < 100; ++i) {
+        msg = app.next_render();
+        const auto* now = find_one(msg["tree"], "tabs");
+        if (now && (*now)["p"]["value"].as_string() == id) return msg;
+    }
+    BOOST_FAIL("tab " + id + " never rendered");
+    return msg;
 }
 }  // namespace
 

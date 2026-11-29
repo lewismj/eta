@@ -20,6 +20,41 @@ export interface SurfaceSpec {
   z: AxisSpec;
   /** Colour ramp: 'sequential' (one hue, default) or 'heat' (multi-hue). */
   scale: 'sequential' | 'heat';
+  /** Marked points in data coordinates, drawn on top of the surface. */
+  points: SurfacePoint[];
+}
+
+/** A labelled point in data coordinates; `selected` draws it emphasised. */
+export interface SurfacePoint {
+  x: number;
+  y: number;
+  z: number;
+  label: string;
+  selected: boolean;
+}
+
+/** The 'points prop: objects with numeric x, y, z; anything else is dropped. */
+export function parsePoints(v: unknown): SurfacePoint[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((o) => {
+    if (!o || typeof o !== 'object') return [];
+    const r = o as Record<string, unknown>;
+    const num = (k: string) => (typeof r[k] === 'number' && Number.isFinite(r[k]) ? (r[k] as number) : null);
+    const x = num('x'), y = num('y'), z = num('z');
+    if (x === null || y === null || z === null) return [];
+    return [{ x, y, z, label: typeof r.label === 'string' ? r.label : '', selected: r.selected === true }];
+  });
+}
+
+/**
+ * A data coordinate in box space [-1, 1] along a grid running lo..hi, or
+ * null when it lies outside the grid (a point off the slice is not drawn).
+ */
+export function boxCoord(v: number, lo: number, hi: number): number | null {
+  const a = Math.min(lo, hi), b = Math.max(lo, hi);
+  const eps = 1e-9 * Math.max(1, Math.abs(b - a));
+  if (v < a - eps || v > b + eps) return null;
+  return hi === lo ? 0 : ((v - lo) / (hi - lo)) * 2 - 1;
 }
 
 function axis(v: unknown): AxisSpec {
@@ -37,6 +72,7 @@ export function parseSurface(p: Record<string, unknown>): SurfaceSpec {
   return {
     xs, ys, zs, nx: xs.length, ny: ys.length, x: axis(p.x), y: axis(p.y), z: axis(p.z),
     scale: p.scale === 'heat' ? 'heat' : 'sequential',
+    points: parsePoints(p.points),
   };
 }
 

@@ -895,6 +895,36 @@ body {
 .surface-tick {
   transform: translate(-50%, -50%);
 }
+.surface-marker {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--series-4);
+  box-shadow: 0 0 0 2px var(--surface-chart);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.surface-marker.selected {
+  width: 13px;
+  height: 13px;
+  background: var(--highlight);
+  box-shadow: 0 0 0 2px var(--surface-chart), 0 0 0 5px var(--accent-soft);
+}
+.surface-marker-label {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  text-shadow: 0 0 3px var(--surface-chart), 0 0 3px var(--surface-chart);
+}
+.surface-marker.selected .surface-marker-label {
+  color: var(--text-primary);
+  font-weight: 600;
+}
 .surface-title {
   transform: translate(-50%, -50%);
   font-weight: 500;

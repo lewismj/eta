@@ -5,7 +5,9 @@
  * interpolated between keyed states and normals recomputed each frame,
  * which also keeps hover raycasting exact. The surface is upsampled with
  * Catmull-Rom splines; the original grid is drawn as faint lines on top.
- * Axis labels are HTML, projected from 3D every frame.
+ * Axis labels are HTML, projected from 3D every frame; so are the marked
+ * 'points (dot and label), each with a thin 3D stem to the floor so its
+ * position reads while the surface is orbited.
  */
 
 import * as THREE from 'three/webgpu';
@@ -19,7 +21,7 @@ import { easeInOutCubic, ticks } from './scale';
 import { forceWebGL, reducedMotion } from './engine';
 import { InfoButton, hasInfo } from '../info';
 import {
-  Box, boxX, boxZ, displayResolution, nearestCell, parseSurface, resampleGrid, validateSurface, zRange,
+  Box, boxCoord, boxX, boxZ, displayResolution, nearestCell, parseSurface, resampleGrid, validateSurface, zRange,
 } from './surfaceModel';
 
 const TRANSITION_MS = 750;
@@ -30,6 +32,13 @@ interface Label {
   y: number;
   text: string;
   kind: 'tick' | 'title';
+}
+
+interface Marker {
+  x: number;
+  y: number;
+  label: string;
+  selected: boolean;
 }
 
 interface Hover {
@@ -45,6 +54,7 @@ export function Surface(props: { node: UiNode }) {
   const spec = createMemo(() => parseSurface(props.node.p as Record<string, unknown>));
   const problem = createMemo(() => validateSurface(spec()));
   const [labels, setLabels] = createSignal<Label[]>([]);
+  const [markers, setMarkers] = createSignal<Marker[]>([]);
   const [hover, setHover] = createSignal<Hover | null>(null);
   const [failed, setFailed] = createSignal<string | null>(null);
   const [drawn, setDrawn] = createSignal(false);
@@ -66,7 +76,11 @@ export function Surface(props: { node: UiNode }) {
     new THREE.BufferGeometry(),
     new THREE.LineBasicNodeMaterial({ color: 0x898781, transparent: true, opacity: 0.45 }),
   );
-  scene.add(mesh, gridLines, frame3d);
+  const stems = new THREE.LineSegments(
+    new THREE.BufferGeometry(),
+    new THREE.LineBasicNodeMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false }),
+  );
+  scene.add(mesh, gridLines, frame3d, stems);
   scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x1a1a19, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 1.9);
   sun.position.set(1.5, 3, 2);
@@ -244,6 +258,27 @@ export function Surface(props: { node: UiNode }) {
       if (p.visible) out.push({ x: p.x, y: p.y, text, kind: 'title' });
     }
     setLabels(out);
+    updateMarkers(b);
+  };
+
+  /** Project the marked points and draw their stems to the floor. */
+  const updateMarkers = (b: Box) => {
+    const s = spec();
+    const out: Marker[] = [];
+    const pts: number[] = [];
+    for (const m of s.points) {
+      const bx = boxCoord(m.x, s.xs[0], s.xs[s.nx - 1]);
+      const by = boxCoord(m.y, s.ys[0], s.ys[s.ny - 1]);
+      if (bx === null || by === null) continue;
+      const h = boxZ(m.z, b);
+      pts.push(bx, 0, -by, bx, h, -by);
+      const p = project(bx, h, -by);
+      if (p.visible) out.push({ x: p.x, y: p.y, label: m.label, selected: m.selected });
+    }
+    stems.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    (stems.material as THREE.LineBasicNodeMaterial).color.set(theme() === 'dark' ? 0xffffff : 0x1b1b1b);
+    // Selected last, so it is drawn on top.
+    setMarkers(out.sort((p, q) => Number(p.selected) - Number(q.selected)));
   };
 
   const requestFrame = () => {
@@ -307,6 +342,7 @@ export function Surface(props: { node: UiNode }) {
       material.dispose();
       gridLines.geometry.dispose();
       frame3d.geometry.dispose();
+      stems.geometry.dispose();
       renderer?.dispose();
       renderer = null;
     });
@@ -355,6 +391,14 @@ export function Surface(props: { node: UiNode }) {
               <span class={l.kind === 'title' ? 'axis-title surface-title' : 'tick surface-tick'}
                 style={{ left: `${l.x}px`, top: `${l.y}px` }}>
                 {l.text}
+              </span>
+            )}
+          </For>
+          <For each={markers()}>
+            {(m) => (
+              <span class={m.selected ? 'surface-marker selected' : 'surface-marker'}
+                style={{ left: `${m.x}px`, top: `${m.y}px` }} data-testid="surface-marker">
+                <span class="surface-marker-label">{m.label}</span>
               </span>
             )}
           </For>

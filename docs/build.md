@@ -305,3 +305,24 @@ git push origin v0.0.2
 To test the workflow without tagging, use **Actions → Release Bundle →
 Run workflow** (manual dispatch).
 
+### Releasing from a local build
+
+Building in Actions takes a while; the bundles can be built locally and
+uploaded with the `gh` CLI instead (`gh auth login` once):
+
+```bat
+scripts\build-release.cmd -Version v0.1.6 -EnableTorch
+scripts\upload-release.cmd v0.1.6
+```
+
+`build-release` writes `dist\eta-<tag>-win-x64.zip` (and, run on Linux or
+WSL, `scripts/build-release.sh` writes `dist/eta-<tag>-linux-x86_64.tar.gz`).
+`upload-release` then does the rest: it tags the current HEAD if the tag does
+not exist yet (the working tree must be clean, so the tag is what was built),
+pushes the tag, and uploads whichever of the two bundles exist, to the
+existing release (replacing assets of the same name) or by creating it with
+notes generated from the commits. Add `--prerelease` for a pre-release.
+
+Pushing a `v*` tag also starts the **Release Bundle** workflow above, which
+builds in Actions and re-uploads its own bundles to the same release.
+

@@ -87,3 +87,28 @@ describe('box mapping and picking', () => {
     expect(nearestCell(-5, 5, 10, 30)).toEqual({ i: 0, j: 29 });
   });
 });
+
+describe('points', () => {
+  it('parses numeric points, dropping malformed ones', async () => {
+    const { parsePoints } = await import('./surfaceModel');
+    expect(parsePoints([{ x: 1, y: 2, z: 3, label: 'A', selected: true }, { x: 1, y: 'no', z: 3 }, null, 'x'])).toEqual([
+      { x: 1, y: 2, z: 3, label: 'A', selected: true },
+    ]);
+    expect(parsePoints(undefined)).toEqual([]);
+  });
+
+  it('maps a coordinate into box space, or null off the grid', async () => {
+    const { boxCoord } = await import('./surfaceModel');
+    expect(boxCoord(-0.5, -0.5, 0.5)).toBe(-1);
+    expect(boxCoord(0, -0.5, 0.5)).toBe(0);
+    expect(boxCoord(0.5, -0.5, 0.5)).toBe(1);
+    expect(boxCoord(0.6, -0.5, 0.5)).toBeNull();
+  });
+
+  it('a surface spec carries its points', async () => {
+    const { parseSurface } = await import('./surfaceModel');
+    const s = parseSurface({ xs: [0, 1], ys: [0, 1], zs: [0, 1, 1, 2], points: [{ x: 0.5, y: 0.5, z: 1, label: 'mid' }] });
+    expect(s.points).toHaveLength(1);
+    expect(s.points[0].selected).toBe(false);
+  });
+});

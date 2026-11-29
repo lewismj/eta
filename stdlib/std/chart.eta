@@ -280,7 +280,9 @@
     ;; (length ny) are the grid coordinates; `zs` is a list of ny rows of nx
     ;; values, or a flat row-major vector. Props: 'title, 'x 'y 'z (axis
     ;; labels via chart:axis), 'height, 'scale ("sequential", the default
-    ;; one-hue ramp, or "heat", a multi-hue heat-map ramp). Drag to orbit,
+    ;; one-hue ramp, or "heat", a multi-hue heat-map ramp), 'points (marked
+    ;; points: hash maps with "x" "y" "z" in data coordinates, "label" and
+    ;; "selected"; points outside the grid are not drawn). Drag to orbit,
     ;; wheel to zoom.
     ;;@example
     ;; (chart:surface '(0 1) '(0 1) '((0 1) (1 2)))
