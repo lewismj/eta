@@ -311,12 +311,16 @@ point marked *unchecked*. **Track B (Lean)** then turns *unchecked* into
 `Compute.lean` stays the riskiest piece (§9). Track B can start in
 parallel with A3–A4 if there is capacity; it just doesn't block the demo.
 
+**Prerequisite for Track B:** a Lean toolchain (`elan`, then the pinned
+Lean and Mathlib; the Mathlib cache is a multi-GB first download). It is
+not installed on the development machine as of 2026-11-29.
+
 | # | Slice | Deliverable |
 |---|---|---|
 | A1 | Eta exposure + marginals | `exposure.eta`, `marginals.eta`, integer encoding (§3), Spearman constants fixed |
 | A2 | Eta dual + witness | `dual.eta`: Sinkhorn (torch) + subgradient polish/fallback, greedy primal, CLP(R) cross-check on small sizes; upper and lower |
 | A3 | Budget sweep | λ-loop and `ρ̄` sweep producing the `[L(ρ̄), U(ρ̄)]` envelope; copula CVA on the same paths (§8.3) |
-| A4 | Report + UI | console report; `std.ui` view: copula CVA(ρ) curve inside the `[L, U]` envelope, dual prices `vⱼ` (the super-hedge, §2.5), gap per point, status badge (*unchecked* until B lands) |
+| A4 | Report + UI | console report; a new panel in the WWR explorer (`cookbook/ui/wwr`, see [featured](../featured/wwr-explorer.md)): copula CVA(ρ) curve inside the `[L, U]` envelope, dual prices `vⱼ` (the super-hedge, §2.5), gap per point, status badge (*unchecked* until B lands), and an ⓘ help file in `cookbook/ui/wwr/docs/` |
 | B1 | Lean library core | Lake project, `Coupling`, `Bound` (upper + lower), `Examples`; builds in CI job (optional, §8) |
 | B2 | Emitter + `Compute.lean` + runner | end-to-end at `N=200, J=20`; negative test (§8.4); UI badge goes live (✓ / ✗) |
 | B3 | Budget theorem + scale | `Budget.lean`; measure kernel time at 1 000×61 and 5 000×61; chunking/fallbacks |

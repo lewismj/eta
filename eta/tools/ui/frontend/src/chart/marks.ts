@@ -194,13 +194,20 @@ export function bandCategories(marks: Mark[]): string[] | null {
 }
 
 /** Series that should appear in the legend (labelled lines/points/bars). */
-export function legendEntries(marks: Mark[]): { label: string; slot: number }[] {
+export interface LegendEntry {
+  label: string;
+  slot: number;
+  /** Swatch shape: a dot for scatter series, a line otherwise. */
+  shape: 'line' | 'dot';
+}
+
+export function legendEntries(marks: Mark[]): LegendEntry[] {
   const seen = new Set<string>();
-  const out: { label: string; slot: number }[] = [];
+  const out: LegendEntry[] = [];
   for (const m of marks) {
     if (m.kind === 'area' || !m.label || seen.has(m.label)) continue;
     seen.add(m.label);
-    out.push({ label: m.label, slot: m.slot });
+    out.push({ label: m.label, slot: m.slot, shape: m.kind === 'points' ? 'dot' : 'line' });
   }
   return out;
 }

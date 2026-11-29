@@ -75,4 +75,5 @@ This folder is for module, tool, and runtime/internal reference only.
 For the featured end-to-end engines see
 [Portfolio](../../featured/portfolio.md)
 and
-[XVA with WWR](../../featured/xva-wwr.md).
+[XVA with WWR](../../featured/xva-wwr.md), and the live
+[WWR Explorer](../../featured/wwr-explorer.md).

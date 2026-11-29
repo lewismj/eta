@@ -6,6 +6,8 @@ time except the built files.
 
 - **Stack:** SolidJS + TypeScript, built with Vite. Charts use three.js
   `WebGPURenderer` with TSL node materials (WebGPU, falling back to WebGL2).
+  Panel help renders LaTeX with Temml (MathML), loaded as a separate chunk
+  only when a help drawer first opens.
 - **Output:** `packages/stdlib/native/ui/web/` (git-ignored), which ships in
   the eta-ui sidecar package.
 - **Design tokens:** `src/theme.css`. Chart colours are the validated
@@ -62,3 +64,10 @@ page after a rebuild.
 | `src/chart/Plot.tsx` | Plot frame: canvas, SVG grid, HTML ticks, tooltip, picking |
 | `src/chart/engine.ts` | GPU engine: instanced marks, keyed transitions on the GPU |
 | `src/chart/scale.ts` | Domains, nice ticks, easing |
+| `src/chart/gpu.ts` | Shared TSL helpers; growable instance buffers (`growInstances` moves a mark to a fresh geometry when it outgrows its buffers) |
+| `src/chart/Surface.tsx` | 3D surface (CPU-animated mesh, orbit, hover); `'scale "heat"` ramp |
+| `src/chart/Heatmap.tsx` | Heatmap as an accessible CSS grid |
+| `src/chart/Dag.tsx`, `dagModel.ts` | Causal graph (SVG): layered layout, weighted edges, change cascade, path focus |
+| `src/Table.tsx` | TanStack Table + Virtual data grid |
+| `src/markdown.ts` | Small markdown renderer for panel help, with lazy Temml maths |
+| `src/info.tsx` | Panel help: the ⓘ button and the side drawer |

@@ -527,6 +527,11 @@ body {
   height: 3px;
   border-radius: 2px;
 }
+.legend-swatch.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
 .tooltip-swatch.inline {
   display: inline-block;
   margin-right: 6px;

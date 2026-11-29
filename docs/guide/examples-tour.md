@@ -56,6 +56,7 @@ sections build on each other and culminate in
 | [`sabr.eta`](../../cookbook/numerics/sabr.eta)         | SABR vol surface, Hagan approximation              | [SABR](./reference/sabr.md) |
 | [`xva.eta`](../../cookbook/numerics/xva.eta)           | CVA / FVA sensitivities via AAD                    | [XVA](./reference/xva.md) |
 | [`xva-wwr/`](../../cookbook/xva-wwr/)         | Wrong-Way Risk via do-interventions                | [XVA with WWR](../featured/xva-wwr.md) |
+| [`ui/wwr/`](../../cookbook/ui/wwr/)           | Live WWR explorer: causal graph, 3D exposure, torch and causal ML | [WWR Explorer](../featured/wwr-explorer.md) |
 
 ---
 
@@ -129,4 +130,5 @@ See [Jupyter](./reference/jupyter.md) for kernel installation.
 - [Language Guide](../language_guide.md)
 - [Featured: Causal Portfolio Engine](../featured/portfolio.md)
 - [Featured: Wrong-Way Risk via do-interventions](../featured/xva-wwr.md)
+- [Featured: Wrong-Way Risk Explorer (live std.ui demo)](../featured/wwr-explorer.md)
 

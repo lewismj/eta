@@ -492,8 +492,6 @@
           (info "beta-calibration")
           'title
           "Beta calibration (torch)"
-          'subtitle
-          "Learned vs true: oil, USD 10y, EUR/USD"
           'x
           (chart:axis "True beta" 'format "num" 'min -0.8 'max 3.2)
           'y
@@ -511,6 +509,8 @@
                 'name
                 'label
                 'name
+                'series
+                (list-ref driver-labels i)
                 'slot
                 i))
             drivers
@@ -553,15 +553,13 @@
           (info "causal-study")
           'title
           "Causal ML: oil-shock effect"
-          'subtitle
-          "Blue: DR-learner (std.causal). Orange: naive difference"
           'x
           (chart:axis "True effect on log hazard" 'format "num" 'min 0.0 'max 0.32)
           'y
           (chart:axis "Estimate" 'format "num" 'min -0.05 'max 0.45)
           (chart:line (list 0.0 0.32) (list 0.0 0.32) 'label "Truth" 'width 1 'slot 3 'key "truth")
-          (chart:points rows 'x 'true 'y 'dr 'key 'name 'label 'name 'slot 0)
-          (chart:points rows 'x 'true 'y 'naive 'key 'name 'label 'name 'slot 1))))
+          (chart:points rows 'x 'true 'y 'dr 'key 'name 'label 'name 'series "DR-learner" 'slot 0)
+          (chart:points rows 'x 'true 'y 'naive 'key 'name 'label 'name 'series "Naive" 'slot 1))))
 
     (define table-columns
       '((name "Counterparty")

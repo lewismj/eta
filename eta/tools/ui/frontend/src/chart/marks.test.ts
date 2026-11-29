@@ -96,7 +96,21 @@ describe('legend and band axis', () => {
       node('line', 'c', { xs: [], ys: [], label: 'ENE' }),
       node('line', 'd', { xs: [], ys: [] }),
     ]);
-    expect(legendEntries(marks)).toEqual([{ label: 'EPE', slot: 0 }, { label: 'ENE', slot: 1 }]);
+    expect(legendEntries(marks)).toEqual([
+      { label: 'EPE', slot: 0, shape: 'line' },
+      { label: 'ENE', slot: 1, shape: 'line' },
+    ]);
+  });
+  it('named scatter series get dot swatches', () => {
+    const marks = parseMarks([
+      node('line', 'a', { xs: [], ys: [], label: 'Truth', slot: 3 }),
+      node('points', 'b', { xs: [], ys: [], keys: [], label: 'Oil', slot: 0 }),
+      node('points', 'c', { xs: [], ys: [], keys: [] }),
+    ]);
+    expect(legendEntries(marks)).toEqual([
+      { label: 'Truth', slot: 3, shape: 'line' },
+      { label: 'Oil', slot: 0, shape: 'dot' },
+    ]);
   });
   it('bands come from bars only', () => {
     expect(bandCategories(parseMarks([node('line', 'l', { xs: [], ys: [] })]))).toBeNull();

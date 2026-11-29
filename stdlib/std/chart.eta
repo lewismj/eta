@@ -91,8 +91,9 @@
     ;;@category Chart
     ;;@module std.chart
     ;; Scatter mark. Props: 'x, 'y, 'key (field specs, required),
-    ;; 'label (field spec, optional), 'size (pixels), 'selected (a key),
-    ;; 'on-select (called with the selected row).
+    ;; 'label (field spec for each point's tooltip, optional), 'series
+    ;; (the mark's name in the legend), 'slot (colour 0-7), 'size (pixels),
+    ;; 'selected (a key), 'on-select (called with the selected row).
     ;;@example
     ;; (chart:points (list (hash-map 'id 1 'x 0.1 'y 0.2)) 'x 'x 'y 'y 'key 'id)
     (defun chart:points (rows . opts)
@@ -124,7 +125,9 @@
               (let ((i (ui:event-ref ev "index" #f)))
                 (when (and (integer? i) (>= i 0) (< i (vector-length row-vec)))
                   (on-select (vector-ref row-vec i))))))
-          (%chart-without opts '(x y key label on-select)))))
+          'label
+          (%chart-opt opts 'series #f)
+          (%chart-without opts '(x y key label series on-select)))))
 
     ;;@doc (chart:line xs ys . props)
     ;;@category Chart

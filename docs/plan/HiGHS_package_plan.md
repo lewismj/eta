@@ -733,6 +733,13 @@ loadable sidecar, the Eta smoke tests are green, and
 
 ## 13) Addendum — requirements from the verified WWR bound
 
+> **Status (2026-11-29): deferred.** The WWR plan no longer depends on
+> HiGHS. Its dual has only `J+1` variables and any dual vector gives a
+> valid bound, so it uses Sinkhorn (`std.torch`) with a subgradient
+> polish, and CLP(R) for exact checks on small instances (WWR plan §4.3,
+> §12 Q4). This section stays as the design if HiGHS is added later,
+> for a tighter gap at scale or the portfolio-level problem.
+
 The [verified WWR bound plan](xva_wwr_verified_bound.md) is the first
 consumer that needs HiGHS at scale and needs its **duals**, not just
 its objective. This section adds what that requires. It is delivered

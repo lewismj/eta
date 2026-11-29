@@ -504,6 +504,33 @@ What was built, and where it differs from the sections above:
   with `etai --path stdlib cookbook/ui/wwr/wwr.eta` (`--ui window` for a standalone window).
   Releases ship the front-end bundle inside `packages/stdlib/native/ui/web`.
 
+## 7d. Implementation notes (WWR explorer: one view, causal graph, timer, help)
+
+- **One view.** The WWR explorer shows everything at once (no view switch): causal graph, 3D
+  exposure surface, profile, the two ML studies, training loss, table, CVA bars, elasticity
+  heatmap and hedge table. Selection is shared; the selected counterparty is always included
+  in the bars and heatmap.
+- **`chart:dag`.** SVG causal graph styled only through theme tokens (`--dag-*`,
+  `--font-num`), so a new theme restyles it. As-late-as-possible ranks with barycenter
+  ordering; edges coloured by sign and sized by weight. When values change, a pulse travels
+  downstream column by column and moved nodes show their change. Clicking a driver is an
+  intervention.
+- **Heat surface.** `chart:surface 'scale "heat"` uses a multi-hue ramp (matplotlib plasma,
+  0.1 to 1.0) with black grid lines.
+- **Timer.** `ui:run 'on-tick f 'tick-ms n` calls `(f state)` between events; a tick that
+  changes state re-renders, and a failing tick is reported once and stops the timer. The ML
+  studies advance a few steps per tick, so they animate.
+- **Growing marks.** Two bugs only showed with timer-driven charts: a vertex fading in stayed
+  NaN until its 750 ms transition ended (never, at 10 updates a second), and the renderer
+  kept drawing from a mark's original 64-instance GPU buffer after it grew. Fixed by
+  `lineVerticesAt` and `growInstances`.
+- **Panel help.** `'info` (markdown) on any panel, chart or table adds an ⓘ that opens a
+  non-modal drawer. Maths renders as MathML via Temml (pinned 0.14.0), chosen over KaTeX for
+  size (168 KB against 273 KB minified) and loaded on first use. The WWR texts live in
+  `cookbook/ui/wwr/docs/`, one file per panel, and also form `docs/featured/wwr-explorer.md`.
+- **Scatter legends.** `chart:points 'series` names a scatter mark in the legend (drawn as a
+  dot); `'label` remains the per-point tooltip field.
+
 ## 8. Decision log
 
 | Question | Decision | Where |
@@ -516,7 +543,9 @@ What was built, and where it differs from the sections above:
 | Front-end framework | SolidJS + TypeScript, built with Vite | §1 |
 | Layout persistence | Workspace persisted by default, view state opt-in, application state never. Stored through the UI server, not `localStorage`. | §3 |
 | Front-end distribution | Embedded in the standard release. `ETA_UI_DEV_DIR` for development. | §2 |
-| Demo packaging | `etai` + `.etac` + launcher. A single executable and an installer are future options. | Phase 6 |
+| Demo packaging | No build target or launcher. Demos are plain Eta in `cookbook/` and run with `etai`; they are not part of the build. | §7c |
+| Animation and incremental work | `ui:run 'on-tick` timer in the existing event loop; no threads. | §7d |
+| Maths in panel help | Temml (MathML), lazy-loaded; KaTeX only if consistent glyphs across browsers become necessary. | §7d |
 
 ## 9. Open questions
 

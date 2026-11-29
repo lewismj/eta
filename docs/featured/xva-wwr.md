@@ -8,6 +8,11 @@
 
 ## Summary
 
+> **See it live:** the [WWR Explorer](wwr-explorer.md) is an interactive
+> `std.ui` app built on a closed-form version of this model: causal graph
+> with interventions, 3D exposure given default, torch beta calibration
+> and a DR-learner causal study.
+
 This demo evaluates wrong-way risk with explicit `do(...)`
 interventions on macro factors in an assumed structural causal model
 (SCM). It computes CVA, AAD sensitivities, counterfactual stress

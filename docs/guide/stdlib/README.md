@@ -36,7 +36,7 @@ the distribution and is importable with `(import <name>)`.
 | Module | Import | Description |
 | :----- | :----- | :---------- |
 | [std.ui](./ui.md) | `(import std.ui)` | Declarative interactive apps served from the Eta process: layout, inputs, tables, state, events. |
-| [std.chart](./chart.md) | `(import std.chart)` | GPU-rendered charts for std.ui: points, lines, areas, bands, bars, heatmaps, 3D surfaces. |
+| [std.chart](./chart.md) | `(import std.chart)` | GPU-rendered charts for std.ui: points, lines, areas, bands, bars, heatmaps, 3D surfaces, causal graphs. |
 
 ---
 

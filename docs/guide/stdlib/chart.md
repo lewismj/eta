@@ -27,7 +27,7 @@ resize, lines and areas morph point by point, heatmap cells recolour.
 | `(chart:line xs ys)` | Line; `'label` (legend), `'width`, `'emphasis`. Non-numbers break the line. |
 | `(chart:area xs ys)` | Fill to `'baseline` or `'lower`; `'fill "gradient"` (default) or `"band"`, `'opacity`, `'series` (share a line's colour). |
 | `(chart:band xs lo hi)` | Flat band between two series, e.g. a quantile range. |
-| `(chart:points rows)` | Scatter: `'x`, `'y`, `'key` field specs (required), `'label`, `'size`, `'selected`, `'on-select` (row). |
+| `(chart:points rows)` | Scatter: `'x`, `'y`, `'key` field specs (required), `'label` (field shown in each point's tooltip), `'series` (name in the legend, drawn as a dot), `'slot`, `'size`, `'selected`, `'on-select` (row). |
 | `(chart:bars categories amounts)` | Horizontal bars keyed by category; `'selected`, `'on-select` (category). |
 | `(chart:heatmap rows cols cells)` | Matrix of coloured cells; `cells` is a list of rows or a flat row-major vector. `'scale "diverging"` (default, symmetric around 0) or `"sequential"`, `'min`, `'max`, `'format`, `'show-values`, `'selected-row`, `'on-select` (row label, column label). |
 | `(chart:surface xs ys zs)` | Lit 3D surface; `zs` has `(length ys)` rows of `(length xs)` values. `'x`, `'y`, `'z` axes. `'scale "heat"` colours by a multi-hue heat-map ramp (indigo → magenta → orange → yellow) instead of the default one-hue blue. Drag to orbit, wheel to zoom, hover for values. |

@@ -265,7 +265,7 @@ export function Plot(props: { node: UiNode }) {
               <For each={legend()}>
                 {(e) => (
                   <li class="legend-item">
-                    <span class="legend-swatch" style={{ background: seriesColor(e.slot, theme()) }} />
+                    <span class={`legend-swatch ${e.shape}`} style={{ background: seriesColor(e.slot, theme()) }} />
                     {e.label}
                   </li>
                 )}
