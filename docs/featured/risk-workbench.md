@@ -1,4 +1,4 @@
-# Risk Workbench — a live `std.ui` demo
+# Risk Workbench 
 
 [← Back to README](../../README.md) · [Causal xVA engine](xva-wwr.md) ·
 [std.ui](../guide/stdlib/ui.md) · [std.chart](../guide/stdlib/chart.md)
