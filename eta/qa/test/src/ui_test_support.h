@@ -99,6 +99,7 @@ struct TempUiHome {
     fs::path web;
     std::optional<ScopedEnv> appdata;
     std::optional<ScopedEnv> xdg;
+    std::optional<ScopedEnv> host;
 
     TempUiHome() {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -110,6 +111,8 @@ struct TempUiHome {
         // Keep session/discovery files out of the real user profile.
         appdata.emplace("APPDATA", (root / "config").string());
         xdg.emplace("XDG_CONFIG_HOME", (root / "config").string());
+        // Serve on loopback whatever the developer's environment says.
+        host.emplace("ETA_UI_HOST", "");
     }
     ~TempUiHome() {
         std::error_code ec;

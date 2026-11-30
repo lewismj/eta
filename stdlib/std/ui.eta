@@ -21,6 +21,8 @@
 ;;;   ETA_UI=browser   open the system browser when no page connects (default)
 ;;;   ETA_UI=window    open a standalone native window (etai --ui window)
 ;;;   ETA_UI=none      only print the URL (VS Code, tests, remote use)
+;;;   ETA_UI_HOST=h    serve on host name / IP `h` instead of 127.0.0.1
+;;;                    (etai --ui-host h); unencrypted, trusted networks only
 
 (module std.ui
   (import std.core std.collections std.json std.os std.time std.fact_table)

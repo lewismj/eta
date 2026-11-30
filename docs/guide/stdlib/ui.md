@@ -28,6 +28,22 @@ other platforms it falls back to the browser), and `--ui none` only prints the
 URL (for tests and remote use). Run from VS Code, the app opens in a panel beside the
 editor (setting `eta.ui.openInEditor`); *Eta: Open App* reopens it.
 
+The UI is served on `127.0.0.1` by default, so only this machine can reach it.
+To open it from another machine, pass the host name or IP address this
+machine is known by, for example one assigned by DHCP:
+
+```
+etai counter.eta --ui none --ui-host my-machine
+```
+
+`--ui-host` sets `ETA_UI_HOST` and applies only to the std.ui server, not to
+the LSP or debug adapter. Wildcard addresses such as `0.0.0.0` are rejected,
+because the printed URL must be one a browser can open. Off loopback, the
+HTTP and WebSocket traffic is **unencrypted** and anyone who sees the URL's
+token can drive the app, so use it only on a trusted network. Each run then
+issues a new token, so reload the page from the newly printed URL after a
+restart.
+
 ## Writing elements
 
 Every builder takes properties as `'name value` pairs and children as

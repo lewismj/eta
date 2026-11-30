@@ -295,6 +295,17 @@ inline fs::path find_web_root(const std::string& module_search_path,
     return {};
 }
 
+/// URLs `%ui-open` and `%ui-window` may open: a loopback UI URL, or the URL
+/// of the running server (which may be on another host, see ETA_UI_HOST).
+/// Either way it must be free of shell metacharacters, since the browser
+/// launcher goes through the shell.
+inline bool is_openable_ui_url(std::string_view url) {
+    if (!is_shell_safe_url(url)) return false;
+    if (url.starts_with("http://127.0.0.1:")) return true;
+    const auto current = UiServer::instance().url();
+    return !current.empty() && url == current;
+}
+
 } // namespace detail
 
 /**
@@ -351,8 +362,8 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
             auto sv = eta::runtime::StringView::try_from(args[0], intern);
             if (!sv) return ui_type_error("%ui-open: url must be a string");
             const std::string url(sv->view());
-            if (!url.starts_with("http://127.0.0.1:")) {
-                return ui_type_error("%ui-open: only local UI URLs can be opened");
+            if (!detail::is_openable_ui_url(url)) {
+                return ui_type_error("%ui-open: only this program's UI URL can be opened");
             }
             return open_in_browser(url) ? True : False;
         });
@@ -379,8 +390,8 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
             const auto h = eta::runtime::classify_numeric(args[3], heap);
             if (!w.is_valid() || !h.is_valid()) return ui_type_error("%ui-window: width and height must be numbers");
             const std::string u(url->view());
-            if (!u.starts_with("http://127.0.0.1:")) {
-                return ui_type_error("%ui-window: only local UI URLs can be opened");
+            if (!detail::is_openable_ui_url(u)) {
+                return ui_type_error("%ui-window: only this program's UI URL can be opened");
             }
             auto open = window_hooks().open;
             if (open == nullptr) return False;

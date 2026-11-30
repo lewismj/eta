@@ -40,6 +40,8 @@ static void print_usage(const char* prog) {
               << "  --prof-out <file>   Write profiler report to a file.\n"
               << "  --disasm            Disassemble bytecode instead of executing.\n"
               << "  --ui <mode>         std.ui apps: window | browser | none (sets ETA_UI).\n"
+              << "  --ui-host <host>    std.ui apps: host name or IP to serve the UI on instead of\n"
+              << "                      127.0.0.1 (sets ETA_UI_HOST). Unencrypted; trusted networks only.\n"
               << "  --help              Show this help message.\n";
 }
 
@@ -182,6 +184,30 @@ int main(int argc, char* argv[]) {
             _putenv_s("ETA_UI", mode.c_str());
 #else
             setenv("ETA_UI", mode.c_str(), 1);
+#endif
+            continue;
+        }
+
+        if (arg == "--ui-host" || arg.rfind("--ui-host=", 0) == 0) {
+            std::string host;
+            if (arg == "--ui-host") {
+                if (i + 1 >= argc) {
+                    std::cerr << "error: --ui-host requires a host name or IP address\n";
+                    return 1;
+                }
+                host = argv[++i];
+            } else {
+                host = arg.substr(10);
+            }
+            if (host.empty()) {
+                std::cerr << "error: --ui-host requires a host name or IP address\n";
+                return 1;
+            }
+            // The UI server validates the value when it starts.
+#ifdef _WIN32
+            _putenv_s("ETA_UI_HOST", host.c_str());
+#else
+            setenv("ETA_UI_HOST", host.c_str(), 1);
 #endif
             continue;
         }

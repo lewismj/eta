@@ -2,7 +2,10 @@
 
 /**
  * @file ui_server.h
- * @brief Localhost HTTP + WebSocket server for the Eta visual environment.
+ * @brief HTTP + WebSocket server for the Eta visual environment.
+ *
+ * Binds to 127.0.0.1 unless $ETA_UI_HOST (`etai --ui-host`) names another
+ * host name or address of this machine.
  *
  * The Eta process serves its own front end:
  *   - HTTP  GET /...        static files of the front-end bundle (web root)
@@ -163,6 +166,69 @@ inline std::string sanitize_app_id(std::string_view id) {
     return out;
 }
 
+/// Default address the UI server binds to.
+inline constexpr std::string_view kLoopbackHost = "127.0.0.1";
+
+/**
+ * @brief Validate a host name or IP literal for the UI server.
+ *
+ * Accepts a DNS name (letters, digits, '-' and '.'), an IPv4 literal, or an
+ * IPv6 literal (optionally in brackets). Wildcard addresses are rejected:
+ * the server must advertise a URL a browser can open, and `0.0.0.0` is not
+ * one. The character set is deliberately narrow because the host ends up in
+ * a URL that is passed to the platform's browser launcher (a shell).
+ *
+ * @return the host without brackets, or an error message.
+ */
+inline std::expected<std::string, std::string> validate_ui_host(std::string_view host) {
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    if (host.empty()) return std::unexpected(std::string("ui host is empty"));
+    if (host.size() > 253) return std::unexpected(std::string("ui host is too long"));
+
+    const bool ipv6 = host.find(':') != std::string_view::npos;
+    for (const char c : host) {
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        const bool ok = ipv6
+            ? (hex || c == ':' || c == '.')
+            : ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+               || c == '-' || c == '.');
+        if (!ok) {
+            return std::unexpected("ui host '" + std::string(host)
+                                   + "' contains characters not allowed in a host name or IP address");
+        }
+    }
+    if (!ipv6 && (host.front() == '-' || host.front() == '.' || host.back() == '-')) {
+        return std::unexpected("ui host '" + std::string(host) + "' is not a valid host name");
+    }
+    if (host == "0.0.0.0" || host == "::" || host == "0:0:0:0:0:0:0:0") {
+        return std::unexpected("ui host '" + std::string(host)
+                               + "' is a wildcard address; give this machine's host name or IP instead");
+    }
+    return std::string(host);
+}
+
+/// True for 127.0.0.0/8, ::1 and "localhost".
+inline bool is_loopback_host(std::string_view host) {
+    if (host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1") return true;
+    return host.starts_with("127.");
+}
+
+/// The host as it appears in a URL (IPv6 literals in brackets).
+inline std::string url_host(std::string_view host) {
+    if (host.find(':') != std::string_view::npos) return "[" + std::string(host) + "]";
+    return std::string(host);
+}
+
+/// The host the UI server should bind to: $ETA_UI_HOST if set (and valid),
+/// else 127.0.0.1. Set by `etai --ui-host`.
+inline std::expected<std::string, std::string> configured_ui_host() {
+    const char* v = std::getenv("ETA_UI_HOST");
+    if (v == nullptr || *v == '\0') return std::string(kLoopbackHost);
+    return validate_ui_host(v);
+}
+
 inline std::optional<std::string> read_text_file(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     if (!in) return std::nullopt;
@@ -198,11 +264,26 @@ inline std::string_view mime_type_for(const fs::path& p) {
     return "application/octet-stream";
 }
 
+/// True if `url` uses only characters that can appear in a URL this server
+/// produces (host, port, path, `?t=<hex>` and a `&theme=` style query). Used
+/// to keep anything that could break out of the launcher's quoting away from
+/// the shell.
+inline bool is_shell_safe_url(std::string_view url) {
+    for (const char c : url) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                     || c == ':' || c == '/' || c == '.' || c == '-' || c == '_' || c == '?'
+                     || c == '=' || c == '&' || c == '[' || c == ']';
+        if (!ok) return false;
+    }
+    return !url.empty();
+}
+
 /// Open `url` with the platform's default browser. Returns false if the
 /// launcher command could not be run.
 inline bool open_in_browser(const std::string& url) {
-    // The URL is produced by this server (127.0.0.1, port, hex token), so it
-    // contains no shell metacharacters; quote it anyway.
+    // Callers only pass URLs this server produced (validated host, port, hex
+    // token; see is_shell_safe_url), so there are no shell metacharacters;
+    // quote it anyway.
 #ifdef _WIN32
     const std::string cmd = "start \"\" \"" + url + "\"";
 #elif defined(__APPLE__)
@@ -213,12 +294,12 @@ inline bool open_in_browser(const std::string& url) {
     return std::system(cmd.c_str()) == 0;
 }
 
-/// Ask a previous run of the same app (listening on `port`, same token) to
-/// quit, so this process can take over the port and the open page
+/// Ask a previous run of the same app (listening on `host`:`port`, same
+/// token) to quit, so this process can take over the port and the open page
 /// reconnects. Returns true if the request was delivered.
-inline bool request_previous_run_quit(int port, const std::string& token) {
+inline bool request_previous_run_quit(std::string_view host, int port, const std::string& token) {
     const std::string url =
-        "ws://127.0.0.1:" + std::to_string(port) + "/ws?t=" + token;
+        "ws://" + url_host(host) + ":" + std::to_string(port) + "/ws?t=" + token;
     nng_stream_dialer* dialer = nullptr;
     if (nng_stream_dialer_alloc(&dialer, url.c_str()) != 0) return false;
     nng_aio* aio = nullptr;
@@ -299,26 +380,49 @@ public:
         std::lock_guard lock(mu_);
         if (listener_ != nullptr) return url_;
 
+        auto host = configured_ui_host();
+        if (!host) return std::unexpected("ui: " + host.error());
+        const bool loopback = is_loopback_host(*host);
+
         web_root_ = web_root;
         app_id_ = sanitize_app_id(app_id);
 
         const auto session_path = ui_config_dir() / (app_id_ + ".session");
         int preferred_port = 0;
+        std::string previous_token;
         if (auto text = read_text_file(session_path)) {
-            // Format: "<port> <token>"
+            // Format: "<port> <token> [<host>]"; files written before the host
+            // was recorded are loopback sessions.
             std::istringstream ss(*text);
+            int port = 0;
             std::string token;
-            ss >> preferred_port >> token;
-            if (token.size() == 32) token_ = token;
+            std::string previous_host;
+            ss >> port >> token >> previous_host;
+            if (previous_host.empty()) previous_host = std::string(kLoopbackHost);
+            // Only take over a previous run that listened on the same host.
+            if (previous_host == *host && token.size() == 32) {
+                preferred_port = port;
+                previous_token = token;
+            }
         }
-        if (token_.empty()) token_ = random_hex(16);
+        if (loopback) {
+            // Reuse the token so a page left open reconnects to this run.
+            if (!previous_token.empty()) token_ = previous_token;
+            if (token_.empty()) token_ = random_hex(16);
+        } else {
+            // Off loopback the token travels over plain HTTP on the network,
+            // so never let one outlive the run that issued it. An open page
+            // must be reloaded from the newly printed URL.
+            token_ = random_hex(16);
+        }
 
         std::mt19937 rng(std::random_device{}());
         std::uniform_int_distribution<int> dist(20000, 59999);
 
+        const std::string listen_host = url_host(*host);
         int rv = NNG_EADDRINUSE;
-        const auto try_listen = [this](int port) -> int {
-            const std::string ws_url = "ws://127.0.0.1:" + std::to_string(port) + "/ws";
+        const auto try_listen = [this, &listen_host](int port) -> int {
+            const std::string ws_url = "ws://" + listen_host + ":" + std::to_string(port) + "/ws";
             nng_stream_listener* l = nullptr;
             int r = nng_stream_listener_alloc(&l, ws_url.c_str());
             if (r != 0) return r;
@@ -337,7 +441,7 @@ public:
         if (preferred_port > 0) {
             port = preferred_port;
             rv = try_listen(port);
-            if (rv == NNG_EADDRINUSE && request_previous_run_quit(port, token_)) {
+            if (rv == NNG_EADDRINUSE && request_previous_run_quit(*host, port, previous_token)) {
                 // Give the previous run time to shut down and release the port.
                 for (int i = 0; i < 30 && rv == NNG_EADDRINUSE; ++i) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -351,13 +455,13 @@ public:
             if (rv != 0 && rv != NNG_EADDRINUSE && rv != NNG_EPERM) break;
         }
         if (listener_ == nullptr) {
-            return std::unexpected(std::string("ui: cannot listen: ") + nng_strerror(rv));
+            return std::unexpected("ui: cannot listen on " + *host + ": " + nng_strerror(rv));
         }
         port_ = port;
 
         // The ws listener created and started an HTTP server for this
         // host:port; holding the same URL returns that server.
-        const std::string http_url = "http://127.0.0.1:" + std::to_string(port_);
+        const std::string http_url = "http://" + listen_host + ":" + std::to_string(port_);
         nng_url* parsed = nullptr;
         if ((rv = nng_url_parse(&parsed, http_url.c_str())) != 0) {
             return fail_start(std::string("ui: bad url: ") + nng_strerror(rv));
@@ -386,7 +490,13 @@ public:
         nng_stream_listener_accept(listener_, accept_aio_);
 
         url_ = http_url + "/?t=" + token_;
-        write_text_file(session_path, std::to_string(port_) + " " + token_ + "\n");
+        write_text_file(session_path, std::to_string(port_) + " " + token_ + " " + *host + "\n");
+        if (!loopback) {
+            std::fprintf(stderr,
+                         "eta-ui: listening on %s, not loopback. HTTP and WebSocket traffic is "
+                         "unencrypted; use only on a trusted network.\n",
+                         host->c_str());
+        }
         // Discovery file for hosts such as the VS Code extension.
         write_text_file(ui_config_dir() / (app_id_ + ".url"), url_ + "\n");
         return url_;

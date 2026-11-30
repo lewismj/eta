@@ -262,6 +262,36 @@ BOOST_AUTO_TEST_CASE(open_rejects_non_local_urls) {
     const std::vector<LispVal> args{v.str("https://example.com/")};
     auto r = env.specs()[*idx].func(args);
     BOOST_TEST(!r.has_value());
+
+    // A loopback prefix is not enough: nothing that could escape the
+    // browser launcher's shell quoting gets through.
+    const std::vector<LispVal> injected{v.str("http://127.0.0.1:1/\"&calc&\"")};
+    BOOST_TEST(!env.specs()[*idx].func(injected).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(ui_host_validation) {
+    BOOST_TEST(ui::validate_ui_host("127.0.0.1").value() == "127.0.0.1");
+    BOOST_TEST(ui::validate_ui_host("my-machine.local").value() == "my-machine.local");
+    BOOST_TEST(ui::validate_ui_host("192.168.1.20").value() == "192.168.1.20");
+    BOOST_TEST(ui::validate_ui_host("[fe80::1]").value() == "fe80::1");
+    BOOST_TEST(ui::validate_ui_host("::1").value() == "::1");
+
+    BOOST_TEST(!ui::validate_ui_host("").has_value());
+    BOOST_TEST(!ui::validate_ui_host("0.0.0.0").has_value());
+    BOOST_TEST(!ui::validate_ui_host("::").has_value());
+    BOOST_TEST(!ui::validate_ui_host("host name").has_value());
+    BOOST_TEST(!ui::validate_ui_host("host'$(x)").has_value());
+    BOOST_TEST(!ui::validate_ui_host("-x").has_value());
+    BOOST_TEST(!ui::validate_ui_host(std::string(300, 'a')).has_value());
+
+    BOOST_TEST(ui::is_loopback_host("127.0.0.1"));
+    BOOST_TEST(ui::is_loopback_host("localhost"));
+    BOOST_TEST(ui::is_loopback_host("::1"));
+    BOOST_TEST(!ui::is_loopback_host("192.168.1.20"));
+    BOOST_TEST(!ui::is_loopback_host("my-machine"));
+
+    BOOST_TEST(ui::url_host("my-machine") == "my-machine");
+    BOOST_TEST(ui::url_host("fe80::1") == "[fe80::1]");
 }
 
 BOOST_AUTO_TEST_CASE(window_reports_unavailable_without_window_support) {
@@ -398,8 +428,84 @@ BOOST_AUTO_TEST_CASE(takeover_request_reaches_previous_run) {
     auto url = server.start("eta.tests.takeover", home.web);
     BOOST_REQUIRE(url.has_value());
     const auto parsed = parse_url(*url);
-    BOOST_TEST(ui::request_previous_run_quit(parsed.port, parsed.token));
+    BOOST_TEST(ui::request_previous_run_quit("127.0.0.1", parsed.port, parsed.token));
     BOOST_TEST(recv_until("\"type\":\"quit\"").has_value());
+    server.stop();
+}
+
+BOOST_AUTO_TEST_CASE(default_host_is_loopback) {
+    TempUiHome home;
+    auto& server = ui::UiServer::instance();
+    server.stop();
+
+    auto url = server.start("eta.tests.host", home.web);
+    BOOST_REQUIRE(url.has_value());
+    BOOST_TEST(url->starts_with("http://127.0.0.1:"));
+    auto session = ui::read_text_file(home.root / "config" / "eta" / "ui" / "eta.tests.host.session");
+    BOOST_REQUIRE(session.has_value());
+    BOOST_TEST(session->find(" 127.0.0.1") != std::string::npos);
+    server.stop();
+}
+
+BOOST_AUTO_TEST_CASE(explicit_host_is_used_in_the_url) {
+    TempUiHome home;
+    ScopedEnv host("ETA_UI_HOST", "127.0.0.1");
+    auto& server = ui::UiServer::instance();
+    server.stop();
+
+    auto url = server.start("eta.tests.host-explicit", home.web);
+    BOOST_REQUIRE_MESSAGE(url.has_value(), (url ? std::string{} : url.error()));
+    BOOST_TEST(url->starts_with("http://127.0.0.1:"));
+    const auto parsed = parse_url(*url);
+    int status = 0;
+    BOOST_TEST(http_get(parsed.port, "/?t=" + parsed.token, &status).has_value());
+    BOOST_TEST(status == 200);
+    server.stop();
+}
+
+BOOST_AUTO_TEST_CASE(invalid_host_fails_to_start) {
+    TempUiHome home;
+    auto& server = ui::UiServer::instance();
+    server.stop();
+    for (const char* bad : {"evil\"&calc", "0.0.0.0", "::", "-host", "a b"}) {
+        ScopedEnv host("ETA_UI_HOST", bad);
+        auto url = server.start("eta.tests.host-bad", home.web);
+        BOOST_TEST(!url.has_value(), "accepted ETA_UI_HOST=" << bad);
+        BOOST_TEST(!server.running());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(session_from_another_host_is_not_taken_over) {
+    TempUiHome home;
+    auto& server = ui::UiServer::instance();
+    server.stop();
+    const auto dir = home.root / "config" / "eta" / "ui";
+    const std::string stale_token(32, 'a');
+
+    // A session written by a run on another host: neither its port nor its
+    // token is reused.
+    BOOST_REQUIRE(ui::write_text_file(dir / "eta.tests.host-other.session",
+                                      "45678 " + stale_token + " 10.0.0.1\n"));
+    auto url = server.start("eta.tests.host-other", home.web);
+    BOOST_REQUIRE(url.has_value());
+    BOOST_TEST(parse_url(*url).token != stale_token);
+    server.stop();
+}
+
+BOOST_AUTO_TEST_CASE(legacy_session_without_host_is_loopback) {
+    TempUiHome home;
+    auto& server = ui::UiServer::instance();
+    server.stop();
+    const auto dir = home.root / "config" / "eta" / "ui";
+    const std::string old_token(32, 'b');
+
+    // Files written before the host was recorded ("<port> <token>") still
+    // hand over to a loopback run.
+    BOOST_REQUIRE(ui::write_text_file(dir / "eta.tests.host-legacy.session",
+                                      "0 " + old_token + "\n"));
+    auto url = server.start("eta.tests.host-legacy", home.web);
+    BOOST_REQUIRE(url.has_value());
+    BOOST_TEST(parse_url(*url).token == old_token);
     server.stop();
 }
 
