@@ -63,7 +63,7 @@ export function Surface(props: { node: UiNode }) {
   let controls: OrbitControls | null = null;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(32, 1, 0.01, 50);
-  const geometry = new THREE.PlaneGeometry(2, 2, 1, 1);
+  let geometry: THREE.BufferGeometry = new THREE.PlaneGeometry(2, 2, 1, 1);
   const material = new THREE.MeshStandardNodeMaterial({
     vertexColors: true, roughness: 0.55, metalness: 0.05, side: THREE.DoubleSide,
   });
@@ -99,11 +99,32 @@ export function Surface(props: { node: UiNode }) {
 
   const eased = () => (reducedMotion() ? 1 : easeInOutCubic((performance.now() - start) / TRANSITION_MS));
 
+  // A resized grid gets a new geometry, not new attributes on the old one:
+  // the renderer caches a geometry's attributes by its id, so replaced
+  // buffers would never be drawn (the new index would read the old ones).
+  // That happens when one Surface is reused for a different grid, e.g. two
+  // tabs with a surface at the same place in the layout.
   const rebuildGeometry = (nx: number, ny: number) => {
     const g = new THREE.PlaneGeometry(2, 2, nx - 1, ny - 1);
-    geometry.copy(g);
-    g.dispose();
-    geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nx * ny * 3), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nx * ny * 3), 3));
+    geometry.dispose();
+    geometry = g;
+    mesh.geometry = g;
+  };
+
+  /** Set a line set's vertices: in place when the size is unchanged, else on a new geometry (as above). */
+  const setLinePositions = (lines: THREE.LineSegments, pts: number[]) => {
+    const attr = lines.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (attr && attr.array.length === pts.length) {
+      (attr.array as Float32Array).set(pts);
+      attr.needsUpdate = true;
+      lines.geometry.computeBoundingSphere();
+      return;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    lines.geometry.dispose();
+    lines.geometry = g;
   };
 
   const currentHeights = (t: number): Float64Array => {
@@ -160,7 +181,7 @@ export function Surface(props: { node: UiNode }) {
       const i = Math.round(gi * stepX);
       for (let j = 0; j + 1 < oy; j++) pts.push(...at(i, j), ...at(i, j + 1));
     }
-    gridLines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    setLinePositions(gridLines, pts);
   };
 
   const buildFrame = () => {
@@ -169,7 +190,7 @@ export function Surface(props: { node: UiNode }) {
       -1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, -1, 1, 0, -1, -1, 0, -1, -1, 0, -1, -1, 0, 1, // floor
       -1, 0, 1, -1, h, 1, // vertical edge (z axis), front-left so the surface never hides it
     ];
-    frame3d.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    setLinePositions(frame3d, p);
   };
 
   /** Retarget to the current spec. */
@@ -275,7 +296,7 @@ export function Surface(props: { node: UiNode }) {
       const p = project(bx, h, -by);
       if (p.visible) out.push({ x: p.x, y: p.y, label: m.label, selected: m.selected });
     }
-    stems.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    setLinePositions(stems, pts);
     (stems.material as THREE.LineBasicNodeMaterial).color.set(theme() === 'dark' ? 0xffffff : 0x1b1b1b);
     // Selected last, so it is drawn on top.
     setMarkers(out.sort((p, q) => Number(p.selected) - Number(q.selected)));
