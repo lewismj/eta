@@ -1,0 +1,88 @@
+;;; book/resources.eta -- Files the workbench reads: panel help, code
+;;; excerpts for the info drawer's Code tab, and shipped CSV files.
+;;;
+;;; Paths are relative to the workbench folder (the one with eta.toml),
+;;; found from where the app runs: the package itself (eta run), the
+;;; repository root (etai demo/risk-workbench/src/risk_workbench.eta), or
+;;; one or two levels inside it. Missing files just mean no help, no Code
+;;; tab, or no shipped CSVs.
+
+(module book.resources
+  (import std.core std.collections std.fs std.ui)
+  (export workbench-root read-text help source-excerpts data-files)
+  (begin
+
+    (defun read-text (path)
+      (let ((in (open-input-file path)) (out (open-output-string)))
+        (let
+          loop
+          ()
+          (let ((ch (read-char in)))
+            (if (eq? ch #f)
+              (begin (close-port in) (get-output-string out))
+              (begin (write-char ch out) (loop)))))))
+
+    (define workbench-root
+      (let
+        loop
+        ((cs '("." "demo/risk-workbench" ".." "../..")))
+        (cond ((null? cs) #f)
+          ((fs:file-exists? (fs:path-join (car cs) "src/risk_workbench.eta")) (car cs))
+          (else (loop (cdr cs))))))
+
+    ;; Help markdown is read once per name and kept.
+    (define help-cache (vector (hash-map)))
+
+    ;; The markdown for a panel's 'info: docs/<name>.md, or #f.
+    (defun help (name)
+      (let ((hit (hash-map-ref (vector-ref help-cache 0) name 'missing)))
+        (if (not (eq? hit 'missing))
+          hit
+          (let* ((path
+                   (and
+                     workbench-root
+                     (fs:path-join workbench-root (string-append "docs/" name ".md"))))
+                 (text (and path (fs:file-exists? path) (read-text path))))
+            (vector-set! help-cache 0 (hash-map-assoc (vector-ref help-cache 0) name text))
+            text))))
+
+    ;; Code excerpts for panels' 'source, from a table of
+    ;;   (panel (file name ...) ...)
+    ;; with files relative to src/. Returns a hash map from panel to the
+    ;; excerpts (ui:source), without the panels whose files are missing.
+    (defun source-excerpts (table)
+      (if (not workbench-root)
+        (hash-map)
+        (foldl
+          (lambda (acc entry)
+            (let ((snips
+                    (foldl
+                      (lambda (out file-names)
+                        (append
+                          out
+                          ;; Captions show the path inside src/ (wwr/model.eta).
+                          (map
+                            (lambda (snip) (hash-map-assoc snip "file" (car file-names)))
+                            (apply
+                              ui:source
+                              (fs:path-join workbench-root (string-append "src/" (car file-names)))
+                              (cdr file-names)))))
+                      '()
+                      (cdr entry))))
+              (if (null? snips) acc (hash-map-assoc acc (car entry) snips))))
+          (hash-map)
+          table)))
+
+    (defun csv-name? (f)
+      (let ((n (string-length f))) (and (> n 4) (equal? (substring f (- n 4) n) ".csv"))))
+
+    ;; The CSV files shipped in a workbench folder (portfolios, scenarios), sorted.
+    (defun data-files (sub)
+      (let ((dir (and workbench-root (fs:path-join workbench-root sub))))
+        (if (and dir (directory? dir))
+          (sort
+            string<?
+            (filter
+              csv-name?
+              (map (lambda (f) (if (symbol? f) (symbol->string f) f)) (list-directory dir))))
+          '())))))

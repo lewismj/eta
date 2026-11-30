@@ -149,18 +149,14 @@
         (let
           loop
           ((i from))
-          (cond ((> i last) #f)
-            ((%ui-match-at? s pat i) i)
-            (else (loop (+ i 1)))))))
+          (cond ((> i last) #f) ((%ui-match-at? s pat i) i) (else (loop (+ i 1)))))))
 
     ;; Start of the line holding index `i`.
     (defun %ui-line-start (s i)
       (let
         loop
         ((j i))
-        (cond ((= j 0) 0)
-          ((eqv? (string-ref s (- j 1)) #\newline) j)
-          (else (loop (- j 1))))))
+        (cond ((= j 0) 0) ((eqv? (string-ref s (- j 1)) #\newline) j) (else (loop (- j 1))))))
 
     ;; Index of the newline ending the line holding `i` (or the length).
     (defun %ui-line-end (s i)
@@ -168,9 +164,7 @@
         (let
           loop
           ((j i))
-          (cond ((>= j n) n)
-            ((eqv? (string-ref s j) #\newline) j)
-            (else (loop (+ j 1)))))))
+          (cond ((>= j n) n) ((eqv? (string-ref s j) #\newline) j) (else (loop (+ j 1)))))))
 
     ;; Index just past the closing quote of a string whose body starts at `i`.
     (defun %ui-string-end (s i)
@@ -234,7 +228,8 @@
             (let ((c (string-ref s i)))
               (cond ((eqv? c #\;) (loop (%ui-line-end s i) depth))
                 ((eqv? c #\") (loop (%ui-string-end s (+ i 1)) depth))
-                ((and (eqv? c #\#) (< (+ i 1) n) (eqv? (string-ref s (+ i 1)) #\\)) (loop (+ i 3) depth))
+                ((and (eqv? c #\#) (< (+ i 1) n) (eqv? (string-ref s (+ i 1)) #\\))
+                 (loop (+ i 3) depth))
                 ((eqv? c #\() (loop (+ i 1) (+ depth 1)))
                 ((eqv? c #\)) (if (= depth 1) (+ i 1) (loop (+ i 1) (- depth 1))))
                 (else (loop (+ i 1) depth))))))))
@@ -895,14 +890,32 @@
     ;; Returns the final state.
     ;;@example
     ;; (ui:run (lambda (s) (ui:window "Hello" (ui:text "hi"))) (ui:state))
+    (defun %ui-send-error! (message)
+      (display "eta-ui: handler error: ")
+      (display message)
+      (newline)
+      (%ui-send (hash-map "type" "error" "message" message) #f))
+
+    ;; The timer of ui:run, as (wait . tick!): `wait` is how long to wait for
+    ;; a message (at most until the next tick is due), `tick!` runs `on-tick`
+    ;; when due. A failing tick is reported once and stops the timer.
+    (defun %ui-ticker (on-tick tick-ms state)
+      (let ((next-tick (vector 0)) (now (lambda () (time:monotonic-ms))))
+        (cons
+          (lambda () (if on-tick (max 1 (min 100 (- (vector-ref next-tick 0) (now)))) 100))
+          (lambda ()
+            (when (and on-tick (>= (now) (vector-ref next-tick 0)))
+              (vector-set! next-tick 0 (+ (now) tick-ms))
+              (let ((err (%ui-call-handler (lambda (_) (on-tick state)) #f)))
+                (when err (%ui-send-error! err) (vector-set! next-tick 0 1e18))))))))
+
     (defun ui:run (view state . opts)
       (let* ((rev (vector 0))
              (handlers (vector (hash-map)))
              (first-tree (view state))
              (opt-id (%ui-opt opts 'id #f))
-             (on-tick (%ui-opt opts 'on-tick #f))
-             (tick-ms (max 10 (%ui-opt opts 'tick-ms 100)))
-             (next-tick (vector 0))
+             (ticker
+               (%ui-ticker (%ui-opt opts 'on-tick #f) (max 10 (%ui-opt opts 'tick-ms 100)) state))
              (app-id (or opt-id (ui:prop first-tree 'id) (ui:prop first-tree 'title) "eta-app"))
              (url (%ui-start app-id)))
         (vector-set! %ui-current-url 0 url)
@@ -918,32 +931,14 @@
                        (%ui-send
                          (hash-map "type" "render" "rev" (vector-ref rev 0) "tree" (car r))
                          #t))))
-                 (send-error!
-                   (lambda (message)
-                     (display "eta-ui: handler error: ")
-                     (display message)
-                     (newline)
-                     (%ui-send (hash-map "type" "error" "message" message) #f)))
-                 (dispatch! (lambda (msg) (%ui-dispatch msg (vector-ref handlers 0) send-error!)))
-                 ;; Wait for a message at most until the next tick is due.
-                 (recv-wait
-                   (lambda ()
-                     (if on-tick (max 1 (min 100 (- (vector-ref next-tick 0) (time-ms)))) 100)))
-                 (tick!
-                   (lambda ()
-                     (when (and on-tick (>= (time-ms) (vector-ref next-tick 0)))
-                       (vector-set! next-tick 0 (+ (time-ms) tick-ms))
-                       (let ((err (%ui-call-handler (lambda (_) (on-tick state)) #f)))
-                         ;; A failing tick is reported once and stops the timer.
-                         (when err
-                           (send-error! err)
-                           (vector-set! next-tick 0 1e18))))))
+                 (dispatch!
+                   (lambda (msg) (%ui-dispatch msg (vector-ref handlers 0) %ui-send-error!)))
                  (loop
                    (lambda (had-client idle-since)
-                     (let* ((raw (%ui-recv (recv-wait)))
+                     (let* ((raw (%ui-recv ((car ticker))))
                             (msg (and raw (json:read-string raw 'keep-integers-exact? #t)))
                             (action (if msg (dispatch! msg) 'continue)))
-                       (tick!)
+                       ((cdr ticker))
                        (when (ui:state-dirty? state) (send-tree! (view state)))
                        (if (eq? action 'quit)
                          'quit

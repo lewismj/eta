@@ -1,0 +1,177 @@
+;;; tests/wwr-bound.test.eta -- tests for the model-free bound inputs (plan A1).
+;;;
+;;; Run (in demo/risk-workbench):  eta test
+
+(module wwr.bound.tests
+  (import std.test std.core std.collections wwr.model wwr.bound)
+  (begin
+
+    (defun all? (pred xs) (or (null? xs) (and (pred (car xs)) (all? pred (cdr xs)))))
+    (defun with (a k v) (hash-map-assoc a k v))
+    (define cp17 (cp-ref "CP-17"))
+    (define base default-assumptions)
+    (define inputs (bound-inputs cp17 base 400 7))
+    (define encoded (encode-costs inputs))
+
+    (define test-exact-integers
+      (make-test
+        "exact gives exact integers; exact-integer? tells them from floats"
+        (lambda ()
+          (let ((x (exact 1234567890123.0)))
+            (assert-equal "1234567890123" (number->string x))
+            (assert-true (exact-integer? x))
+            (assert-equal "-562949953421311" (number->string (exact -562949953421311.0)))
+            (assert-equal "0" (number->string (exact 0.0)))
+            (assert-equal "1000000000" (number->string (exact 1000000000.0)))
+            (assert-true (exact-integer? 13))
+            (assert-true (not (exact-integer? 13.0)))
+            (assert-true (not (exact-integer? (ceiling 2.5))))
+            (assert-true (not (exact-integer? 0.5)))))))
+
+    (define test-cents
+      (make-test
+        "cents round outward by at most two cents, and are exact"
+        (lambda ()
+          (for-each
+            (lambda (x)
+              (let ((up (cents-up x)) (down (cents-down x)))
+                (assert-true (exact-integer? up))
+                (assert-true (exact-integer? down))
+                (assert-true (>= up (* 100.0 x)))
+                (assert-true (<= down (* 100.0 x)))
+                (assert-true (<= (- up (* 100.0 x)) 2.01))
+                (assert-true (<= (- (* 100.0 x) down) 2.01))))
+            (list 0.004 1.0 123.456 98765.4321 1234567.891))
+          (assert-equal 0 (cents-up 0.0))
+          (assert-equal 0 (cents-down 0.0)))))
+
+    (define test-probabilities
+      (make-test
+        "bucket probabilities sum to 1; the integers sum to D exactly, within 1/D"
+        (lambda ()
+          (let ((p (hash-map-ref inputs 'p)) (big-p (hash-map-ref inputs 'P)))
+            (assert-equal 61 (length p))
+            (assert-approx-equal 1.0 (foldl + 0.0 p) 1e-12)
+            (assert-approx-equal (exp (* -5.0 (shocked-hazard cp17 base))) (list-ref p 60) 1e-12)
+            (assert-true (all? exact-integer? big-p))
+            (assert-equal bound-d (foldl + 0 big-p))
+            (assert-true
+              (all?
+                (lambda (pair) (< (abs (- (/ (car pair) bound-d) (cdr pair))) (/ 1.0 bound-d)))
+                (map2 cons big-p p)))))))
+
+    (define test-costs
+      (make-test
+        "costs: survival column zero, integer costs bracket the dollar costs"
+        (lambda ()
+          (let ((costs (hash-map-ref inputs 'cost))
+                (up (hash-map-ref encoded 'cost-up))
+                (down (hash-map-ref encoded 'cost-down)))
+            (assert-equal 400 (length costs))
+            (assert-true (all? (lambda (row) (= 61 (length row))) up))
+            (assert-true (all? (lambda (row) (= 0 (list-ref row 60))) up))
+            (assert-true (all? (lambda (row) (all? exact-integer? row)) up))
+            (assert-true (all? (lambda (row) (all? exact-integer? row)) down))
+            ;; Every entry: cost-down <= 100 * cost <= cost-up.
+            (let
+              rows
+              ((cs costs) (us up) (ds down))
+              (unless (null? cs)
+                (let
+                  cells
+                  ((c (car cs)) (u (car us)) (d (car ds)))
+                  (unless (null? c)
+                    (assert-true (>= (car u) (* 100.0 (car c))))
+                    (assert-true (<= (car d) (* 100.0 (car c))))
+                    (cells (cdr c) (cdr u) (cdr d))))
+                (rows (cdr cs) (cdr us) (cdr ds))))))))
+
+    ;; Column means of simulated exposure against the closed form.
+    (defun column-mean (exposures j)
+      (/ (foldl (lambda (acc e) (+ acc (vector-ref e j))) 0.0 exposures) (length exposures)))
+
+    ;; Tolerance: about 3.5 standard errors at 4 000 paths.
+    (defun check-exposure (a tol)
+      (let ((sim (simulate-exposures cp17 a 4000 11))
+            (epe (hash-map-ref (exposure-profile cp17 a) 'epe)))
+        (for-each
+          (lambda (j)
+            (let ((m (column-mean sim j)) (e (vector-ref epe j)))
+              (assert-true (< (abs (- m e)) (* tol e)))))
+          (list 11 35 59))))
+
+    (define test-exposure-matches-model
+      (make-test
+        "simulated expected exposure matches wwr.model's closed form"
+        (lambda ()
+          (check-exposure base 0.08)
+          (check-exposure (with (with base 'collateralised #t) 'threshold 20000.0) 0.13))))
+
+    (define test-determinism
+      (make-test
+        "same seed, same certificate data"
+        (lambda ()
+          (let ((again (bound-inputs cp17 base 400 7)) (other (bound-inputs cp17 base 400 8)))
+            (assert-true
+              (equal? (hash-map-ref encoded 'cost-up) (hash-map-ref (encode-costs again) 'cost-up)))
+            (assert-true (equal? (hash-map-ref inputs 'P) (hash-map-ref again 'P)))
+            (assert-true (not (equal? (hash-map-ref inputs 'cost) (hash-map-ref other 'cost))))))))
+
+    ;; Brute force: Pearson correlation of mid-ranks over an equally
+    ;; weighted sample of (score, bucket) pairs.
+    (defun pearson (xs ys)
+      (let* ((n (length xs))
+             (mx (/ (foldl + 0.0 xs) n))
+             (my (/ (foldl + 0.0 ys) n))
+             (sxy (foldl + 0.0 (map2 (lambda (x y) (* (- x mx) (- y my))) xs ys)))
+             (sxx (foldl + 0.0 (map (lambda (x) (* (- x mx) (- x mx))) xs)))
+             (syy (foldl + 0.0 (map (lambda (y) (* (- y my) (- y my))) ys))))
+        (/ sxy (sqrt (* sxx syy)))))
+
+    (define test-spearman
+      (make-test
+        "spearman: Pearson of mid-ranks (with ties), 0 when independent, sign of wrong-way"
+        (lambda ()
+          ;; Six paths, each defaulting in one bucket (ties in buckets).
+          (let* ((scores (list 3.0 1.0 4.0 1.5 9.0 2.6))
+                 (buckets (list 0 2 1 2 0 1))
+                 (exposures (map (lambda (s) (vector s s)) scores))
+                 (probs (list (/ 2.0 6) (/ 2.0 6) (/ 2.0 6)))
+                 (coords (rank-coordinates exposures probs))
+                 (pi
+                   (map (lambda (b) (map (lambda (j) (if (= j b) (/ 1.0 6) 0.0)) (iota 3))) buckets))
+                 (brute
+                   (pearson
+                     (mid-grades scores (map (lambda (_) 1.0) scores))
+                     (mid-grades buckets (map (lambda (_) 1.0) buckets)))))
+            (assert-approx-equal brute (spearman pi coords) 1e-12))
+          ;; Independent coupling: zero.
+          (let* ((coords (hash-map-ref inputs 'coords))
+                 (p (hash-map-ref inputs 'p))
+                 (n (hash-map-ref inputs 'n))
+                 (indep (map (lambda (_) (map (lambda (pj) (/ pj n)) p)) (iota n))))
+            (assert-approx-equal 0.0 (spearman indep coords) 1e-9))
+          ;; Highest exposures defaulting first is wrong-way: negative.
+          (let* ((scores (list 1.0 2.0 3.0 4.0))
+                 (exposures (map (lambda (s) (vector s)) scores))
+                 (probs (list 0.25 0.25 0.25 0.25))
+                 (coords (rank-coordinates exposures probs))
+                 (wrong
+                   (map
+                     (lambda (i) (map (lambda (j) (if (= j (- 3 i)) 0.25 0.0)) (iota 4)))
+                     (iota 4))))
+            (assert-approx-equal -1.0 (spearman wrong coords) 1e-12)))))
+
+    (define suite
+      (make-group
+        "wwr.bound"
+        (list
+          test-exact-integers
+          test-cents
+          test-probabilities
+          test-costs
+          test-exposure-matches-model
+          test-determinism
+          test-spearman)))
+
+    (print-tap (run suite))))

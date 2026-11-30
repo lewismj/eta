@@ -62,11 +62,9 @@ editors/vscode/out/
 editors/vscode/node_modules/
 *.vsix
 
-demo
-demo/*
-!demo/
-!demo/blackjack/
-!demo/blackjack/**
+# Demos are checked in; only their package build outputs are not.
+demo/**/.eta/
+demo/**/eta.lock
 editors/vscode/.vscode-test/
 
 cookbook/notebooks/.ipynb_checkpoints/

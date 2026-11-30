@@ -1,0 +1,756 @@
+;;; scenarios/tab.eta -- The scenario analysis tab of the risk workbench.
+;;;
+;;; The book under a set of macro scenarios (standard, shipped CSV, or your
+;;; own): the change in book CVA per scenario, where it comes from (each
+;;; driver alone and their interaction), every counterparty under every
+;;; scenario, and the biggest movers. The reverse stress test turns the
+;;; question round and solves for the scenario: the smallest move that
+;;; takes book CVA to a target, or the worst plausible one. A 3D slice
+;;; shows book CVA over the two drivers that matter most to the selected
+;;; scenario, with the third held at its value.
+;;;
+;;; Everything is priced with the same model and assumptions as the
+;;; wrong-way risk tab (rho, CSA, learned betas), shared through book/core.
+
+(module scenarios.tab
+  (import std.core
+    std.collections
+    std.ui
+    std.chart
+    book.format
+    book.resources
+    book.core
+    wwr.model
+    scenarios.library
+    scenarios.engine
+    scenarios.reverse)
+  (export scenarios-state scenarios-view scenarios-tick! scenarios-reset!)
+  (begin
+
+    (defun info (name) (help (string-append "scenarios/" name)))
+
+    (define panel-source
+      (source-excerpts
+        '(("scenario-set"
+            ("scenarios/library.eta" "make-scenario" "standard-scenarios" "scenarios-from-csv"))
+          ("impact"
+            ("wwr/model.eta" "shocked-hazard")
+            ("scenarios/engine.eta" "cp-cvas" "scenario-impacts"))
+          ("attribution" ("scenarios/engine.eta" "attribution"))
+          ("heatmap"
+            ("scenarios/engine.eta" "scenario-impacts")
+            ("scenarios/tab.eta" "impact-heatmap"))
+          ("movers" ("scenarios/tab.eta" "movers"))
+          ("scenario-table"
+            ("scenarios/library.eta" "plausible-ranges")
+            ("scenarios/tab.eta" "moves-text" "scenario-rows"))
+          ("slice"
+            ("scenarios/reverse.eta" "surrogate-books")
+            ("scenarios/tab.eta" "slice-axes" "slice" "slice-surface"))
+          ("reverse-stress"
+            ("scenarios/reverse.eta"
+              "curves-step"
+              "%interp"
+              "solve-smallest-move"
+              "%reach"
+              "solve-worst-corner")
+            ("scenarios/tab.eta" "scenarios-tick!")))))
+
+    (defun code (name) (hash-map-ref panel-source name #f))
+
+    ;; This tab's state, merged into the workbench state.
+    (define scenarios-state
+      (list
+        'sc-set
+        "standard"
+        'sc-list
+        standard-scenarios
+        'sc-rev
+        0
+        'sc-error
+        #f
+        'sc-selected
+        "Oil spike"
+        ;; reverse stress test
+        'rs-mode
+        "smallest"
+        'rs-target
+        0.5
+        'rs-phase
+        'idle
+        'rs-curves
+        #f
+        'rs-curves-key
+        #f
+        'rs-result
+        #f
+        ;; the 3D slice: "auto" or a pair of drivers
+        'sl-axes
+        "auto"))
+
+    ;; A new portfolio: the response tables and any answer are stale.
+    (defun scenarios-reset! (s cps)
+      (ui:set! s 'rs-curves #f)
+      (ui:set! s 'rs-curves-key #f)
+      (ui:set! s 'rs-result #f)
+      (ui:set! s 'rs-phase 'idle))
+
+    ;; ------------------------------------------------------------------
+    ;; Scenario sets
+    ;; ------------------------------------------------------------------
+
+    (define scenario-files (data-files "scenarios"))
+
+    (defun set-options (current)
+      (let ((shipped
+              (cons
+                (cons
+                  "standard"
+                  (string-append "Standard (" (number->string (length standard-scenarios)) ")"))
+                (map (lambda (f) (cons f f)) scenario-files))))
+        (if (assoc current shipped) shipped (append shipped (list (cons current current))))))
+
+    (defun set-scenarios! (s name scenarios)
+      (ui:set! s 'sc-set name)
+      (ui:set! s 'sc-list scenarios)
+      (ui:set! s 'sc-error #f)
+      (ui:update! s 'sc-rev (lambda (n) (+ n 1)))
+      (unless (member (ui:get s 'sc-selected) (map scenario-name scenarios))
+        (ui:set! s 'sc-selected (scenario-name (car scenarios)))))
+
+    (defun load-scenarios! (s name text)
+      (let ((r (scenarios-from-csv text)))
+        (if (hash-map-ref r 'error #f)
+          (ui:set! s 'sc-error (string-append name ": " (hash-map-ref r 'error)))
+          (set-scenarios! s name (hash-map-ref r 'ok)))))
+
+    (defun choose-set! (s name)
+      (cond ((equal? name "standard") (set-scenarios! s "standard" standard-scenarios))
+        ((member name scenario-files)
+         (load-scenarios! s name (read-text (fs-path (string-append "scenarios/" name)))))
+        (else #f)))
+
+    (defun fs-path (rel) (string-append workbench-root "/" rel))
+
+    ;; ------------------------------------------------------------------
+    ;; Results, recomputed only when their inputs change
+    ;; ------------------------------------------------------------------
+
+    (define impact-cache (vector #f #f))
+    (define attribution-cache (vector #f #f))
+
+    (defun impacts (s)
+      (memo
+        impact-cache
+        (cons (ui:get s 'sc-rev) (assumptions-key s))
+        (lambda () (scenario-impacts (assumptions-of s) (ui:get s 'sc-list)))))
+
+    (defun selected-scenario (s)
+      (let
+        loop
+        ((scs (ui:get s 'sc-list)))
+        (cond ((null? scs) (car (ui:get s 'sc-list)))
+          ((equal? (scenario-name (car scs)) (ui:get s 'sc-selected)) (car scs))
+          (else (loop (cdr scs))))))
+
+    (defun selected-attribution (s imp)
+      (memo
+        attribution-cache
+        (list (ui:get s 'sc-selected) (ui:get s 'sc-rev) (assumptions-key s))
+        (lambda ()
+          (attribution (assumptions-of s) (selected-scenario s) (hash-map-ref imp 'base-total)))))
+
+    (defun impact-row (imp name)
+      (let
+        loop
+        ((rs (hash-map-ref imp 'rows)))
+        (cond ((null? rs) #f)
+          ((equal? (hash-map-ref (car rs) 'name) name) (car rs))
+          (else (loop (cdr rs))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Reverse stress test: tabulate (one counterparty per tick), then solve
+    ;; and re-price the answer exactly.
+    ;; ------------------------------------------------------------------
+
+    ;; The tables depend on everything but the moves.
+    (defun curves-key (s)
+      (list
+        (ui:get s 'rho)
+        (ui:get s 'collateralised)
+        (ui:get s 'mpor)
+        (ui:get s 'threshold)
+        (ui:get s 'portfolio-rev)))
+
+    ;; The tables, when built for the current inputs.
+    (defun curves-ready (s)
+      (let ((st (ui:get s 'rs-curves)))
+        (and st (equal? (ui:get s 'rs-curves-key) (curves-key s)) (curves-done? st) st)))
+
+    (defun solve! (s) (ui:set! s 'rs-result #f) (ui:set! s 'rs-phase 'solve))
+
+    ;; Each tick: keep the tables current (built in the background, two
+    ;; counterparties per tick, for the solver and the 3D slice) while this
+    ;; tab is on screen or a solve is waiting, then solve when asked and the
+    ;; tables are ready. Other tabs are left alone.
+    (defun scenarios-tick! (s)
+      (cond ((not (or (equal? (ui:get s 'tab) "scenarios") (eq? (ui:get s 'rs-phase) 'solve))) #f)
+        ((not (equal? (ui:get s 'rs-curves-key) (curves-key s)))
+         (ui:set! s 'rs-curves (curves-new (assumptions-of s)))
+         (ui:set! s 'rs-curves-key (curves-key s)))
+        ((not (curves-done? (ui:get s 'rs-curves)))
+         (ui:set! s 'rs-curves (curves-step (curves-step (ui:get s 'rs-curves)))))
+        ((eq? (ui:get s 'rs-phase) 'solve) (solve-now! s))
+        (else #f)))
+
+    (defun solve-now! (s)
+      (let ((phase 'solve))
+        (cond ((eq? phase 'solve)
+               (let* ((a (assumptions-of s))
+                      (base (book-total (cp-cvas a)))
+                      (target (* base (+ 1.0 (ui:get s 'rs-target))))
+                      (worst? (equal? (ui:get s 'rs-mode) "worst"))
+                      (r
+                        (if worst?
+                          (solve-worst-corner (ui:get s 'rs-curves) a)
+                          (solve-smallest-move (ui:get s 'rs-curves) a target)))
+                      (move (hash-map-ref r 'move))
+                      ;; The answer re-priced with the full model.
+                      (exact (book-total (cp-cvas (with-scenario a (map2 cons drivers move))))))
+                 (ui:set!
+                   s
+                   'rs-result
+                   (hash-map-assoc
+                     (hash-map-assoc
+                       (hash-map-assoc (hash-map-assoc r 'exact exact) 'base base)
+                       'target
+                       target)
+                     'mode
+                     (ui:get s 'rs-mode)))
+                 (ui:set! s 'rs-phase 'done)))
+          (else #f))))
+
+    (defun curves-status (s)
+      (let ((st (ui:get s 'rs-curves)))
+        (if (not st)
+          "response curves starting"
+          (let ((p (curves-progress st)))
+            (string-append
+              "response curves "
+              (number->string (car p))
+              " / "
+              (number->string (cdr p)))))))
+
+    (defun rs-status (s)
+      (let ((phase (ui:get s 'rs-phase)) (r (ui:get s 'rs-result)))
+        (cond ((and (eq? phase 'solve) (not (curves-ready s))) (curves-status s))
+          ((eq? phase 'solve) "solving")
+          ((not r) "not run")
+          ((eq? (hash-map-ref r 'status) 'already) "target already met")
+          ((eq? (hash-map-ref r 'status) 'unreachable) "not reachable within 8 ranges")
+          (else "solved, exact CVA checked"))))
+
+    ;; Add the answer to the scenario list, so every chart shows it.
+    (defun add-answer! (s)
+      (let* ((r (ui:get s 'rs-result))
+             (m (hash-map-ref r 'move))
+             (name
+               (if (equal? (hash-map-ref r 'mode) "worst")
+                 "Worst plausible"
+                 (string-append "Reverse: CVA +" (fixed (* 100.0 (ui:get s 'rs-target)) 0) "%")))
+             (sc
+               (make-scenario
+                 name
+                 (list-ref m 0)
+                 (list-ref m 1)
+                 (list-ref m 2)
+                 "Solved by the reverse stress test"))
+             (others
+               (filter (lambda (x) (not (equal? (scenario-name x) name))) (ui:get s 'sc-list))))
+        (ui:set! s 'sc-list (append others (list sc)))
+        (ui:update! s 'sc-rev (lambda (n) (+ n 1)))
+        (ui:set! s 'sc-selected name)))
+
+    ;; ------------------------------------------------------------------
+    ;; The 3D slice through the selected scenario
+    ;; ------------------------------------------------------------------
+
+    (define slice-points 13)
+    (define slice-cache (vector #f #f))
+
+    (define axis-options
+      (list
+        (cons "auto" "Two largest drivers")
+        (cons "oil|usd-10y" "Oil x USD 10y")
+        (cons "oil|eur-usd" "Oil x EUR/USD")
+        (cons "usd-10y|eur-usd" "USD 10y x EUR/USD")))
+
+    (defun driver-label (d) (cdr (assoc d (map2 cons drivers driver-labels))))
+
+    ;; The two drivers across the slice: chosen, or the two that contribute
+    ;; most (in absolute value) to the selected scenario's change in CVA.
+    (defun slice-axes (s att)
+      (let ((choice (ui:get s 'sl-axes)))
+        (if (equal? choice "auto")
+          (let ((ranked
+                  (sort
+                    (lambda (p q) (> (abs (cdr p)) (abs (cdr q))))
+                    (map (lambda (dm) (cons (car dm) (cdr dm))) (hash-map-ref att 'alone)))))
+            (list (car (car ranked)) (car (cadr ranked))))
+          (let
+            loop
+            ((i 0))
+            (if (equal? (substring choice i (+ i 1)) "|")
+              (list (substring choice 0 i) (substring choice (+ i 1) (string-length choice)))
+              (loop (+ i 1)))))))
+
+    ;; A driver's grid: its plausible range, widened to include `move`.
+    (defun axis-grid (d move)
+      (let* ((r (cdr (assoc d plausible-ranges))) (lo (min (- r) move)) (hi (max r move)))
+        (map (lambda (k) (+ lo (* (- hi lo) (/ k (* 1.0 (- slice-points 1)))))) (iota slice-points))))
+
+    ;; Book CVA over the two axis drivers (from the tables), the others held
+    ;; at the selected scenario's moves, and the scenarios that lie on it.
+    (defun slice (s imp att st)
+      (let* ((sc (selected-scenario s))
+             (axes (slice-axes s att))
+             (dx (car axes))
+             (dy (cadr axes))
+             (held (filter (lambda (d) (not (member d axes))) drivers))
+             (xs (axis-grid dx (scenario-move sc dx)))
+             (ys (axis-grid dy (scenario-move sc dy)))
+             (move-at
+               (lambda (x y)
+                 (map
+                   (lambda (d)
+                     (cond ((equal? d dx) x) ((equal? d dy) y) (else (scenario-move sc d))))
+                   drivers)))
+             ;; Row-major, one row per y, as a flat vector for chart:surface.
+             (zs
+               (list->vector
+                 (surrogate-books
+                   st
+                   (assumptions-of s)
+                   (foldl append '() (map (lambda (y) (map (lambda (x) (move-at x y)) xs)) ys)))))
+             (on-slice?
+               (lambda (other)
+                 (foldl
+                   (lambda (ok d)
+                     (and ok (< (abs (- (scenario-move other d) (scenario-move sc d))) 1e-9)))
+                   #t
+                   held)))
+             (point
+               (lambda (name x y z)
+                 (hash-map
+                   "x"
+                   x
+                   "y"
+                   y
+                   "z"
+                   z
+                   "label"
+                   name
+                   "selected"
+                   (equal? name (scenario-name sc)))))
+             (marks
+               (filter
+                 (lambda (x) x)
+                 (map
+                   (lambda (other)
+                     (and
+                       (on-slice? other)
+                       (let ((r (impact-row imp (scenario-name other))))
+                         (and
+                           r
+                           (point
+                             (scenario-name other)
+                             (scenario-move other dx)
+                             (scenario-move other dy)
+                             (hash-map-ref r 'total))))))
+                   (ui:get s 'sc-list))))
+             (today
+               (if (foldl (lambda (ok d) (and ok (= (scenario-move sc d) 0.0))) #t held)
+                 (list
+                   (hash-map
+                     "x"
+                     0.0
+                     "y"
+                     0.0
+                     "z"
+                     (hash-map-ref imp 'base-total)
+                     "label"
+                     "Today"
+                     "selected"
+                     #f))
+                 '())))
+        (hash-map
+          'dx
+          dx
+          'dy
+          dy
+          'held
+          held
+          'scenario
+          sc
+          'xs
+          xs
+          'ys
+          ys
+          'zs
+          zs
+          'points
+          (append today marks))))
+
+    (defun slice-surface (s imp att)
+      (let ((st (curves-ready s)))
+        (if (not st)
+          (ui:card
+            'info
+            (info "slice")
+            'source
+            (code "slice")
+            'title
+            "Book CVA across two drivers"
+            'height
+            360
+            (ui:text (string-append "Building the response tables: " (curves-status s)) 'muted #t))
+          (let* ((sl
+                   (memo
+                     slice-cache
+                     (list
+                       (ui:get s 'sc-selected)
+                       (ui:get s 'sc-rev)
+                       (ui:get s 'sl-axes)
+                       (assumptions-key s)
+                       (ui:get s 'rs-curves-key))
+                     (lambda () (slice s imp att st))))
+                 (sc (hash-map-ref sl 'scenario))
+                 (held
+                   (map
+                     (lambda (d)
+                       (string-append (driver-label d) " held at " (move-text (scenario-move sc d))))
+                     (hash-map-ref sl 'held))))
+            (chart:surface
+              (hash-map-ref sl 'xs)
+              (hash-map-ref sl 'ys)
+              (hash-map-ref sl 'zs)
+              'info
+              (info "slice")
+              'source
+              (code "slice")
+              'title
+              (string-append "Book CVA - slice through " (scenario-name sc))
+              'subtitle
+              (foldl (lambda (acc h) (string-append acc ", " h)) (car held) (cdr held))
+              'height
+              360
+              'scale
+              "heat"
+              'x
+              (chart:axis (driver-label (hash-map-ref sl 'dx)) 'format "pct")
+              'y
+              (chart:axis (driver-label (hash-map-ref sl 'dy)) 'format "pct")
+              'z
+              (chart:axis "Book CVA" 'format "usd")
+              'points
+              (hash-map-ref sl 'points))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Panels
+    ;; ------------------------------------------------------------------
+
+    (defun move-text (x) (string-append (if (>= x 0.0) "+" "") (pct x 1)))
+
+    (defun scenario-set-panel (s)
+      (let ((err (ui:get s 'sc-error)))
+        (ui:panel
+          'info
+          (info "scenario-set")
+          'source
+          (code "scenario-set")
+          'title
+          "Scenarios"
+          (ui:row
+            'flex
+            0
+            'align
+            "end"
+            (ui:column
+              'flex
+              1
+              (ui:select
+                "Scenario set"
+                (set-options (ui:get s 'sc-set))
+                'value
+                (ui:get s 'sc-set)
+                'on-change
+                (lambda (v) (choose-set! s v))))
+            (ui:file-button
+              "Load CSV"
+              'accept
+              ".csv,text/csv"
+              'on-load
+              (lambda (file text) (load-scenarios! s file text))))
+          (if err (ui:text err 'tone "critical") #f)
+          (ui:select
+            "3D slice across"
+            axis-options
+            'value
+            (ui:get s 'sl-axes)
+            'on-change
+            (lambda (v) (ui:set! s 'sl-axes v)))
+          (ui:text "Moves are applied on top of the current assumptions and shock." 'muted #t))))
+
+    (defun reverse-panel (s)
+      (let* ((r (ui:get s 'rs-result))
+             (busy (eq? (ui:get s 'rs-phase) 'solve))
+             (smallest? (equal? (ui:get s 'rs-mode) "smallest"))
+             (found (and r (eq? (hash-map-ref r 'status) 'found))))
+        (ui:panel
+          'info
+          (info "reverse-stress")
+          'source
+          (code "reverse-stress")
+          'title
+          "Reverse stress test"
+          (ui:select
+            "Question"
+            (list
+              (cons "smallest" "Smallest move to a CVA target")
+              (cons "worst" "Worst plausible scenario"))
+            'value
+            (ui:get s 'rs-mode)
+            'on-change
+            (lambda (v) (ui:set! s 'rs-mode v) (ui:set! s 'rs-result #f)))
+          (if smallest?
+            (ui:slider
+              "Target: book CVA up by"
+              'min
+              0.1
+              'max
+              1.5
+              'step
+              0.05
+              'value
+              (ui:get s 'rs-target)
+              'format
+              "pct"
+              'live
+              #f
+              'on-change
+              (lambda (v) (ui:set! s 'rs-target v) (ui:set! s 'rs-result #f)))
+            #f)
+          (ui:button
+            (if busy "Solving..." "Solve")
+            'variant
+            "primary"
+            'on-click
+            (lambda (ev) (unless busy (solve! s))))
+          (ui:kv
+            (append
+              (list (cons "Status" (rs-status s)))
+              (if found
+                (list
+                  (cons "Oil" (move-text (list-ref (hash-map-ref r 'move) 0)))
+                  (cons "USD 10y" (move-text (list-ref (hash-map-ref r 'move) 1)))
+                  (cons "EUR/USD" (move-text (list-ref (hash-map-ref r 'move) 2)))
+                  (cons "Size" (string-append (fixed (hash-map-ref r 'size) 2) " plausible ranges"))
+                  (cons "Book CVA (exact)" (usd (hash-map-ref r 'exact)))
+                  (cons
+                    "Change"
+                    (move-text (- (/ (hash-map-ref r 'exact) (hash-map-ref r 'base)) 1.0))))
+                '())))
+          (if found (ui:button "Add as a scenario" 'on-click (lambda (ev) (add-answer! s))) #f))))
+
+    (defun impact-plot (s imp)
+      (let ((rows (hash-map-ref imp 'rows)))
+        (chart:plot
+          'info
+          (info "impact")
+          'source
+          (code "impact")
+          'title
+          "Book CVA under each scenario"
+          'subtitle
+          (string-append "Change from " (usd (hash-map-ref imp 'base-total)) " today")
+          'height
+          360
+          'x
+          (chart:axis "Change in book CVA" 'format "usd")
+          (chart:bars
+            (map (lambda (r) (hash-map-ref r 'name)) rows)
+            (map (lambda (r) (hash-map-ref r 'delta)) rows)
+            'label
+            "Change in CVA"
+            'selected
+            (ui:get s 'sc-selected)
+            'on-select
+            (lambda (name) (ui:set! s 'sc-selected name))))))
+
+    (defun attribution-plot (s att)
+      (let ((parts
+              (append
+                (map
+                  (lambda (dm)
+                    (cons (cdr (assoc (car dm) (map2 cons drivers driver-labels))) (cdr dm)))
+                  (hash-map-ref att 'alone))
+                (list
+                  (cons "Interaction" (hash-map-ref att 'interaction))
+                  (cons "Total" (hash-map-ref att 'total))))))
+        (chart:plot
+          'info
+          (info "attribution")
+          'source
+          (code "attribution")
+          'title
+          (string-append "Attribution - " (ui:get s 'sc-selected))
+          'subtitle
+          "Each driver alone, and what moving them together adds"
+          'height
+          290
+          'x
+          (chart:axis "Change in book CVA" 'format "usd")
+          (chart:bars (map car parts) (map cdr parts) 'label "Change in CVA" 'selected "Total"))))
+
+    ;; Counterparties (largest CVA today first) against scenarios: the
+    ;; percentage change in each counterparty's CVA.
+    (defun impact-heatmap (s imp)
+      (let* ((base (hash-map-ref imp 'base))
+             (ranked (sort (lambda (x y) (> (cdr x) (cdr y))) base))
+             (rows (hash-map-ref imp 'rows))
+             (cell
+               (lambda (name r)
+                 (let ((b (cdr (assoc name base))) (v (cdr (assoc name (hash-map-ref r 'cvas)))))
+                   (if (> b 0.0) (- (/ v b) 1.0) 0.0)))))
+        (chart:heatmap
+          (map car ranked)
+          (map (lambda (r) (hash-map-ref r 'name)) rows)
+          (map (lambda (nc) (map (lambda (r) (cell (car nc) r)) rows)) ranked)
+          'info
+          (info "heatmap")
+          'source
+          (code "heatmap")
+          'title
+          "Counterparties under each scenario"
+          'subtitle
+          "% change in CVA (colour capped at 100%), largest CVA first"
+          'height
+          535
+          ;; Colours saturate at +/-100% so moderate moves stay visible;
+          ;; the tooltip has the exact figure.
+          'min
+          -1.0
+          'max
+          1.0
+          'format
+          "pct"
+          'selected-row
+          (ui:get s 'cp)
+          'on-select
+          (lambda (row col) (ui:set! s 'cp row) (ui:set! s 'sc-selected col)))))
+
+    (defun scenario-rows (s imp)
+      (map
+        (lambda (sc)
+          (let ((r (impact-row imp (scenario-name sc))))
+            (hash-map
+              'name
+              (scenario-name sc)
+              'moves
+              (moves-text sc)
+              'delta
+              (if r (hash-map-ref r 'delta) 0.0))))
+        (ui:get s 'sc-list)))
+
+    ;; "Oil +50%, USD +10%, EUR -5%", leaving out drivers that do not move.
+    (defun moves-text (sc)
+      (let ((parts
+              (filter
+                (lambda (x) x)
+                (map2
+                  (lambda (d label)
+                    (let ((x (scenario-move sc d)))
+                      (and
+                        (not (= x 0.0))
+                        (string-append label " " (if (> x 0.0) "+" "") (pct x 0)))))
+                  drivers
+                  (list "Oil" "USD" "EUR")))))
+        (if (null? parts)
+          "none"
+          (foldl (lambda (acc p) (string-append acc ", " p)) (car parts) (cdr parts)))))
+
+    (define scenario-columns-ui '((name "Scenario") (moves "Moves") (delta "CVA change" "usd")))
+
+    ;; The counterparties whose CVA moves most under the selected scenario.
+    (defun movers (imp name)
+      (let ((r (impact-row imp name)) (base (hash-map-ref imp 'base)))
+        (if (not r)
+          '()
+          (take
+            (min 12 (length base))
+            (sort
+              (lambda (x y) (> (abs (hash-map-ref x 'change)) (abs (hash-map-ref y 'change))))
+              (map
+                (lambda (nc)
+                  (let ((v (cdr (assoc (car nc) (hash-map-ref r 'cvas)))))
+                    (hash-map 'name (car nc) 'base (cdr nc) 'scenario v 'change (- v (cdr nc)))))
+                base))))))
+
+    (define mover-columns
+      '((name "Counterparty")
+        (base "CVA today" "usd")
+        (scenario "Under scenario" "usd")
+        (change "Change" "usd")))
+
+    ;; ------------------------------------------------------------------
+    ;; The tab
+    ;; ------------------------------------------------------------------
+
+    (defun scenarios-view (s)
+      (let* ((b (book s))
+             (imp (impacts s))
+             (att (selected-attribution s imp))
+             (sel (ui:get s 'sc-selected)))
+        (ui:row
+          (ui:column 'width 300 (book-panel s b) (scenario-set-panel s) (reverse-panel s))
+          (ui:column
+            (ui:row 'height 360 'flex 0 (impact-plot s imp) (slice-surface s imp att))
+            (impact-heatmap s imp))
+          (ui:column
+            'width
+            500
+            (ui:table
+              (scenario-rows s imp)
+              scenario-columns-ui
+              'key
+              'name
+              'selected
+              sel
+              'info
+              (info "scenario-table")
+              'source
+              (code "scenario-table")
+              'title
+              "Scenarios"
+              'height
+              250
+              'on-select
+              (lambda (row) (ui:set! s 'sc-selected (hash-map-ref row 'name))))
+            (attribution-plot s att)
+            (ui:table
+              (movers imp sel)
+              mover-columns
+              'key
+              'name
+              'selected
+              (ui:get s 'cp)
+              'info
+              (info "movers")
+              'source
+              (code "movers")
+              'title
+              (string-append "Biggest movers - " sel)
+              'height
+              300
+              'on-select
+              (lambda (row) (ui:set! s 'cp (hash-map-ref row 'name))))))))))

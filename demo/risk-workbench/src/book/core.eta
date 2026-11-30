@@ -1,0 +1,259 @@
+;;; book/core.eta -- What every workbench tab shares: the portfolio, the
+;;; pricing assumptions, the priced book, and the Book panel (portfolio
+;;; picker, CSV upload, totals, and the selected counterparty's CVA step by
+;;; step in its info drawer).
+
+(module book.core
+  (import std.core std.collections std.fs std.ui book.format book.resources wwr.model)
+  (export shared-state
+    on-portfolio-change!
+    assumptions-of
+    assumptions-key
+    memo
+    book
+    book-panel
+    choose-portfolio!
+    load-portfolio!)
+  (begin
+
+    ;; Shared state, merged into the workbench state.
+    (define shared-state
+      (list
+        'portfolio
+        counterparties
+        'portfolio-name
+        "sample"
+        'portfolio-rev
+        0
+        'portfolio-error
+        #f
+        'cp
+        "CP-17"
+        'rho
+        0.35
+        'collateralised
+        #f
+        'mpor
+        10.0
+        'threshold
+        0.0
+        'driver
+        "none"
+        'shock
+        0.0))
+
+    ;; Tabs register here to hear about a new portfolio, as (f state cps).
+    (define portfolio-hooks (vector '()))
+    (defun on-portfolio-change! (f)
+      (vector-set! portfolio-hooks 0 (append (vector-ref portfolio-hooks 0) (list f))))
+
+    (define book-source
+      (source-excerpts
+        '(("book"
+            ("wwr/model.eta"
+              "shocked-hazard"
+              "expected-positive"
+              "exposure-moments"
+              "conditional-ee"
+              "cva"
+              "cva-breakdown")
+            ("wwr/model.eta" "portfolio-columns" "portfolio-from-csv")))))
+
+    (defun assumptions-of (s)
+      (hash-map
+        'rho
+        (ui:get s 'rho)
+        'collateralised
+        (ui:get s 'collateralised)
+        'mpor-days
+        (ui:get s 'mpor)
+        'threshold
+        (ui:get s 'threshold)
+        'driver
+        (ui:get s 'driver)
+        'shock
+        (ui:get s 'shock)
+        'rate
+        0.0325
+        'portfolio
+        (ui:get s 'portfolio)
+        'betas
+        (and (ui:get s 'use-learned) (ui:get s 'learned))))
+
+    (defun assumptions-key (s)
+      (list
+        (ui:get s 'rho)
+        (ui:get s 'collateralised)
+        (ui:get s 'mpor)
+        (ui:get s 'threshold)
+        (ui:get s 'driver)
+        (ui:get s 'shock)
+        (ui:get s 'use-learned)
+        (ui:get s 'calib-runs)
+        (ui:get s 'portfolio-rev)))
+
+    (defun memo (cache key compute)
+      (if (equal? (vector-ref cache 0) key)
+        (vector-ref cache 1)
+        (let ((v (compute))) (vector-set! cache 0 key) (vector-set! cache 1 v) v)))
+
+    (define book-cache (vector #f #f))
+    (defun compute-book (a)
+      (let* ((rows (portfolio-results a))
+             (elastic (elasticity-matrix a))
+             (total (lambda (k) (foldl (lambda (acc r) (+ acc (hash-map-ref r k))) 0.0 rows))))
+        (hash-map
+          'rows
+          rows
+          'elastic
+          (map2 cons (map (lambda (r) (hash-map-ref r 'name)) rows) elastic)
+          'base
+          (total 'base)
+          'wwr
+          (total 'wwr))))
+
+    (defun book (s)
+      (memo book-cache (assumptions-key s) (lambda () (compute-book (assumptions-of s)))))
+
+    (define portfolio-files (data-files "portfolios"))
+
+    ;; The picker: the sample, the shipped files, and an uploaded file once
+    ;; it is the current book.
+    (defun portfolio-options (current)
+      (let ((shipped
+              (cons
+                (cons "sample" "Sample book (30)")
+                (map (lambda (f) (cons f f)) portfolio-files))))
+        (if (assoc current shipped) shipped (append shipped (list (cons current current))))))
+
+    ;; Make `cps` the book: keep the selected counterparty when it is in the
+    ;; new book, else select its first, then tell the tabs.
+    (defun set-portfolio! (s name cps)
+      (ui:set! s 'portfolio cps)
+      (ui:set! s 'portfolio-name name)
+      (ui:set! s 'portfolio-error #f)
+      (ui:update! s 'portfolio-rev (lambda (n) (+ n 1)))
+      (unless (cp-ref (ui:get s 'cp) (hash-map 'portfolio cps))
+        (ui:set! s 'cp (hash-map-ref (car cps) 'name)))
+      (for-each (lambda (f) (f s cps)) (vector-ref portfolio-hooks 0)))
+
+    ;; Load CSV text (from a shipped file or the browser) as the portfolio;
+    ;; a bad file leaves the current book and shows why.
+    (defun load-portfolio! (s name text)
+      (let ((r (portfolio-from-csv text)))
+        (if (hash-map-ref r 'error #f)
+          (ui:set! s 'portfolio-error (string-append name ": " (hash-map-ref r 'error)))
+          (set-portfolio! s name (hash-map-ref r 'ok)))))
+
+    (defun choose-portfolio! (s name)
+      (cond ((equal? name "sample") (set-portfolio! s "sample" counterparties))
+        ((member name portfolio-files)
+         (load-portfolio!
+           s
+           name
+           (read-text (fs:path-join workbench-root (string-append "portfolios/" name)))))
+        (else #f)))
+
+    ;; Live markdown for the Book panel's info: the selected counterparty's
+    ;; CVA year by year, adding up to the figure on the causal graph, then
+    ;; the static explanation (docs/book.md).
+    (defun cva-inspection (s cp-name)
+      (let* ((a (assumptions-of s))
+             (cp (cp-ref cp-name a))
+             (rho (ui:get s 'rho))
+             (bd (cva-breakdown cp a rho))
+             (years (hash-map-ref bd 'years))
+             (sum (lambda (k) (foldl (lambda (acc y) (+ acc (hash-map-ref y k))) 0.0 years)))
+             (row
+               (lambda (y)
+                 (string-append
+                   "| "
+                   (number->string (exact (hash-map-ref y 'year)))
+                   " | "
+                   (pct (hash-map-ref y 'pd) 2)
+                   " | "
+                   (fixed (hash-map-ref y 'df) 4)
+                   " | "
+                   (usd (hash-map-ref y 'ee))
+                   " | "
+                   (usd (hash-map-ref y 'ee-wwr))
+                   " | "
+                   (usd (hash-map-ref y 'cva))
+                   " | "
+                   (usd (hash-map-ref y 'cva-wwr))
+                   " |\n"))))
+        (string-append
+          "## "
+          cp-name
+          ", step by step\n\n"
+          "Hazard $\\lambda$ = "
+          (pct (hash-map-ref bd 'hazard) 3)
+          " after shocks, loss given default $1 - R$ = "
+          (pct (hash-map-ref bd 'lgd) 1)
+          ", discount rate "
+          (pct (hash-map-ref bd 'rate) 2)
+          ", $\\rho$ = "
+          (fixed rho 2)
+          ".\n\n"
+          "| Year | Default prob. | Discount | EE | EE on default | CVA, $\\rho = 0$ | CVA |\n"
+          "|---:|---:|---:|---:|---:|---:|---:|\n"
+          (apply string-append (map row years))
+          "| **Total** | "
+          (pct (sum 'pd) 2)
+          " | | | | **"
+          (usd (sum 'cva))
+          "** | **"
+          (usd (sum 'cva-wwr))
+          "** |\n\n"
+          "Each year sums $(1 - R)\\,\\mathrm{DF}\\,\\mathrm{EE}\\,\\mathrm{PD}$ over its 12 monthly steps "
+          "(EE and discount are averages over the year). The total is the CVA on the causal graph; "
+          "the wrong-way add-on is "
+          (usd (- (sum 'cva-wwr) (sum 'cva)))
+          ".\n\n"
+          (or (help "book") ""))))
+
+    (defun book-panel (s b)
+      (let* ((cp (ui:get s 'cp))
+             (row
+               (let
+                 loop
+                 ((rs (hash-map-ref b 'rows)))
+                 (cond ((null? rs) #f)
+                   ((equal? (hash-map-ref (car rs) 'name) cp) (car rs))
+                   (else (loop (cdr rs))))))
+             (name (ui:get s 'portfolio-name))
+             (err (ui:get s 'portfolio-error)))
+        (ui:panel
+          'info
+          (cva-inspection s cp)
+          'source
+          (hash-map-ref book-source "book" #f)
+          'title
+          "Book"
+          (ui:row
+            'flex
+            0
+            'align
+            "end"
+            (ui:column
+              'flex
+              1
+              (ui:select
+                "Portfolio"
+                (portfolio-options name)
+                'value
+                name
+                'on-change
+                (lambda (v) (choose-portfolio! s v))))
+            (ui:file-button
+              "Load CSV"
+              'accept
+              ".csv,text/csv"
+              'on-load
+              (lambda (file text) (load-portfolio! s file text))))
+          (if err (ui:text err 'tone "critical") #f)
+          (ui:stat "Book CVA with wrong-way risk" (hash-map-ref b 'wwr) 'format "usd")
+          (ui:kv
+            (list
+              (cons "Independent CVA" (usd (hash-map-ref b 'base)))
+              (cons (string-append cp " CVA") (if row (usd (hash-map-ref row 'wwr)) "-")))))))))

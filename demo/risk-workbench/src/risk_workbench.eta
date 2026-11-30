@@ -1,0 +1,44 @@
+;;; risk_workbench.eta -- The risk workbench: one book, several views of it.
+;;;
+;;; Each tab is its own module with its own state, view and timer work; the
+;;; portfolio, the pricing assumptions and the Book panel are shared
+;;; (book/core.eta). Only the tab on screen is built and sent.
+;;;
+;;; Run (from this folder):  eta run
+;;;   or from the repository: etai --path stdlib demo/risk-workbench/src/risk_workbench.eta
+;;; ETA_UI=window opens a standalone window instead of the browser.
+
+(module risk_workbench
+  (import std.core std.ui book.core wwr.tab scenarios.tab)
+  (begin
+
+    (define tabs (list (cons "scenarios" "Scenario analysis") (cons "wwr" "Wrong-way risk")))
+
+    (define state
+      (apply ui:state (append (list 'tab "scenarios") shared-state scenarios-state wwr-state)))
+
+    (on-portfolio-change! scenarios-reset!)
+    (on-portfolio-change! wwr-reset!)
+
+    (defun view (s)
+      (ui:window
+        "Risk workbench"
+        'id
+        "eta.demo.risk-workbench"
+        'window-width
+        1760
+        'window-height
+        1000
+        (ui:tabs
+          tabs
+          'value
+          (ui:get s 'tab)
+          'on-change
+          (lambda (id) (ui:set! s 'tab id))
+          (if (equal? (ui:get s 'tab) "wwr") (wwr-view s) (scenarios-view s)))))
+
+    ;; Both tabs' work carries on in the background (training, bounds,
+    ;; reverse stress), whichever tab is on screen.
+    (defun tick! (s) (scenarios-tick! s) (wwr-tick! s))
+
+    (ui:run view state 'on-tick tick! 'tick-ms 100)))

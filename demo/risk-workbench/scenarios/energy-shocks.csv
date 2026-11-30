@@ -1,0 +1,5 @@
+name,oil,usd10y,eurusd,note
+Oil +25%,0.25,0,0,Oil alone
+Oil +75%,0.75,0.05,0,Severe supply shock
+Oil -60%,-0.60,-0.10,0,Demand collapse
+Energy-led inflation,0.45,0.30,-0.05,Oil and rates together

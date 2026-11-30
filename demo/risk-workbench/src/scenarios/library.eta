@@ -1,0 +1,106 @@
+;;; scenarios/library.eta -- Macro scenarios: the standard set, CSV files,
+;;; and the plausible range of each driver.
+;;;
+;;; A scenario moves the three macro drivers at once. Moves are relative,
+;;; like the shock control: oil 0.40 is oil up 40%. They act on the hazard
+;;; of every counterparty through its betas (wwr/model.eta, 'scenario).
+
+(module scenarios.library
+  (import std.core std.collections std.csv)
+  (export standard-scenarios
+    scenario-columns
+    scenarios-from-csv
+    plausible-ranges
+    make-scenario
+    scenario-name
+    scenario-shocks
+    scenario-move)
+  (begin
+
+    (defun make-scenario (name oil usd10y eurusd note)
+      (hash-map
+        'name
+        name
+        'shocks
+        (list (cons "oil" oil) (cons "usd-10y" usd10y) (cons "eur-usd" eurusd))
+        'note
+        note))
+
+    (defun scenario-name (sc) (hash-map-ref sc 'name))
+    (defun scenario-shocks (sc) (hash-map-ref sc 'shocks))
+    (defun scenario-move (sc driver)
+      (let ((hit (assoc driver (scenario-shocks sc)))) (if hit (cdr hit) 0.0)))
+
+    ;; Hypothetical scenarios in the spirit of familiar episodes.
+    (define standard-scenarios
+      (list
+        (make-scenario "Oil collapse" -0.40 -0.05 0.00 "Supply glut: oil down 40%")
+        (make-scenario "Oil spike" 0.50 0.10 -0.05 "Supply shock: oil up 50%")
+        (make-scenario "Rates shock" 0.00 0.30 0.05 "USD 10y yields up sharply")
+        (make-scenario "Dollar rally" -0.10 0.10 -0.15 "Flight to the dollar")
+        (make-scenario "Stagflation" 0.35 0.25 -0.10 "Energy-led inflation, rising rates")
+        (make-scenario "Risk-off" -0.25 -0.20 -0.10 "Growth scare: everything sells off")
+        (make-scenario "Euro crisis" -0.05 -0.10 -0.25 "Euro under pressure")))
+
+    ;; Each driver's plausible move, in either direction: the box the
+    ;; reverse stress test searches and the yardstick for "how big" a move is.
+    (define plausible-ranges (list (cons "oil" 0.50) (cons "usd-10y" 0.30) (cons "eur-usd" 0.25)))
+
+    ;; (column required? description)
+    (define scenario-columns
+      '(("name" #t "Scenario name, unique")
+        ("oil" #f "Oil move, e.g. -0.4 for down 40% (default 0)")
+        ("usd10y" #f "USD 10y move (default 0)")
+        ("eurusd" #f "EUR/USD move (default 0)")
+        ("note" #f "One-line description")))
+
+    (define scenario-max-rows 30)
+
+    (defun %field (rec col)
+      (let ((hit (or (assoc (string->symbol col) rec) (assoc col rec))))
+        (and hit (string? (cdr hit)) (> (string-length (cdr hit)) 0) (cdr hit))))
+
+    ;; One record as a scenario, or an error message.
+    (defun %record->scenario (rec i)
+      (let ((name (%field rec "name"))
+            (num
+              (lambda (col)
+                (let ((raw (%field rec col)))
+                  (cond ((not raw) 0.0)
+                    ((string->number raw) (* 1.0 (string->number raw)))
+                    (else
+                      (string-append "row " (number->string i) ": " col " is not a number: " raw)))))))
+        (if (not name)
+          (string-append "row " (number->string i) ": missing name")
+          (let ((oil (num "oil")) (usd (num "usd10y")) (eur (num "eurusd")))
+            (cond ((string? oil) oil)
+              ((string? usd) usd)
+              ((string? eur) eur)
+              (else (make-scenario name oil usd eur (or (%field rec "note") ""))))))))
+
+    ;; Read scenarios from CSV text (see scenario-columns). Returns
+    ;; (hash-map 'ok scenarios) or (hash-map 'error message).
+    (defun scenarios-from-csv (text)
+      (let* ((r (csv:reader-from-string text))
+             (recs (reverse (csv:fold r (lambda (acc rec) (cons rec acc)) '())))
+             (header
+               (map
+                 (lambda (c) (if (symbol? c) (symbol->string c) c))
+                 (vector->list (csv:columns r)))))
+        (csv:close r)
+        (let
+          loop
+          ((rs recs) (i 1) (out '()) (names '()))
+          (cond ((not (member "name" header)) (hash-map 'error "no name column"))
+            ((> i (+ scenario-max-rows 1))
+             (hash-map
+               'error
+               (string-append "more than " (number->string scenario-max-rows) " scenarios")))
+            ((null? rs)
+             (if (null? out) (hash-map 'error "no scenarios") (hash-map 'ok (reverse out))))
+            (else
+              (let ((sc (%record->scenario (car rs) i)))
+                (cond ((string? sc) (hash-map 'error sc))
+                  ((member (scenario-name sc) names)
+                   (hash-map 'error (string-append "duplicate name: " (scenario-name sc))))
+                  (else (loop (cdr rs) (+ i 1) (cons sc out) (cons (scenario-name sc) names))))))))))))

@@ -1,0 +1,218 @@
+;;; scenarios/reverse.eta -- Reverse stress testing: solve for the scenario.
+;;;
+;;; Instead of asking "what does this scenario do to CVA?", ask "which
+;;; scenario does this to CVA?":
+;;;
+;;;   smallest move   the smallest move of the drivers, measured in plausible
+;;;                   ranges, that takes book CVA to a target;
+;;;   worst corner    the worst combination of plausible moves.
+;;;
+;;; Speed. A move s changes a counterparty's CVA only through its hazard,
+;;; lambda = lambda_0 exp(x) with x = beta . s, so each CVA is a smooth
+;;; function of one number, x. The solver first tabulates that function per
+;;; counterparty (41 points of x in [-5, 5], one counterparty per step so
+;;; the app stays live), then searches on the tables (cubic interpolation,
+;;; microseconds per book) and finally re-prices the answer with the full
+;;; model, so the reported CVA is exact.
+;;;
+;;; The smallest move solves  min |u|  subject to  CVA(u) = target, with
+;;; u the move in plausible ranges. At the optimum u points along the
+;;; gradient of CVA (the Lagrange condition), so the search alternates a
+;;; line search to the target along a direction with re-aiming the
+;;; direction at the gradient there, until it stops turning.
+
+(module scenarios.reverse
+  (import std.core std.collections wwr.model scenarios.library)
+  (export curves-new
+    curves-step
+    curves-done?
+    curves-progress
+    surrogate-book
+    surrogate-books
+    solve-smallest-move
+    solve-worst-corner)
+  (begin
+
+    (define x-min -5.0)
+    (define x-max 5.0)
+    (define x-step 0.25)
+    (define x-count 41)
+
+    (defun %grid-x (k) (+ x-min (* k x-step)))
+
+    ;; Assumptions with every shock removed: the tables are in total x.
+    (defun %unshocked (a)
+      (hash-map-assoc (hash-map-assoc (hash-map-assoc a 'driver "none") 'shock 0.0) 'scenario '()))
+
+    ;; Tabulation state: the counterparties still to do and the tables done.
+    (defun curves-new (a)
+      (hash-map 'a (%unshocked a) 'todo (portfolio-of a) 'done '() 'n (length (portfolio-of a))))
+
+    (defun curves-done? (st) (null? (hash-map-ref st 'todo)))
+    (defun curves-progress (st) (cons (length (hash-map-ref st 'done)) (hash-map-ref st 'n)))
+
+    ;; Tabulate one counterparty's CVA over x.
+    (defun curves-step (st)
+      (if (curves-done? st)
+        st
+        (let* ((a (hash-map-ref st 'a))
+               (cp (car (hash-map-ref st 'todo)))
+               (rho (assumption a 'rho))
+               (lam0 (hash-map-ref cp 'hazard))
+               (ys (make-vector x-count 0.0)))
+          (let
+            loop
+            ((k 0))
+            (when (< k x-count)
+              (vector-set! ys k (cva (hash-map-assoc cp 'hazard (* lam0 (exp (%grid-x k)))) a rho))
+              (loop (+ k 1))))
+          (hash-map-assoc
+            (hash-map-assoc st 'todo (cdr (hash-map-ref st 'todo)))
+            'done
+            (cons (hash-map 'name (hash-map-ref cp 'name) 'ys ys) (hash-map-ref st 'done))))))
+
+    ;; Catmull-Rom interpolation of a table at x (clamped to the grid).
+    (defun %interp (ys x)
+      (let* ((u (/ (- (max x-min (min x-max x)) x-min) x-step))
+             (k (min (- x-count 2) (exact (floor u))))
+             (t (- u k))
+             (y (lambda (j) (vector-ref ys (max 0 (min (- x-count 1) j)))))
+             (p0 (y (- k 1)))
+             (p1 (y k))
+             (p2 (y (+ k 1)))
+             (p3 (y (+ k 2))))
+        (+
+          p1
+          (*
+            0.5
+            t
+            (+
+              (- p2 p0)
+              (*
+                t
+                (+
+                  (+ (* 2.0 p0) (* -5.0 p1) (* 4.0 p2) (- p3))
+                  (* t (+ (* 3.0 (- p1 p2)) (- p3 p0))))))))))
+
+    ;; Per counterparty: its table, its x before the move (from the current
+    ;; controls' shock), and its betas, for evaluating any move quickly.
+    (defun %terms (st a)
+      (map
+        (lambda (cp)
+          (let ((tab
+                  (let
+                    loop
+                    ((ds (hash-map-ref st 'done)))
+                    (cond ((null? ds) #f)
+                      ((equal? (hash-map-ref (car ds) 'name) (hash-map-ref cp 'name)) (car ds))
+                      (else (loop (cdr ds)))))))
+            (hash-map
+              'ys
+              (hash-map-ref tab 'ys)
+              'x0
+              (log
+                (/ (shocked-hazard cp (hash-map-assoc a 'scenario '())) (hash-map-ref cp 'hazard)))
+              'betas
+              (map (lambda (d) (cp-beta cp a d)) drivers))))
+        (portfolio-of a)))
+
+    ;; Book CVA after the move `s` (a list of three moves, in driver order).
+    (defun %book (terms s)
+      (foldl
+        (lambda (acc tm)
+          (+
+            acc
+            (%interp
+              (hash-map-ref tm 'ys)
+              (+ (hash-map-ref tm 'x0) (foldl + 0.0 (map2 * (hash-map-ref tm 'betas) s))))))
+        0.0
+        terms))
+
+    (defun surrogate-book (st a s) (%book (%terms st a) s))
+
+    ;; Book CVA after each of several moves, from the tables (one setup).
+    (defun surrogate-books (st a moves)
+      (let ((terms (%terms st a))) (map (lambda (s) (%book terms s)) moves)))
+
+    (define %ranges (map (lambda (d) (cdr (assoc d plausible-ranges))) drivers))
+    (defun %to-move (u) (map2 * u %ranges))
+    (defun %norm (v) (sqrt (foldl + 0.0 (map2 * v v))))
+    (defun %scale (v k) (map (lambda (x) (* x k)) v))
+    (defun %unit (v) (let ((n (%norm v))) (if (> n 0.0) (%scale v (/ 1.0 n)) v)))
+
+    ;; Gradient in u (moves in plausible ranges), by central differences on
+    ;; the tables.
+    (defun %grad (f u)
+      (let ((h 1e-4))
+        (map
+          (lambda (j)
+            (let ((bump
+                    (lambda (sign)
+                      (map2 (lambda (x i) (if (= i j) (+ x (* sign h)) x)) u (iota (length u))))))
+              (/ (- (f (bump 1.0)) (f (bump -1.0))) (* 2.0 h))))
+          (iota (length u)))))
+
+    ;; Along unit direction d, the t with f(t d) = target, or #f when not
+    ;; reached within `t-max` plausible ranges.
+    (defun %reach (f d target t-max)
+      (let
+        expand
+        ((hi 0.25))
+        (cond ((>= (f (%scale d hi)) target)
+               (let
+                 bisect
+                 ((lo 0.0) (hi hi) (k 0))
+                 (if (= k 30)
+                   hi
+                   (let ((mid (* 0.5 (+ lo hi))))
+                     (if (>= (f (%scale d mid)) target)
+                       (bisect lo mid (+ k 1))
+                       (bisect mid hi (+ k 1)))))))
+          ((> hi t-max) #f)
+          (else (expand (* 2.0 hi))))))
+
+    ;; The smallest move (in plausible ranges) taking book CVA to `target`.
+    ;; Returns a hash map: 'status ('found, 'already or 'unreachable),
+    ;; 'move (three driver moves), 'size (|u|), 'iterations.
+    (defun solve-smallest-move (st a target)
+      (let* ((terms (%terms st a))
+             (f (lambda (u) (%book terms (%to-move u))))
+             (zero (list 0.0 0.0 0.0)))
+        (if (>= (f zero) target)
+          (hash-map 'status 'already 'move zero 'size 0.0 'iterations 0)
+          (let
+            loop
+            ((d (%unit (%grad f zero))) (k 0) (last #f))
+            (let ((t (%reach f d target 8.0)))
+              (if (not t)
+                (hash-map 'status 'unreachable 'move zero 'size 0.0 'iterations k)
+                (let* ((u (%scale d t)) (g (%unit (%grad f u))) (turn (%norm (map2 - g d))))
+                  (if (or (< turn 1e-5) (= k 40))
+                    (hash-map 'status 'found 'move (%to-move u) 'size t 'iterations (+ k 1))
+                    ;; Damped re-aiming: halfway towards the gradient.
+                    (loop (%unit (map2 + d g)) (+ k 1) u)))))))))
+
+    ;; The worst corner of the plausible box: every driver at the end of
+    ;; its range, in the direction that hurts most together.
+    (defun solve-worst-corner (st a)
+      (let* ((terms (%terms st a))
+             (corners
+               (foldl
+                 (lambda (acc i)
+                   (cons
+                     (list
+                       (if (= 0 (remainder i 2)) -1.0 1.0)
+                       (if (< (remainder i 4) 2) -1.0 1.0)
+                       (if (< i 4) -1.0 1.0))
+                     acc))
+                 '()
+                 (iota 8))))
+        (let
+          loop
+          ((cs corners) (best #f) (best-v #f))
+          (if (null? cs)
+            (hash-map 'status 'found 'move (%to-move best) 'size (%norm best) 'iterations 8)
+            (let ((v (%book terms (%to-move (car cs)))))
+              (if (or (not best-v) (> v best-v))
+                (loop (cdr cs) (car cs) v)
+                (loop (cdr cs) best best-v)))))))))

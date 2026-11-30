@@ -1,0 +1,252 @@
+;;; wwr/envelope.eta -- Model-free bounds under a dependence budget (plan A3).
+;;;
+;;; Unconstrained, the worst case pairs default perfectly with peak
+;;; exposure. The budget caps the rank correlation between a path's
+;;; exposure score and its default time, |rho_S(pi)| <= rho_bar, where
+;;; rho_S(pi) = sum_nj pi_nj g_nj is linear in the coupling (wwr.bound
+;;; rank-coordinates). With a multiplier mu for the constraint:
+;;;
+;;;     U(rho_bar) <= T(c - mu g) + |mu| rho_bar     for EVERY mu and rho_bar
+;;;
+;;; where T is the transport bound of wwr.dual (any prices are valid). Each
+;;; mu costs one Sinkhorn solve and gives a whole line in rho_bar, valid
+;;; everywhere, so the envelope is the lower edge of a handful of lines:
+;;; valid at every rho_bar, not just on a grid. The lower bound is the same
+;;; on -c. Each solve's witness coupling is an attainable point (its own
+;;; rho_S and CVA) under the curve.
+;;;
+;;; The work is a queue of solves, advanced one per envelope-step, so a UI
+;;; can fill the envelope in on timer ticks.
+;;;
+;;; Copula on the same paths (plan 8.3): a Gaussian copula with correlation
+;;; -rho links each path's exposure grade to the default-time quantile
+;;; (rho > 0 is wrong-way, as in the explorer), rounded to an exact coupling.
+;;; Its rank correlation is measured directly, not converted (plan 2.4), so
+;;; each copula point can be checked against the envelope.
+
+(module wwr.envelope
+  (import std.core std.collections std.stats std.torch wwr.model wwr.bound wwr.dual)
+  (export budget-matrix
+    envelope-new
+    envelope-step
+    envelope-done?
+    envelope-run
+    envelope-progress
+    envelope-upper
+    envelope-lower
+    envelope-rho-max
+    envelope-curve
+    envelope-frontier
+    copula-point)
+  (begin
+
+    (defun %flatten (xs) (if (and (pair? xs) (pair? (car xs))) (foldl append '() xs) xs))
+
+    (defun %matrix (rows)
+      (reshape (from-list (%flatten rows)) (list (length rows) (length (car rows)))))
+
+    (defun %dot (plan m) (item (tsum (t* plan m))))
+
+    ;; g_nj = (R_n - 1/2)(Q_j - 1/2) / s, so rho_S(pi) = sum_nj pi_nj g_nj.
+    (defun budget-matrix (inputs)
+      (let* ((coords (hash-map-ref inputs 'coords))
+             (s (hash-map-ref coords 's))
+             (qs (map (lambda (q) (- q 0.5)) (hash-map-ref coords 'q))))
+        (map (lambda (r) (map (lambda (q) (/ (* (- r 0.5) q) s)) qs)) (hash-map-ref coords 'r))))
+
+    ;; Multiples of the average frontier slope at which to place lines,
+    ;; smallest first. A side stops at its first overshoot (below), so
+    ;; usually only the first few are solved.
+    (define line-multipliers (list 0.25 0.5 0.75 1.0 1.5 2.0 3.0))
+
+    ;; One line: solve T(base - mu g) for the objective's sense; record the
+    ;; line (T, |mu|) and its witness's rho_S and CVA.
+    (defun %line (env sense mu)
+      (let* ((costs (hash-map-ref env 'costs))
+             (g (hash-map-ref env 'g))
+             (base (if (eq? sense 'upper) costs (map (lambda (row) (map - row)) costs)))
+             (adj (map2 (lambda (brow grow) (map2 (lambda (b x) (- b (* mu x))) brow grow)) base g))
+             (probs (hash-map-ref env 'probs))
+             (sk (sinkhorn-prices adj probs))
+             (plan (hash-map-ref sk 'plan)))
+        (hash-map
+          'mu
+          mu
+          't
+          (dual-value adj probs (hash-map-ref sk 'v))
+          'rho
+          (%dot plan (hash-map-ref env 'g-t))
+          'value
+          (%dot plan (hash-map-ref env 'c-t))
+          'v
+          (hash-map-ref sk 'v))))
+
+    ;; Lines to solve: the unconstrained one (mu = 0) for each sense first;
+    ;; its witness sets the scale and sign of the rest.
+    (defun envelope-new (inputs)
+      (let* ((costs (hash-map-ref inputs 'cost))
+             (probs (hash-map-ref inputs 'p))
+             (g (budget-matrix inputs)))
+        (hash-map
+          'inputs
+          inputs
+          'costs
+          costs
+          'probs
+          probs
+          'g
+          g
+          'c-t
+          (%matrix costs)
+          'g-t
+          (%matrix g)
+          'independent
+          (independent-value costs probs)
+          'upper
+          '()
+          'lower
+          '()
+          'queue
+          (list (cons 'upper 0.0) (cons 'lower 0.0)))))
+
+    ;; After the unconstrained solve: lines at multiples of the average
+    ;; slope from independence to the unconstrained witness, signed to pull
+    ;; the witness's rank correlation back toward zero.
+    (defun %plan-lines (env sense line)
+      (let* ((indep (hash-map-ref env 'independent))
+             (obj-indep (if (eq? sense 'upper) indep (- 0.0 indep)))
+             (rho (hash-map-ref line 'rho))
+             (slope (/ (max 0.0 (- (hash-map-ref line 't) obj-indep)) (max 1e-6 (abs rho))))
+             (sign (if (< rho 0.0) -1.0 1.0)))
+        (if (or (<= slope 0.0) (< (abs rho) 1e-9))
+          '()
+          (map (lambda (k) (cons sense (* sign k slope))) line-multipliers))))
+
+    ;; Once a multiplier pushes the witness's rank correlation past zero (its
+    ;; sign flips), larger ones only add lines that never form the envelope:
+    ;; drop the rest of that side. This also skips a flat side cheaply (the
+    ;; lower bound is often ~0 at every correlation).
+    (defun %overshot? (env sense line)
+      (let ((lines (hash-map-ref env sense)))
+        (and
+          (pair? lines)
+          (not (= (hash-map-ref line 'mu) 0.0))
+          (< (* (hash-map-ref (car lines) 'rho) (hash-map-ref line 'rho)) 0.0))))
+
+    (defun envelope-step (env)
+      (let ((queue (hash-map-ref env 'queue)))
+        (if (null? queue)
+          env
+          (let* ((job (car queue))
+                 (sense (car job))
+                 (line (%line env sense (cdr job)))
+                 (more (if (= (cdr job) 0.0) (%plan-lines env sense line) '()))
+                 (rest
+                   (if (%overshot? env sense line)
+                     (filter (lambda (j) (not (eq? (car j) sense))) (cdr queue))
+                     (cdr queue))))
+            (hash-map-assoc
+              (hash-map-assoc env sense (append (hash-map-ref env sense) (list line)))
+              'queue
+              (append rest more))))))
+
+    (defun envelope-done? (env) (null? (hash-map-ref env 'queue)))
+
+    ;; Solves done, and done plus still queued (an upper bound until both
+    ;; unconstrained solves have planned their lines).
+    (defun envelope-progress (env)
+      (let ((done (+ (length (hash-map-ref env 'upper)) (length (hash-map-ref env 'lower)))))
+        (cons done (+ done (length (hash-map-ref env 'queue))))))
+
+    (defun envelope-run (inputs)
+      (let
+        loop
+        ((env (envelope-new inputs)))
+        (if (envelope-done? env) env (loop (envelope-step env)))))
+
+    (defun %lowest (lines rho-bar)
+      (foldl
+        (lambda (best l) (min best (+ (hash-map-ref l 't) (* (abs (hash-map-ref l 'mu)) rho-bar))))
+        +inf.0
+        lines))
+
+    ;; Upper bound on CVA over couplings with |rho_S| <= rho_bar (+inf.0
+    ;; before any line is solved).
+    (defun envelope-upper (env rho-bar) (%lowest (hash-map-ref env 'upper) rho-bar))
+
+    ;; Lower bound on CVA over couplings with |rho_S| <= rho_bar.
+    (defun envelope-lower (env rho-bar) (- 0.0 (%lowest (hash-map-ref env 'lower) rho-bar)))
+
+    ;; Largest |rho_S| any unconstrained witness reached: where the
+    ;; envelope stops widening.
+    (defun envelope-rho-max (env)
+      (foldl
+        (lambda (m l) (if (= (hash-map-ref l 'mu) 0.0) (max m (abs (hash-map-ref l 'rho))) m))
+        0.0
+        (append (hash-map-ref env 'upper) (hash-map-ref env 'lower))))
+
+    ;; k + 1 points from rho_bar = 0 to (slightly past) the widest witness.
+    (defun envelope-curve (env k)
+      (let ((top (* 1.1 (max 1e-6 (envelope-rho-max env)))))
+        (map
+          (lambda (i)
+            (let ((rb (* top (/ i (* 1.0 k)))))
+              (hash-map 'rho-bar rb 'lower (envelope-lower env rb) 'upper (envelope-upper env rb))))
+          (iota (+ k 1)))))
+
+    ;; Attained extremes: each witness's |rho_S| and CVA, for one sense. An
+    ;; overshoot line's witness (rank correlation of the other sign) is a
+    ;; real scenario but not an extreme, so it is left out.
+    (defun envelope-frontier (env sense)
+      (let* ((lines (hash-map-ref env sense))
+             (rho0 (if (pair? lines) (hash-map-ref (car lines) 'rho) 0.0)))
+        (map
+          (lambda (l) (hash-map 'rho-bar (abs (hash-map-ref l 'rho)) 'cva (hash-map-ref l 'value)))
+          (filter (lambda (l) (>= (* rho0 (hash-map-ref l 'rho)) 0.0)) lines))))
+
+    ;; ------------------------------------------------------------------
+    ;; Gaussian copula on the same paths
+    ;; ------------------------------------------------------------------
+
+    (defun %clamp01 (x) (min (- 1.0 1e-12) (max 1e-12 x)))
+
+    ;; CVA and rank correlation of the Gaussian-copula coupling at rho.
+    (defun copula-point (env rho)
+      (let* ((inputs (hash-map-ref env 'inputs))
+             (probs (hash-map-ref env 'probs))
+             (n (length (hash-map-ref env 'costs)))
+             (m (length probs))
+             (r (- 0.0 rho))
+             (sr (sqrt (max 1e-12 (- 1.0 (* r r)))))
+             ;; Default-time thresholds: the latent is below z_j iff default
+             ;; by the end of bucket j (survival last).
+             (zs
+               (let
+                 loop
+                 ((ps probs) (acc 0.0) (out '()))
+                 (if (null? (cdr ps))
+                   (reverse out)
+                   (let ((f (+ acc (car ps))))
+                     (loop (cdr ps) f (cons (stats:normal-quantile (%clamp01 f)) out))))))
+             (row
+               (lambda (grade)
+                 (let ((x (stats:normal-quantile (%clamp01 grade))))
+                   (let
+                     loop
+                     ((zs zs) (prev 0.0) (out '()))
+                     (if (null? zs)
+                       (reverse (cons (- 1.0 prev) out))
+                       (let ((c (normal-cdf (/ (- (car zs) (* r x)) sr))))
+                         (loop (cdr zs) c (cons (- c prev) out))))))))
+             (raw
+               (map
+                 (lambda (g) (map (lambda (x) (/ x n)) (row g)))
+                 (hash-map-ref (hash-map-ref inputs 'coords) 'r)))
+             (plan (round-to-coupling (%matrix raw) (reshape (from-list probs) (list 1 m)) n m)))
+        (hash-map
+          'rho
+          rho
+          'rho-s
+          (%dot plan (hash-map-ref env 'g-t))
+          'cva
+          (%dot plan (hash-map-ref env 'c-t)))))))

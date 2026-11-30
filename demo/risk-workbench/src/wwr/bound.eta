@@ -1,0 +1,231 @@
+;;; wwr/bound.eta -- Model-free wrong-way-risk bounds: the inputs (plan A1).
+;;;
+;;; See docs/plan/xva_wwr_verified_bound.md. The bound asks how high (U) or
+;;; low (L) a counterparty's CVA can be over EVERY dependence between
+;;; exposure and default, holding fixed only:
+;;;
+;;;   - the exposure scenarios: N simulated paths of the explorer's netting
+;;;     set (wwr.model), each with weight 1/N, sampled at the end of each
+;;;     monthly default bucket j = 1..J;
+;;;   - the default-time distribution: p_j = S(t_{j-1}) - S(t_j) from the
+;;;     counterparty's (shocked) hazard, plus p_{J+1} = S(t_J) for "survives
+;;;     the horizon", where the loss is 0.
+;;;
+;;; The loss if path n defaults in bucket j is
+;;;     c_nj = (1 - R) * exp(-r t_j) * E_n(t_j)     (c_{n,J+1} = 0)
+;;; and CVA(pi) = sum_nj pi_nj c_nj over couplings pi of the two marginals.
+;;;
+;;; Exact integers. Certificates must hold exact integers: costs in cents,
+;;; rounded up for the upper bound and down for the lower one, and
+;;; probabilities as integers P_j over D = 10^9 with sum exactly D. Floats
+;;; become exact integers with the core `exact`, and `exact-integer?` checks
+;;; every certificate value (`integer?` alone is true for 13.0; plan 3).
+;;;
+;;; Rank coordinates. The dependence budget constrains a Spearman (grade)
+;;; correlation between a path's exposure score and default time, which is
+;;; linear in pi: rho_S(pi) = sum_nj pi_nj g_nj with
+;;; g_nj = (R_n - 1/2)(Q_j - 1/2) / s (rank-coordinates).
+
+(module wwr.bound
+  (import std.core std.collections wwr.model wwr.rng)
+  (export bound-d
+    cents-up
+    cents-down
+    encode-probabilities
+    simulate-exposures
+    bucket-probabilities
+    bucket-costs
+    mid-grades
+    rank-coordinates
+    spearman
+    bound-inputs
+    encode-costs)
+  (begin
+
+    (define bound-d 1000000000)
+
+    ;; ------------------------------------------------------------------
+    ;; Exact integers
+    ;; ------------------------------------------------------------------
+
+    ;; Dollars to whole cents, never below (cents-up) or above (cents-down)
+    ;; the true amount: a relative margin absorbs float error in computing
+    ;; x, plus one cent.
+    (defun cents-up (x) (if (<= x 0.0) 0 (+ (exact (ceiling (* x 100.0 (+ 1.0 1e-12)))) 1)))
+
+    (defun cents-down (x) (if (<= x 0.0) 0 (max 0 (- (exact (floor (* x 100.0 (- 1.0 1e-12)))) 1))))
+
+    ;; Integers P_j with sum exactly D and |P_j / D - p_j| < 1/D: floors,
+    ;; then the remainder handed out by largest fractional part.
+    (defun encode-probabilities (ps d)
+      (let* ((scaled (map (lambda (p) (* p d)) ps))
+             (floors (map (lambda (x) (exact (floor x))) scaled))
+             (fracs (map2 (lambda (x f) (- x f)) scaled floors))
+             (short (- d (foldl + 0 floors)))
+             (order
+               (map
+                 cdr
+                 (sort (lambda (a b) (> (car a) (car b))) (map2 cons fracs (iota (length ps))))))
+             (bump (if (>= short 0) (take short order) (take (- 0 short) (reverse order)))))
+        (unless (<= (abs short) (length ps))
+          (error "encode-probabilities: probabilities do not sum to 1" short))
+        (map2
+          (lambda (f i) (if (member i bump) (if (>= short 0) (+ f 1) (- f 1)) f))
+          floors
+          (iota (length ps)))))
+
+    ;; ------------------------------------------------------------------
+    ;; Marginals
+    ;; ------------------------------------------------------------------
+
+    ;; N paths of exposure (dollars) at the end of each bucket, as vectors of
+    ;; length J. V(t) = mu t + sigma W(t), exposure V(t)^+; under a CSA the
+    ;; move over the margin period of risk above the threshold, drawn per
+    ;; bucket (windows shorter than a bucket are independent). Matches the
+    ;; marginals of wwr.model's exposure-moments.
+    (defun simulate-exposures (cp a n seed)
+      (let* ((r (rng-new seed))
+             (mu (hash-map-ref cp 'mu))
+             (sigma (hash-map-ref cp 'sigma))
+             (coll (assumption a 'collateralised))
+             (m (/ (assumption a 'mpor-days) 250.0))
+             (h (assumption a 'threshold))
+             (dt (/ horizon steps))
+             (sq (sqrt dt)))
+        (let
+          paths
+          ((i 0) (acc '()))
+          (if (= i n)
+            (reverse acc)
+            (let ((e (make-vector steps 0.0)))
+              (let
+                walk
+                ((j 0) (w 0.0))
+                (when (< j steps)
+                  (let* ((w2 (+ w (* sq (rng-normal! r))))
+                         (t (vector-ref times j))
+                         (x
+                           (if coll
+                             (- (+ (* mu m) (* sigma (sqrt m) (rng-normal! r))) h)
+                             (+ (* mu t) (* sigma w2)))))
+                    (vector-set! e j (max x 0.0))
+                    (walk (+ j 1) w2))))
+              (paths (+ i 1) (cons e acc)))))))
+
+    ;; Default-time distribution over the J buckets and survival (J + 1).
+    (defun bucket-probabilities (cp a)
+      (let ((lam (shocked-hazard cp a)))
+        (let
+          loop
+          ((j 0) (s-prev 1.0) (acc '()))
+          (if (= j steps)
+            (reverse (cons s-prev acc))
+            (let ((s (exp (- (* lam (vector-ref times j))))))
+              (loop (+ j 1) s (cons (- s-prev s) acc)))))))
+
+    ;; Loss (dollars) per path and bucket, J + 1 entries with survival 0.
+    (defun bucket-costs (cp a exposures)
+      (let* ((lgd (- 1.0 (hash-map-ref cp 'recovery)))
+             (r (assumption a 'rate))
+             (scale (map (lambda (t) (* lgd (exp (- (* r t))))) (vector->list times))))
+        (map (lambda (e) (append (map2 * scale (vector->list e)) (list 0.0))) exposures)))
+
+    ;; ------------------------------------------------------------------
+    ;; Rank coordinates for the dependence budget
+    ;; ------------------------------------------------------------------
+
+    ;; Mid-grade of each item under weights: F(v) = P(X < v) + P(X = v)/2,
+    ;; ties sharing one grade. Returned in input order.
+    (defun mid-grades (xs weights)
+      (let* ((n (length xs))
+             (items (sort (lambda (a b) (< (car a) (car b))) (map2 cons xs (iota n))))
+             (w (list->vector weights))
+             (out (make-vector n 0.0)))
+        (let
+          groups
+          ((rest items) (below 0.0))
+          (unless (null? rest)
+            (let* ((v (car (car rest)))
+                   (same
+                     (let
+                       take-same
+                       ((xs rest) (acc '()))
+                       (if (and (pair? xs) (= (car (car xs)) v))
+                         (take-same (cdr xs) (cons (car xs) acc))
+                         acc)))
+                   (mass (foldl (lambda (acc it) (+ acc (vector-ref w (cdr it)))) 0.0 same))
+                   (grade (+ below (* 0.5 mass))))
+              (for-each (lambda (it) (vector-set! out (cdr it) grade)) same)
+              (groups (list-tail rest (length same)) (+ below mass)))))
+        (vector->list out)))
+
+    ;; Path grades R_n (by time-averaged exposure, weight 1/N), bucket grades
+    ;; Q_j (earlier default = lower grade, survival last) and the scale s,
+    ;; so that rho_S(pi) = sum_nj pi_nj (R_n - 1/2)(Q_j - 1/2) / s. With s
+    ;; the product of the two grade standard deviations (ties included),
+    ;; rho_S is Pearson's correlation of the grades: Spearman's rho.
+    ;; Wrong-way risk (high exposure, early default) is rho_S < 0.
+    (defun rank-coordinates (exposures probs)
+      (let* ((n (length exposures))
+             (scores
+               (map (lambda (e) (/ (foldl + 0.0 (vector->list e)) (vector-length e))) exposures))
+             (rs (mid-grades scores (map (lambda (_) (/ 1.0 n)) scores)))
+             (qs (mid-grades (iota (length probs)) probs))
+             (var
+               (lambda (gs ws) (foldl + 0.0 (map2 (lambda (g w) (* w (- g 0.5) (- g 0.5))) gs ws)))))
+        (hash-map 'r rs 'q qs 's (sqrt (* (var rs (map (lambda (_) (/ 1.0 n)) rs)) (var qs probs))))))
+
+    ;; rho_S of a coupling given as N lists of J + 1 weights.
+    (defun spearman (pi coords)
+      (let ((qs (hash-map-ref coords 'q)))
+        (/
+          (foldl
+            +
+            0.0
+            (map2
+              (lambda (row r)
+                (* (- r 0.5) (foldl + 0.0 (map2 (lambda (x q) (* x (- q 0.5))) row qs))))
+              pi
+              (hash-map-ref coords 'r)))
+          (hash-map-ref coords 's))))
+
+    ;; ------------------------------------------------------------------
+    ;; Everything a bound needs, for one counterparty
+    ;; ------------------------------------------------------------------
+
+    (defun bound-inputs (cp a n seed)
+      (let* ((exposures (simulate-exposures cp a n seed))
+             (probs (bucket-probabilities cp a))
+             (costs (bucket-costs cp a exposures)))
+        (hash-map
+          'n
+          n
+          'm
+          (+ steps 1)
+          'd
+          bound-d
+          'seed
+          seed
+          'exposures
+          exposures
+          'p
+          probs
+          'P
+          (encode-probabilities probs bound-d)
+          'cost
+          costs
+          'coords
+          (rank-coordinates exposures probs))))
+
+    ;; Integer costs in cents for a certificate: 'cost-up (never below the
+    ;; dollar cost, for the upper bound) and 'cost-down (never above, for
+    ;; the lower bound). Kept out of bound-inputs: the dual is solved on the
+    ;; dollar costs, and only certificates and their exact re-check need
+    ;; integers.
+    (defun encode-costs (inputs)
+      (let ((costs (hash-map-ref inputs 'cost)))
+        (hash-map
+          'cost-up
+          (map (lambda (row) (map cents-up row)) costs)
+          'cost-down
+          (map (lambda (row) (map cents-down row)) costs))))))

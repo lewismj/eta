@@ -316,7 +316,9 @@
       (foldl
         (lambda (acc name)
           (let ((v (%chart-dag-field row name)))
-            (if v (append acc (list (symbol->string name) (if (symbol? v) (symbol->string v) v))) acc)))
+            (if v
+              (append acc (list (symbol->string name) (if (symbol? v) (symbol->string v) v)))
+              acc)))
         '()
         names))
 
@@ -325,15 +327,18 @@
         (let ((id (%chart-dag-id n))) (hash-map "id" id "label" id))
         (let ((id (%chart-dag-field n 'id)))
           (unless id (error "chart:dag: node without an 'id" n))
-          (apply hash-map "id" (%chart-dag-id id) (%chart-dag-present n '(label value format group note))))))
+          (apply
+            hash-map
+            "id"
+            (%chart-dag-id id)
+            (%chart-dag-present n '(label value format group note))))))
 
     ;; Edges: (from to), (from to weight), (from -> to), (from -> to weight),
     ;; or a hash map / association list with 'from 'to and optional 'weight
     ;; 'label 'format.
     (defun %chart-dag-edge (e)
       (cond ((and (pair? e) (not (pair? (car e))) (pair? (cdr e)))
-             (let* ((arrow (eq? (car (cdr e)) '->))
-                    (rest (if arrow (cdr (cdr e)) (cdr e))))
+             (let* ((arrow (eq? (car (cdr e)) '->)) (rest (if arrow (cdr (cdr e)) (cdr e))))
                (unless (pair? rest) (error "chart:dag: edge needs a target" e))
                (apply
                  hash-map
@@ -377,7 +382,10 @@
         (for-each
           (lambda (e)
             (unless (and (member (hash-map-ref e "from") ids) (member (hash-map-ref e "to") ids))
-              (error "chart:dag: edge refers to an unknown node" (hash-map-ref e "from") (hash-map-ref e "to"))))
+              (error
+                "chart:dag: edge refers to an unknown node"
+                (hash-map-ref e "from")
+                (hash-map-ref e "to"))))
           es)
         (apply
           ui:node

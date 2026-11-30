@@ -1,0 +1,159 @@
+;;; tests/wwr-dual.test.eta -- tests for the model-free bounds' dual (plan A2).
+;;;
+;;; Run (in demo/risk-workbench):  eta test
+
+(module wwr.dual.tests
+  (import std.test std.core std.collections std.logic std.clpr wwr.model wwr.rng wwr.bound wwr.dual)
+  (begin
+
+    (defun all? (pred xs) (or (null? xs) (and (pred (car xs)) (all? pred (cdr xs)))))
+    (defun near? (x y tol) (<= (abs (- x y)) tol))
+
+    ;; ------------------------------------------------------------------
+    ;; Hand instances
+    ;; ------------------------------------------------------------------
+
+    (define test-two-by-two
+      (make-test
+        "2 x 2: worst case 5, best case 0"
+        (lambda ()
+          (let* ((costs '((10.0 0.0) (0.0 0.0)))
+                 (probs '(0.5 0.5))
+                 (up (solve-upper costs probs))
+                 (lo (solve-lower costs probs)))
+            ;; Valid: never below the true optimum (any prices are an upper bound).
+            (assert-true (>= (hash-map-ref up 'bound) (- 5.0 1e-9)))
+            (assert-true (near? 5.0 (hash-map-ref up 'bound) 0.01))
+            (assert-true (<= (hash-map-ref up 'witness) (+ 5.0 1e-6)))
+            (assert-true (<= (hash-map-ref lo 'bound) 1e-9))
+            (assert-true (near? 0.0 (hash-map-ref lo 'bound) 0.01))))))
+
+    (define test-three-by-three
+      (make-test
+        "3 x 3: optima are permutations (5/3 and 1/3)"
+        (lambda ()
+          (let* ((costs '((3.0 1.0 0.0) (2.0 2.0 0.0) (0.0 1.0 0.0)))
+                 (probs (list (/ 1.0 3) (/ 1.0 3) (/ 1.0 3)))
+                 (up (solve-upper costs probs))
+                 (lo (solve-lower costs probs)))
+            (assert-true (>= (hash-map-ref up 'bound) (- (/ 5.0 3) 1e-9)))
+            (assert-true (near? (/ 5.0 3) (hash-map-ref up 'bound) 0.01))
+            (assert-true (<= (hash-map-ref lo 'bound) (+ (/ 1.0 3) 1e-9)))
+            (assert-true (near? (/ 1.0 3) (hash-map-ref lo 'bound) 0.01))
+            (assert-true (near? (/ 5.0 3) (dual-value costs probs (hash-map-ref up 'v)) 0.01))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Real inputs: the explorer's CP-17
+    ;; ------------------------------------------------------------------
+
+    (define inputs (bound-inputs (cp-ref "CP-17") default-assumptions 200 7))
+    (define bounds (solve-bounds inputs))
+
+    (define test-sandwich
+      (make-test
+        "L <= independent CVA <= U, witnesses inside, gaps under 0.1%"
+        (lambda ()
+          (let* ((up (hash-map-ref bounds 'upper))
+                 (lo (hash-map-ref bounds 'lower))
+                 (indep (hash-map-ref bounds 'independent))
+                 (u (hash-map-ref up 'bound))
+                 (l (hash-map-ref lo 'bound)))
+            (assert-true (< l indep))
+            (assert-true (< indep u))
+            (assert-true (<= (hash-map-ref up 'witness) (+ u 1e-6)))
+            (assert-true (>= (hash-map-ref lo 'witness) (- l 1e-6)))
+            (assert-true (< (hash-map-ref up 'gap) (* 0.001 u)))
+            (assert-true (< (hash-map-ref lo 'gap) (* 0.001 (- u l))))))))
+
+    (define test-prices-centred
+      (make-test
+        "prices are centred (median 0) without changing the bound"
+        (lambda ()
+          (let* ((costs (hash-map-ref inputs 'cost))
+                 (probs (hash-map-ref inputs 'p))
+                 (up (hash-map-ref bounds 'upper))
+                 (v (hash-map-ref up 'v))
+                 (shifted (map (lambda (x) (+ x 1000.0)) v)))
+            (assert-true (near? 0.0 (list-ref (sort < v) 30) 1e-9))
+            ;; Moving every price by the same amount leaves U unchanged.
+            (assert-true (near? (dual-value costs probs v) (dual-value costs probs shifted) 1e-6))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Exact LP cross-check (CLP(R)) on a small random instance
+    ;; ------------------------------------------------------------------
+
+    (defun make-vars (k) (if (= k 0) '() (cons (logic-var) (make-vars (- k 1)))))
+
+    (defun lin (coeffs vars)
+      (if (null? coeffs)
+        0.0
+        (clp:r+ (clp:r*scalar (car coeffs) (car vars)) (lin (cdr coeffs) (cdr vars)))))
+
+    (defun column (rows j) (map (lambda (row) (list-ref row j)) rows))
+
+    ;; max sum_nj c_nj pi_nj  s.t.  rows = 1/N, columns = p, pi >= 0.
+    (defun lp-optimum (costs probs)
+      (let* ((n (length costs)) (m (length probs)) (rows (map (lambda (_) (make-vars m)) costs)))
+        (for-each (lambda (row) (for-each (lambda (x) (clp:r>= x 0.0)) row)) rows)
+        (for-each (lambda (row) (clp:r= (lin (map (lambda (_) 1.0) row) row) (/ 1.0 n))) rows)
+        (for-each
+          (lambda (j) (clp:r= (lin (map (lambda (_) 1.0) rows) (column rows j)) (list-ref probs j)))
+          (iota m))
+        (call-with-values
+          (lambda () (clp:r-maximize (lin (foldl append '() costs) (foldl append '() rows))))
+          (lambda (optimum witness) optimum))))
+
+    (define test-clp-cross-check
+      (make-test
+        "dual bound matches the exact LP optimum on a 6 x 4 instance"
+        (lambda ()
+          (let* ((r (rng-new 3))
+                 (costs
+                   (map
+                     (lambda (_) (map (lambda (_) (* 100.0 (rng-uniform! r))) (iota 4)))
+                     (iota 6)))
+                 (probs '(0.1 0.2 0.3 0.4))
+                 (lp (lp-optimum costs probs))
+                 (up (solve-upper costs probs)))
+            (assert-true (>= (hash-map-ref up 'bound) (- lp 1e-6)))
+            (assert-true (near? lp (hash-map-ref up 'bound) 0.1))
+            (assert-true (<= (hash-map-ref up 'witness) (+ lp 1e-6)))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Exact integer re-check
+    ;; ------------------------------------------------------------------
+
+    (define test-exact-check
+      (make-test
+        "exact re-check: integers consistent, bounds within cents of the float ones"
+        (lambda ()
+          (let* ((encoded (encode-costs inputs))
+                 (up (hash-map-ref bounds 'upper))
+                 (lo (hash-map-ref bounds 'lower))
+                 (xu (exact-check-upper inputs encoded up))
+                 (xl (exact-check-lower inputs encoded lo))
+                 (indep (hash-map-ref bounds 'independent)))
+            (assert-true (hash-map-ref xu 'ok))
+            (assert-true (hash-map-ref xl 'ok))
+            (assert-true (exact-integer? (hash-map-ref xu 'sum-e)))
+            (assert-true (exact-integer? (hash-map-ref xu 'sum-pw)))
+            ;; Conservative rounding: still a valid sandwich.
+            (assert-true (< (hash-map-ref xl 'bound) indep))
+            (assert-true (> (hash-map-ref xu 'bound) indep))
+            ;; Cent rounding of costs and prices moves the bound by cents, not dollars.
+            (assert-true (near? (hash-map-ref xu 'bound) (hash-map-ref up 'bound) 0.1))
+            (assert-true (near? (hash-map-ref xl 'bound) (hash-map-ref lo 'bound) 0.1))
+            (assert-true (>= (hash-map-ref xu 'bound) (hash-map-ref xu 'bound-p)))))))
+
+    (define suite
+      (make-group
+        "wwr.dual"
+        (list
+          test-two-by-two
+          test-three-by-three
+          test-sandwich
+          test-prices-centred
+          test-clp-cross-check
+          test-exact-check)))
+
+    (print-tap (run suite))))

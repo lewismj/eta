@@ -116,7 +116,14 @@
                 (lambda ()
                   (for-each
                     (lambda (x) (assert-true (= x (string->number (number->string x)))))
-                    (list 0.1 (+ 0.1 0.2) 1e-300 1.7976931348623157e308 123456789.123456789 -2.5 13.0))
+                    (list
+                      0.1
+                      (+ 0.1 0.2)
+                      1e-300
+                      1.7976931348623157e308
+                      123456789.123456789
+                      -2.5
+                      13.0))
                   (assert-true (inexact? (string->number (number->string 13.0))))
                   (assert-true (exact? (string->number (number->string 13))))))
               (make-test "string->number" (lambda () (assert-equal 42 (string->number "42"))))))

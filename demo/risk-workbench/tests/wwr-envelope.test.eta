@@ -1,0 +1,128 @@
+;;; tests/wwr-envelope.test.eta -- tests for the dependence-budget envelope (plan A3).
+;;;
+;;; Run (in demo/risk-workbench):  eta test
+
+(module wwr.envelope.tests
+  (import std.test std.core std.collections wwr.model wwr.bound wwr.dual wwr.envelope)
+  (begin
+
+    (defun all? (pred xs) (or (null? xs) (and (pred (car xs)) (all? pred (cdr xs)))))
+    (defun near? (x y tol) (<= (abs (- x y)) tol))
+
+    (define inputs (bound-inputs (cp-ref "CP-17") default-assumptions 150 7))
+    (define env (envelope-run inputs))
+    (define indep (hash-map-ref env 'independent))
+    (define curve (envelope-curve env 12))
+    (define copula-rhos (list -0.4 0.0 0.35 0.7 0.9))
+    (define copula (map (lambda (r) (copula-point env r)) copula-rhos))
+
+    (define test-sandwich
+      (make-test
+        "L(rho_bar) <= independent CVA <= U(rho_bar) at every budget"
+        (lambda ()
+          (assert-true
+            (all?
+              (lambda (pt)
+                (and (<= (hash-map-ref pt 'lower) indep) (>= (hash-map-ref pt 'upper) indep)))
+              curve)))))
+
+    (define test-shape
+      (make-test
+        "U rises with the budget and reaches the unconstrained bound"
+        (lambda ()
+          (let ((us (map (lambda (pt) (hash-map-ref pt 'upper)) curve))
+                (unconstrained (hash-map-ref (car (hash-map-ref env 'upper)) 't)))
+            (assert-true
+              (let
+                loop
+                ((xs us))
+                (or (null? (cdr xs)) (and (<= (car xs) (+ (car (cdr xs)) 1e-9)) (loop (cdr xs))))))
+            (assert-true (near? unconstrained (car (reverse us)) 1e-9))
+            ;; The budget bites: a tight budget is well below the unconstrained bound.
+            (assert-true (< (car us) (* 0.9 unconstrained)))))))
+
+    (define test-witnesses-attainable
+      (make-test
+        "every solve's witness lies inside the envelope at its own rank correlation"
+        (lambda ()
+          (assert-true
+            (all?
+              (lambda (l)
+                (<=
+                  (hash-map-ref l 'value)
+                  (+ (envelope-upper env (abs (hash-map-ref l 'rho))) 1e-6)))
+              (hash-map-ref env 'upper)))
+          (assert-true
+            (all?
+              (lambda (l)
+                (>=
+                  (hash-map-ref l 'value)
+                  (- (envelope-lower env (abs (hash-map-ref l 'rho))) 1e-6)))
+              (hash-map-ref env 'lower))))))
+
+    (define test-early-stop
+      (make-test
+        "each side stops at its first overshoot (at most one sign flip)"
+        (lambda ()
+          (for-each
+            (lambda (sense)
+              (let* ((lines (hash-map-ref env sense))
+                     (rho0 (hash-map-ref (car lines) 'rho))
+                     (flips
+                       (filter (lambda (l) (< (* rho0 (hash-map-ref l 'rho)) 0.0)) (cdr lines))))
+                (assert-true (<= (length flips) 1))))
+            (list 'upper 'lower))
+          (assert-true (envelope-done? env))
+          (let ((p (envelope-progress env))) (assert-equal (car p) (cdr p))))))
+
+    (define test-copula-zero-is-independence
+      (make-test
+        "the copula at rho = 0 is independence: rank correlation 0, independent CVA"
+        (lambda ()
+          (let ((c (list-ref copula 1)))
+            (assert-true (near? 0.0 (hash-map-ref c 'rho-s) 1e-6))
+            (assert-true (near? indep (hash-map-ref c 'cva) (* 1e-6 indep)))))))
+
+    (define test-copula-inside-envelope
+      (make-test
+        "copula points lie inside the envelope at their measured rank correlation"
+        (lambda ()
+          (assert-true
+            (all?
+              (lambda (c)
+                (let ((rb (abs (hash-map-ref c 'rho-s))))
+                  (and
+                    (<= (envelope-lower env rb) (+ (hash-map-ref c 'cva) 1e-6))
+                    (<= (hash-map-ref c 'cva) (+ (envelope-upper env rb) 1e-6)))))
+              copula)))))
+
+    (define test-copula-direction
+      (make-test
+        "wrong-way copula: CVA rises and rank correlation falls as rho rises"
+        (lambda ()
+          (let ((cvas (map (lambda (c) (hash-map-ref c 'cva)) copula))
+                (rss (map (lambda (c) (hash-map-ref c 'rho-s)) copula)))
+            (assert-true
+              (let
+                loop
+                ((xs cvas))
+                (or (null? (cdr xs)) (and (< (car xs) (car (cdr xs))) (loop (cdr xs))))))
+            (assert-true
+              (let
+                loop
+                ((xs rss))
+                (or (null? (cdr xs)) (and (> (car xs) (car (cdr xs))) (loop (cdr xs))))))))))
+
+    (define suite
+      (make-group
+        "wwr.envelope"
+        (list
+          test-sandwich
+          test-shape
+          test-witnesses-attainable
+          test-early-stop
+          test-copula-zero-is-independence
+          test-copula-inside-envelope
+          test-copula-direction)))
+
+    (print-tap (run suite))))

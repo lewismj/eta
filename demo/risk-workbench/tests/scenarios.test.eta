@@ -1,0 +1,106 @@
+;;; tests/scenarios.test.eta -- the scenario library, engine and reverse
+;;; stress test of the risk workbench.
+;;;
+;;; Run (in demo/risk-workbench):  eta test
+
+(module scenarios.tests
+  (import std.test
+    std.core
+    std.collections
+    wwr.model
+    scenarios.library
+    scenarios.engine
+    scenarios.reverse)
+  (begin
+
+    (define base (hash-map-assoc default-assumptions 'rho 0.35))
+
+    (define test-csv
+      (make-test
+        "scenario CSV: defaults for missing moves, errors with the reason"
+        (lambda ()
+          (let* ((ok
+                   (hash-map-ref
+                     (scenarios-from-csv "name,oil,note\nOil up,0.3,hello\nFlat,,\n")
+                     'ok))
+                 (err (lambda (text) (hash-map-ref (scenarios-from-csv text) 'error #f))))
+            (assert-equal 2 (length ok))
+            (assert-approx-equal 0.3 (scenario-move (car ok) "oil") 1e-12)
+            (assert-approx-equal 0.0 (scenario-move (car ok) "usd-10y") 1e-12)
+            (assert-equal "no name column" (err "oil\n0.1\n"))
+            (assert-equal "row 1: oil is not a number: abc" (err "name,oil\nX,abc\n"))
+            (assert-equal "duplicate name: X" (err "name,oil\nX,0.1\nX,0.2\n"))
+            (assert-equal "no scenarios" (err "name,oil\n"))))))
+
+    (define test-scenario-moves-hazard
+      (make-test
+        "a scenario moves the hazard by exp(beta . s), on top of the single shock"
+        (lambda ()
+          (let* ((cp (cp-ref "CP-17"))
+                 (s (list (cons "oil" 0.2) (cons "usd-10y" -0.1)))
+                 (expect
+                   (*
+                     (hash-map-ref cp 'hazard)
+                     (exp (+ (* (driver-beta cp "oil") 0.2) (* (driver-beta cp "usd-10y") -0.1))))))
+            (assert-approx-equal expect (shocked-hazard cp (with-scenario base s)) 1e-15)
+            (assert-approx-equal
+              (* expect (exp (* (driver-beta cp "eur-usd") 0.05)))
+              (shocked-hazard
+                cp
+                (with-scenario
+                  (hash-map-assoc (hash-map-assoc base 'driver "eur-usd") 'shock 0.05)
+                  s))
+              1e-15)))))
+
+    (define test-impacts-and-attribution
+      (make-test
+        "impacts are re-priced books; the attribution adds up to the total"
+        (lambda ()
+          (let* ((imp (scenario-impacts base standard-scenarios))
+                 (base-total (hash-map-ref imp 'base-total))
+                 (spike (cadr (hash-map-ref imp 'rows)))
+                 (att (attribution base (cadr standard-scenarios) base-total))
+                 (parts
+                   (+
+                     (foldl (lambda (acc x) (+ acc (cdr x))) 0.0 (hash-map-ref att 'alone))
+                     (hash-map-ref att 'interaction))))
+            (assert-approx-equal (book-total (cp-cvas base)) base-total 1e-9)
+            (assert-equal "Oil spike" (hash-map-ref spike 'name))
+            (assert-true (> (hash-map-ref spike 'delta) 0.0))
+            (assert-approx-equal (hash-map-ref spike 'delta) (hash-map-ref att 'total) 1e-6)
+            (assert-approx-equal (hash-map-ref att 'total) parts 1e-6)))))
+
+    (define curves
+      (let loop ((st (curves-new base))) (if (curves-done? st) st (loop (curves-step st)))))
+
+    (define test-reverse-stress
+      (make-test
+        "the smallest move reaches the target under the full model; the worst corner beats the others"
+        (lambda ()
+          (let* ((now (book-total (cp-cvas base)))
+                 (target (* 1.5 now))
+                 (r (solve-smallest-move curves base target))
+                 (move (hash-map-ref r 'move))
+                 (exact (book-total (cp-cvas (with-scenario base (map2 cons drivers move))))))
+            (assert-approx-equal now (surrogate-book curves base (list 0.0 0.0 0.0)) 1e-6)
+            (assert-equal 'found (hash-map-ref r 'status))
+            (assert-true (< (abs (- (/ exact target) 1.0)) 1e-3))
+            ;; Already there, and out of reach.
+            (assert-equal
+              'already
+              (hash-map-ref (solve-smallest-move curves base (* 0.9 now)) 'status))
+            (assert-equal
+              'unreachable
+              (hash-map-ref (solve-smallest-move curves base (* 100.0 now)) 'status))
+            (let* ((w (hash-map-ref (solve-worst-corner curves base) 'move))
+                   (price
+                     (lambda (m) (book-total (cp-cvas (with-scenario base (map2 cons drivers m)))))))
+              (assert-true (> (price w) now))
+              (assert-true (>= (price w) (price (list -0.5 -0.3 -0.25)))))))))
+
+    (define suite
+      (make-group
+        "scenarios"
+        (list test-csv test-scenario-moves-hazard test-impacts-and-attribution test-reverse-stress)))
+
+    (print-tap (run suite))))

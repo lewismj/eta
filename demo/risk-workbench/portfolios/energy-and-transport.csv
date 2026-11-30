@@ -1,0 +1,13 @@
+name,sector,exposure_vol,exposure_drift,hazard,recovery,beta_oil,beta_usd10y,beta_eurusd
+Refiner A,Energy,180000,4000,0.018,0.40,2.40,0.15,0.10
+Refiner B,Energy,140000,-2000,0.022,0.40,2.10,0.20,0.05
+Oil producer A,Energy,220000,6000,0.015,0.45,-1.20,0.10,0.10
+Oil producer B,Energy,160000,0,0.020,0.40,-0.90,0.25,0.15
+Airline A,Transport,120000,3000,0.030,0.30,2.80,0.30,0.40
+Airline B,Transport,90000,1500,0.035,0.30,3.10,0.25,0.60
+Shipping A,Transport,150000,2000,0.025,0.35,1.60,0.10,0.80
+Shipping B,Transport,110000,-1000,0.028,0.35,1.30,0.15,1.10
+Utility A,Utilities,200000,5000,0.010,0.50,0.60,0.90,0.10
+Chemicals A,Industrials,130000,2500,0.016,0.40,1.40,0.30,0.70
+Bank A,Banks,250000,0,0.012,0.40,0.10,-0.50,0.30
+Sovereign A,Sovereign,300000,8000,0.008,0.45,-0.40,0.60,0.20

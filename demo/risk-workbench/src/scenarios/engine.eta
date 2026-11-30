@@ -1,0 +1,67 @@
+;;; scenarios/engine.eta -- Price the book under scenarios.
+;;;
+;;; Every scenario is priced with the full model (wwr/model.eta) on top of
+;;; the current assumptions: the same rho, CSA and learned betas as the
+;;; wrong-way risk tab, plus the scenario's moves.
+
+(module scenarios.engine
+  (import std.core std.collections wwr.model scenarios.library)
+  (export with-scenario cp-cvas book-total scenario-impacts attribution)
+  (begin
+
+    ;; Assumptions `a` with the scenario's moves applied.
+    (defun with-scenario (a shocks) (hash-map-assoc a 'scenario shocks))
+
+    ;; (name . CVA) for every counterparty, at the assumptions' rho.
+    (defun cp-cvas (a)
+      (let ((rho (assumption a 'rho)))
+        (map (lambda (cp) (cons (hash-map-ref cp 'name) (cva cp a rho))) (portfolio-of a))))
+
+    (defun book-total (cvas) (foldl (lambda (acc nc) (+ acc (cdr nc))) 0.0 cvas))
+
+    ;; The book under each scenario against the base:
+    ;;   'base (name . CVA) list, 'base-total, and 'rows, one per scenario
+    ;;   with 'name 'shocks 'cvas 'total 'delta 'pct.
+    (defun scenario-impacts (a scenarios)
+      (let* ((base (cp-cvas a)) (base-total (book-total base)))
+        (hash-map
+          'base
+          base
+          'base-total
+          base-total
+          'rows
+          (map
+            (lambda (sc)
+              (let* ((cvas (cp-cvas (with-scenario a (scenario-shocks sc))))
+                     (total (book-total cvas)))
+                (hash-map
+                  'name
+                  (scenario-name sc)
+                  'shocks
+                  (scenario-shocks sc)
+                  'cvas
+                  cvas
+                  'total
+                  total
+                  'delta
+                  (- total base-total)
+                  'pct
+                  (if (> base-total 0.0) (/ (- total base-total) base-total) 0.0))))
+            scenarios))))
+
+    ;; Where a scenario's change in book CVA comes from: each driver moved
+    ;; alone, and the interaction (what moving them together adds, since
+    ;; the hazard is exponential in the moves). The parts add up to the total.
+    (defun attribution (a sc base-total)
+      (let* ((alone
+               (map
+                 (lambda (dm)
+                   (cons
+                     (car dm)
+                     (-
+                       (book-total (cp-cvas (with-scenario a (list (cons (car dm) (cdr dm))))))
+                       base-total)))
+                 (scenario-shocks sc)))
+             (total (- (book-total (cp-cvas (with-scenario a (scenario-shocks sc)))) base-total))
+             (sum-alone (foldl (lambda (acc x) (+ acc (cdr x))) 0.0 alone)))
+        (hash-map 'alone alone 'interaction (- total sum-alone) 'total total)))))

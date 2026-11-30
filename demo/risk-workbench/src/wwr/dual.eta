@@ -1,0 +1,254 @@
+;;; wwr/dual.eta -- Model-free wrong-way-risk bounds: the dual (plan A2).
+;;;
+;;; The worst case over all dependence between exposure and default is a
+;;; transport problem: couple N paths (mass 1/N each) with M default
+;;; buckets (mass p_j) to maximise sum_nj pi_nj c_nj. Its dual has one price
+;;; v_j per bucket, and ANY prices give a valid upper bound (plan 2.2):
+;;;
+;;;     U(v) = (1/N) sum_n max_j (c_nj - v_j) + sum_j p_j v_j  >=  CVA(pi)
+;;;
+;;; for every coupling pi. The solver only makes the bound tighter; it can
+;;; never make it wrong. The lower bound is the same problem on -c.
+;;;
+;;; Solver: entropic transport (Sinkhorn) in std.torch with a decreasing
+;;; temperature tau (epsilon-scaling), on costs scaled to [-1, 1]. The
+;;; torch bindings reduce only whole tensors, but softmax takes a dimension,
+;;; so the Sinkhorn price update is written through it:
+;;;
+;;;     S  = softmax((C - v) / tau, rows)          (stable: shifted per row)
+;;;     v <- v + tau (log mean_n S_nj - log p_j)
+;;;
+;;; Witness: the entropic plan pi = S / N has exact row sums; columns over
+;;; their mass are scaled down and the shortfall restored with a rank-one
+;;; fill (Altschuler, Weed and Rigollet 2017), giving an exactly feasible
+;;; coupling. Its value is attainable, so U minus it bounds the slack.
+;;;
+;;; Exact re-check: with integer costs in cents (wwr.bound encode-costs),
+;;; integer prices and integer probabilities P_j / D, every u_n is recomputed
+;;; exactly; the bound for the true probabilities adds sum_j |v_j| / D
+;;; (plan section 7). Sums stay inside int64 (plan 3.6).
+
+(module wwr.dual
+  (import std.core std.collections std.torch wwr.bound)
+  (export dual-value
+    sinkhorn-prices
+    round-to-coupling
+    solve-upper
+    solve-lower
+    solve-bounds
+    independent-value
+    exact-check-upper
+    exact-check-lower)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; The dual objective, evaluated exactly (doubles) from any prices
+    ;; ------------------------------------------------------------------
+
+    (defun %row-max-minus (row v)
+      (let
+        loop
+        ((cs row) (vs v) (best -inf.0))
+        (if (null? cs) best (loop (cdr cs) (cdr vs) (max best (- (car cs) (car vs)))))))
+
+    ;; U(v) = (1/N) sum_n max_j (c_nj - v_j) + sum_j p_j v_j.
+    (defun dual-value (costs probs v)
+      (+
+        (/ (foldl (lambda (acc row) (+ acc (%row-max-minus row v))) 0.0 costs) (length costs))
+        (foldl + 0.0 (map2 * probs v))))
+
+    ;; CVA with exposure and default independent: sum_nj (1/N) p_j c_nj.
+    (defun independent-value (costs probs)
+      (/
+        (foldl (lambda (acc row) (+ acc (foldl + 0.0 (map2 * row probs)))) 0.0 costs)
+        (length costs)))
+
+    ;; ------------------------------------------------------------------
+    ;; Sinkhorn (torch)
+    ;; ------------------------------------------------------------------
+
+    (defun %flatten (xs) (if (and (pair? xs) (pair? (car xs))) (foldl append '() xs) xs))
+
+    (defun %max-abs (costs)
+      (foldl (lambda (acc row) (foldl (lambda (m c) (max m (abs c))) acc row)) 0.0 costs))
+
+    ;; Temperatures for epsilon-scaling, relative to the cost scale, and
+    ;; sweeps per temperature. Measured on CP-17 at 200 x 61: 40 sweeps
+    ;; leave a 2% gap; this schedule closes it to about 0.01% in ~1 s.
+    (define default-taus (list 1.0 0.3 0.1 0.03 0.01 0.003 0.001 0.0003 0.0001 0.00003 0.00001))
+    (define default-sweeps 150)
+
+    ;; Prices v (a list, in cost units), the feasible witness coupling
+    ;; 'plan (an N x M tensor) and its value 'witness.
+    (defun sinkhorn-prices (costs probs . opts)
+      (let* ((taus (if (pair? opts) (car opts) default-taus))
+             (sweeps (if (and (pair? opts) (pair? (cdr opts))) (car (cdr opts)) default-sweeps))
+             (n (length costs))
+             (m (length probs))
+             (scale (let ((s (%max-abs costs))) (if (> s 0.0) s 1.0)))
+             (c (reshape (from-list (map (lambda (x) (/ x scale)) (%flatten costs))) (list n m)))
+             (p (reshape (from-list probs) (list 1 m)))
+             (log-p (tlog p))
+             (ones-n (t/ (ones (list 1 n)) (tensor (* 1.0 n))))
+             (tiny (tensor 1e-30)))
+        (let
+          stages
+          ((ts taus) (v (zeros (list 1 m))) (s #f))
+          (if (null? ts)
+            (let* ((pi (t/ s (tensor (* 1.0 n)))) (witness (round-to-coupling pi p n m)))
+              (hash-map
+                'v
+                (map (lambda (x) (* x scale)) (%flatten (to-list v)))
+                'witness
+                (* scale (item (tsum (t* witness c))))
+                'plan
+                witness))
+            (let ((tau (tensor (car ts))))
+              (let
+                sweep
+                ((k 0) (v v) (s s))
+                (if (= k sweeps)
+                  (stages (cdr ts) v s)
+                  (let* ((s2 (softmax (t/ (t- c v) tau) 1)) (col (matmul ones-n s2)))
+                    (sweep (+ k 1) (t+ v (t* tau (t- (tlog (t+ col tiny)) log-p))) s2)))))))))
+
+    ;; Make a nonnegative plan with row sums 1/N exactly feasible for column
+    ;; sums p: scale over-full columns down, then add the rank-one fill
+    ;; r q' / sum(r) from the row and column shortfalls.
+    (defun round-to-coupling (pi p n m)
+      (let* ((ones-m (ones (list m 1)))
+             (ones-row (ones (list 1 n)))
+             (col (matmul ones-row pi))
+             (x (t/ p (t+ col (tensor 1e-30))))
+             (shrink (t- x (relu (t- x (tensor 1.0)))))
+             (pi1 (t* pi shrink))
+             (r (t- (t/ (ones (list n 1)) (tensor (* 1.0 n))) (matmul pi1 ones-m)))
+             (q (t- p (matmul ones-row pi1)))
+             (r-mass (item (tsum r))))
+        (if (<= r-mass 0.0) pi1 (t+ pi1 (t/ (matmul r q) (tensor r-mass))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Bounds
+    ;; ------------------------------------------------------------------
+
+    ;; U is unchanged when every price moves by the same amount (the
+    ;; probabilities sum to 1), so Sinkhorn lets the level drift. Centre the
+    ;; prices on their median: that minimises sum_j |v_j|, the rounding term
+    ;; of the exact check, and keeps the certificate integers small.
+    (defun %centre (v)
+      (let* ((sorted (sort < v)) (n (length v)) (mid (list-ref sorted (/ (- n (remainder n 2)) 2))))
+        (map (lambda (x) (- x mid)) v)))
+
+    ;; 'bound U, 'v prices, 'witness attainable value, 'gap U - witness.
+    ;; Optional: temperatures and sweeps for sinkhorn-prices. Tightness is
+    ;; sweeps against paths (CP-17, 61 buckets, defaults): gap 0.02% at 200
+    ;; paths, 0.46% at 500 (~1 s), 1.2% at 1 000 (~4.5 s; 400 sweeps give
+    ;; 0.28% in ~12 s). Polyak subgradient steps were tried and did not
+    ;; tighten it: the witness target sits below the optimum.
+    (defun solve-upper (costs probs . opts)
+      (let* ((sk (apply sinkhorn-prices costs probs opts))
+             (witness (hash-map-ref sk 'witness))
+             (v (%centre (hash-map-ref sk 'v)))
+             (bound (dual-value costs probs v)))
+        (hash-map 'bound bound 'v v 'witness witness 'gap (- bound witness))))
+
+    ;; Lower bound: the upper bound of -c, negated. 'v are the prices w of
+    ;; L(w) = (1/N) sum_n min_j (c_nj - w_j) + sum_j p_j w_j.
+    (defun solve-lower (costs probs . opts)
+      (let ((up (apply solve-upper (map (lambda (row) (map - row)) costs) probs opts)))
+        (hash-map
+          'bound
+          (- 0.0 (hash-map-ref up 'bound))
+          'v
+          (map - (hash-map-ref up 'v))
+          'witness
+          (- 0.0 (hash-map-ref up 'witness))
+          'gap
+          (hash-map-ref up 'gap))))
+
+    ;; Both bounds for bound-inputs, plus the independent CVA between them.
+    (defun solve-bounds (inputs . opts)
+      (let ((costs (hash-map-ref inputs 'cost)) (probs (hash-map-ref inputs 'p)))
+        (hash-map
+          'upper
+          (apply solve-upper costs probs opts)
+          'lower
+          (apply solve-lower costs probs opts)
+          'independent
+          (independent-value costs probs))))
+
+    ;; ------------------------------------------------------------------
+    ;; Exact re-check (integers: cents and P_j / D)
+    ;; ------------------------------------------------------------------
+
+    ;; Prices in dollars to whole cents (exactly).
+    (defun %price-cents (v) (map (lambda (x) (exact (round (* 100.0 x)))) v))
+
+    ;; Integer certificate check. Recomputes e_n = pick_j (c_nj - w_j) for
+    ;; pick = max (upper) or min (lower) exactly, then the exact sums. The
+    ;; bound in dollars for marginals P/D is sum_e / (100 N) + sum_pw /
+    ;; (100 D); for the true probabilities (within 1/D) widen it by
+    ;; sum_j |w_j| / (100 D). Returns the exact integers and float views.
+    (defun %exact-check (cost-cents big-p d w-cents pick upper?)
+      (let* ((n (length cost-cents))
+             (sum-e
+               (foldl
+                 (lambda (acc row)
+                   (+
+                     acc
+                     (let
+                       loop
+                       ((cs (cdr row)) (ws (cdr w-cents)) (best (- (car row) (car w-cents))))
+                       (if (null? cs)
+                         best
+                         (loop (cdr cs) (cdr ws) (pick best (- (car cs) (car ws))))))))
+                 0
+                 cost-cents))
+             (sum-pw (foldl + 0 (map2 * big-p w-cents)))
+             (abs-w (foldl + 0 (map abs w-cents)))
+             (p-ok (= d (foldl + 0 big-p)))
+             (ints (cons sum-e (cons sum-pw (cons abs-w (append big-p w-cents)))))
+             (exact-ok
+               (and
+                 p-ok
+                 (let
+                   loop
+                   ((xs ints))
+                   (or (null? xs) (and (exact-integer? (car xs)) (loop (cdr xs)))))))
+             (core (+ (/ sum-e (* 100.0 n)) (/ sum-pw (* 100.0 d))))
+             (slack (/ abs-w (* 100.0 d))))
+        (hash-map
+          'ok
+          exact-ok
+          'sum-e
+          sum-e
+          'sum-pw
+          sum-pw
+          'abs-w
+          abs-w
+          'n
+          n
+          'd
+          d
+          'bound-p
+          core
+          'bound
+          (if upper? (+ core slack) (- core slack)))))
+
+    (defun exact-check-upper (inputs encoded upper)
+      (%exact-check
+        (hash-map-ref encoded 'cost-up)
+        (hash-map-ref inputs 'P)
+        (hash-map-ref inputs 'd)
+        (%price-cents (hash-map-ref upper 'v))
+        max
+        #t))
+
+    (defun exact-check-lower (inputs encoded lower)
+      (%exact-check
+        (hash-map-ref encoded 'cost-down)
+        (hash-map-ref inputs 'P)
+        (hash-map-ref inputs 'd)
+        (%price-cents (hash-map-ref lower 'v))
+        min
+        #f))))

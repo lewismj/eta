@@ -1,0 +1,33 @@
+;;; book/format.eta -- Number formatting shared by the workbench tabs.
+
+(module book.format
+  (import std.core)
+  (export usd fixed pct)
+  (begin
+
+    ;; Whole dollars with thousands separators: "$16,860".
+    (defun usd (x)
+      (let* ((n (exact (round x)))
+             (digits (number->string (abs n)))
+             (grouped
+               (let
+                 loop
+                 ((i (string-length digits)) (acc ""))
+                 (if (<= i 3)
+                   (string-append (substring digits 0 i) acc)
+                   (loop (- i 3) (string-append "," (substring digits (- i 3) i) acc))))))
+        (string-append (if (< n 0) "-$" "$") grouped)))
+
+    ;; Fixed-point text for a number with `d` decimals.
+    (defun fixed (x d)
+      (let* ((scale (let loop ((k 0) (m 1)) (if (= k d) m (loop (+ k 1) (* m 10)))))
+             (n (exact (round (* (abs x) scale))))
+             (whole (exact (floor (/ n scale))))
+             (frac (number->string (- n (* whole scale))))
+             (pad (let loop ((f frac)) (if (< (string-length f) d) (loop (string-append "0" f)) f))))
+        (string-append
+          (if (< x 0) "-" "")
+          (number->string whole)
+          (if (= d 0) "" (string-append "." pad)))))
+
+    (defun pct (x d) (string-append (fixed (* 100.0 x) d) "%"))))
