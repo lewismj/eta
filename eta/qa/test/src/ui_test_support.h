@@ -169,6 +169,11 @@ public:
         return nng_aio_result(aio_) == 0;
     }
 
+    /// Longest wait for the next frame. Apps render on timer ticks, and a
+    /// tick can legitimately take seconds (e.g. refitting a causal model);
+    /// this only has to catch an app that has hung or gone away.
+    static constexpr int kReadTimeoutMs = 10000;
+
     /// Read one complete server frame, or nullopt on error/timeout.
     std::optional<std::string> read_frame() {
         while (true) {
@@ -183,6 +188,7 @@ public:
             char buf[65536];
             nng_iov iov{buf, sizeof buf};
             nng_aio_set_iov(aio_, 1, &iov);
+            nng_aio_set_timeout(aio_, kReadTimeoutMs);
             nng_stream_recv(stream_, aio_);
             nng_aio_wait(aio_);
             if (nng_aio_result(aio_) != 0) return std::nullopt;

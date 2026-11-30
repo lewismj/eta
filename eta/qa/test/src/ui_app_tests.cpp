@@ -139,7 +139,7 @@ public:
     json::Value next_render() {
         for (int i = 0; i < 20; ++i) {
             auto frame = client_->read_frame();
-            BOOST_REQUIRE_MESSAGE(frame.has_value(), "connection closed while waiting for a render");
+            BOOST_REQUIRE_MESSAGE(frame.has_value(), "no frame within the read timeout (app hung, slow or closed) while waiting for a render");
             auto f = decode(*frame);
             const auto& body = f.body();
             const std::string type = body["type"].is_string() ? body["type"].as_string() : "";

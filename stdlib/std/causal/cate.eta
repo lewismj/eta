@@ -352,38 +352,42 @@
     ;; (cate:fit-dr-learner 'x 1 1 1 'x 'x '())
     ;; DR-learner (doubly robust pseudo-outcome regression).
     (defun cate:fit-dr-learner (data y x z reg-spec cls-spec . opts)
+      ;; The design matrix, outcomes and treatment are built once and reused
+      ;; by every fit and prediction; the arms are split from them.
       (let* ((opt-map (%opts->alist opts "cate:fit-dr-learner"))
              (_eps (%opt-ref opt-map 'eps 1e-6))
-             (d1 (filter (lambda (o) (= (%as-binary (%obs-get o x) x) 1.0)) data))
-             (d0 (filter (lambda (o) (= (%as-binary (%obs-get o x) x) 0.0)) data)))
-        (%assert-both-arms d0 d1 "cate:fit-dr-learner")
-        (let* ((mu1-model
-                 (%fit-regressor reg-spec (%design d1 z) (%response d1 y) "cate:fit-dr-learner"))
-               (mu0-model
-                 (%fit-regressor reg-spec (%design d0 z) (%response d0 y) "cate:fit-dr-learner"))
-               (mu1-hat (%predict reg-spec mu1-model (%design data z) "cate:fit-dr-learner"))
-               (mu0-hat (%predict reg-spec mu0-model (%design data z) "cate:fit-dr-learner"))
-               (e-model
-                 (%fit-classifier
-                   cls-spec
-                   (%design data z)
-                   (%response data x)
-                   "cate:fit-dr-learner"))
-               (e-hat (%predict cls-spec e-model (%design data z) "cate:fit-dr-learner"))
+             (xm (%design data z))
+             (ys (%response data y))
+             (xs (map* (lambda (o) (%as-binary (%obs-get o x) x)) data))
+             (arm
+               (lambda (v rows)
+                 (let
+                   loop
+                   ((rs rows) (ts xs) (acc '()))
+                   (cond ((null? rs) (reverse acc))
+                     ((= (car ts) v) (loop (cdr rs) (cdr ts) (cons (car rs) acc)))
+                     (else (loop (cdr rs) (cdr ts) acc))))))
+             (xm1 (arm 1.0 xm))
+             (xm0 (arm 0.0 xm)))
+        (%assert-both-arms xm0 xm1 "cate:fit-dr-learner")
+        (let* ((mu1-model (%fit-regressor reg-spec xm1 (arm 1.0 ys) "cate:fit-dr-learner"))
+               (mu0-model (%fit-regressor reg-spec xm0 (arm 0.0 ys) "cate:fit-dr-learner"))
+               (mu1-hat (%predict reg-spec mu1-model xm "cate:fit-dr-learner"))
+               (mu0-hat (%predict reg-spec mu0-model xm "cate:fit-dr-learner"))
+               (e-model (%fit-classifier cls-spec xm (%response data x) "cate:fit-dr-learner"))
+               (e-hat (%predict cls-spec e-model xm "cate:fit-dr-learner"))
                (phi
                  (%map4
-                   (lambda (obs m1 m0 e)
-                     (let* ((xv (%as-binary (%obs-get obs x) x))
-                            (yv (%obs-get obs y))
-                            (e* (%clip-prob e)))
+                   (lambda (xv yv m1-e0 e)
+                     (let ((m1 (car m1-e0)) (m0 (cdr m1-e0)) (e* (%clip-prob e)))
                        (+
                          (- m1 m0)
                          (- (/ (* xv (- yv m1)) e*) (/ (* (- 1.0 xv) (- yv m0)) (- 1.0 e*))))))
-                   data
-                   mu1-hat
-                   mu0-hat
+                   xs
+                   ys
+                   (%map3 (lambda (m1 m0 _) (cons m1 m0)) mu1-hat mu0-hat mu0-hat)
                    e-hat))
-               (tau (%fit-regressor reg-spec (%design data z) phi "cate:fit-dr-learner")))
+               (tau (%fit-regressor reg-spec xm phi "cate:fit-dr-learner")))
           (%make-model
             'dr-learner
             (list
