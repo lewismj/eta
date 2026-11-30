@@ -1,9 +1,10 @@
 name: Release Bundle
 
+# Releases are built locally and uploaded with scripts/upload-release.cmd,
+# so pushing a tag no longer starts this workflow. Run it by hand (Actions ->
+# Release Bundle -> Run workflow) to build the bundles in CI; from a tag ref
+# it also publishes them to that tag's release.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:

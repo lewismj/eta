@@ -293,17 +293,10 @@ The repository includes `.github/workflows/release.yml` which:
 
 1. Builds release bundles for **Linux x86_64** and **Windows x64**
 2. Uploads them as workflow artifacts (downloadable from the Actions tab)
-3. On tag push (`v*`), creates a **GitHub Release** with both archives
+3. When run on a tag, creates a **GitHub Release** with both archives
 
-To trigger a release:
-
-```bash
-git tag v0.0.2
-git push origin v0.0.2
-```
-
-To test the workflow without tagging, use **Actions → Release Bundle →
-Run workflow** (manual dispatch).
+It runs only by hand (**Actions → Release Bundle → Run workflow**); pushing a
+tag does not start it, because releases are normally built locally (below).
 
 ### Releasing from a local build
 
@@ -323,6 +316,6 @@ pushes the tag, and uploads whichever of the two bundles exist, to the
 existing release (replacing assets of the same name) or by creating it with
 notes generated from the commits. Add `--prerelease` for a pre-release.
 
-Pushing a `v*` tag also starts the **Release Bundle** workflow above, which
-builds in Actions and re-uploads its own bundles to the same release.
+Pushing the tag does not start the **Release Bundle** workflow, so nothing in
+Actions builds or overwrites the bundles.
 
