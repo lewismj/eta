@@ -331,14 +331,23 @@
             hash-map
             "id"
             (%chart-dag-id id)
-            (%chart-dag-present n '(label value format group note))))))
+            (%chart-dag-present n '(label value format group note x y mark badge))))))
+
+    ;; The edge kind written between two nodes, or #f.
+    (defun %chart-dag-arrow-kind (sym)
+      (cond ((eq? sym '->) "directed")
+        ((eq? sym '<->) "bidirected")
+        ((eq? sym '--) "undirected")
+        (else #f)))
 
     ;; Edges: (from to), (from to weight), (from -> to), (from -> to weight),
-    ;; or a hash map / association list with 'from 'to and optional 'weight
-    ;; 'label 'format.
+    ;; (from <-> to) (bidirected), (from -- to) (undirected), or a hash map /
+    ;; association list with 'from 'to and optional 'weight 'label 'format
+    ;; 'kind ("directed", "undirected", "bidirected") and 'tone.
     (defun %chart-dag-edge (e)
       (cond ((and (pair? e) (not (pair? (car e))) (pair? (cdr e)))
-             (let* ((arrow (eq? (car (cdr e)) '->)) (rest (if arrow (cdr (cdr e)) (cdr e))))
+             (let* ((kind (and (symbol? (car (cdr e))) (%chart-dag-arrow-kind (car (cdr e)))))
+                    (rest (if kind (cdr (cdr e)) (cdr e))))
                (unless (pair? rest) (error "chart:dag: edge needs a target" e))
                (apply
                  hash-map
@@ -346,7 +355,9 @@
                  (%chart-dag-id (car e))
                  "to"
                  (%chart-dag-id (car rest))
-                 (if (pair? (cdr rest)) (list "weight" (car (cdr rest))) '()))))
+                 (append
+                   (if (and kind (not (equal? kind "directed"))) (list "kind" kind) '())
+                   (if (pair? (cdr rest)) (list "weight" (car (cdr rest))) '())))))
         ((or (hash-map? e) (pair? e))
          (let ((from (%chart-dag-field e 'from)) (to (%chart-dag-field e 'to)))
            (unless (and from to) (error "chart:dag: edge needs 'from and 'to" e))
@@ -356,7 +367,7 @@
              (%chart-dag-id from)
              "to"
              (%chart-dag-id to)
-             (%chart-dag-present e '(weight label format)))))
+             (%chart-dag-present e '(weight label format kind tone)))))
         (else (error "chart:dag: bad edge" e))))
 
     ;;@doc (chart:dag nodes edges . props)
@@ -365,12 +376,23 @@
     ;; A causal graph (directed, acyclic), laid out left to right in layers.
     ;; `nodes` are ids, or hash maps / association lists with 'id and
     ;; optional 'label, 'value (number or string), 'format, 'group
-    ;; ("driver", "latent", "control", "outcome") and 'note (tooltip).
-    ;; `edges` are (from to), (from -> to [weight]) or maps with 'from 'to
-    ;; and optional 'weight (signed strength: colour and thickness), 'label
-    ;; and 'format. Props: 'title, 'subtitle, 'height, 'flex, 'selected (node id),
-    ;; 'selectable (list of ids), 'on-select (called with the node id).
-    ;; When values change, a pulse travels downstream from the moved nodes.
+    ;; ("driver", "latent", "control", "outcome"), 'note (tooltip), 'x and
+    ;; 'y (pinned position, 0..1 across and down; when every node has one
+    ;; the graph is drawn there instead of in layers), 'mark ("conditioned",
+    ;; "intervened") and 'badge (a short pill above the node).
+    ;; `edges` are (from to), (from -> to [weight]), (from <-> to),
+    ;; (from -- to) or maps with 'from 'to and optional 'weight (signed
+    ;; strength: colour and thickness), 'label, 'format, 'kind ("directed",
+    ;; "undirected", "bidirected"; only directed edges must be acyclic) and
+    ;; 'tone ("open", "blocked", "causal", "removed", "muted": path display).
+    ;; Props: 'title, 'subtitle, 'height, 'flex, 'selected (node id),
+    ;; 'selectable (list of ids), 'selected-edge ("a->b"), 'arrows (#t to
+    ;; draw arrowheads on a layered graph; pinned and mixed graphs always
+    ;; have them), 'on-select (called with the node id), 'on-edge (called
+    ;; with from and to when an edge is clicked) and 'on-connect (called
+    ;; with from and to when a node is dragged onto another).
+    ;; When values change, a pulse travels downstream from the moved nodes;
+    ;; when the graph changes, nodes glide to their new places.
     ;;@example
     ;; (chart:dag '("oil" "hazard") '(("oil" -> "hazard" 2.9)))
     (defun chart:dag (nodes edges . opts)
@@ -378,7 +400,18 @@
              (ids (map (lambda (n) (hash-map-ref n "id")) ns))
              (es (map %chart-dag-edge edges))
              (selectable (%chart-opt opts 'selectable #f))
-             (on-select (%chart-opt opts 'on-select #f)))
+             (on-select (%chart-opt opts 'on-select #f))
+             (on-edge (%chart-opt opts 'on-edge #f))
+             (on-connect (%chart-opt opts 'on-connect #f))
+             ;; (f from to) as an event handler, for known node ids only.
+             (pair-handler
+               (lambda (f)
+                 (and
+                   f
+                   (lambda (ev)
+                     (let ((from (ui:event-ref ev "from" #f)) (to (ui:event-ref ev "to" #f)))
+                       (when (and (string? from) (string? to) (member from ids) (member to ids))
+                         (f from to))))))))
         (for-each
           (lambda (e)
             (unless (and (member (hash-map-ref e "from") ids) (member (hash-map-ref e "to") ids))
@@ -402,4 +435,8 @@
             (lambda (ev)
               (let ((id (ui:event-ref ev "id" #f)))
                 (when (and (string? id) (member id ids)) (on-select id)))))
-          (%chart-without opts '(selectable on-select)))))))
+          'on-edge
+          (pair-handler on-edge)
+          'on-connect
+          (pair-handler on-connect)
+          (%chart-without opts '(selectable on-select on-edge on-connect)))))))

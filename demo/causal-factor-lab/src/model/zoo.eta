@@ -1,0 +1,139 @@
+;;; model/zoo.eta -- Specification search and the factor zoo.
+;;;
+;;; Specification curve: every subset of the candidate controls is a
+;;; regression a researcher could have run. Each gets its population
+;;; coefficient, its Fama-MacBeth premium over the simulated panel, a
+;;; t-statistic, and a verdict from the back-door criterion. Only the
+;;; valid ones estimate the causal effect; the rest scatter around it,
+;;; often "significantly", sometimes with the wrong sign.
+;;;
+;;; Multiple testing: a researcher who tries K strategies and reports the
+;;; best is reporting the maximum of K Sharpe ratios. Under the null of no
+;;; skill, that maximum is roughly (Bailey and Lopez de Prado, 2014)
+;;;     E[max SR] = sqrt(V[SR]) ((1 - g) Z^-1(1 - 1/K) + g Z^-1(1 - 1/(K e)))
+;;; with g the Euler-Mascheroni constant. The deflated Sharpe ratio is the
+;;; probability that the observed SR beats that benchmark, allowing for
+;;; the track record's length T, skewness and kurtosis:
+;;;     DSR = Z((SR - SR0) sqrt(T - 1) / sqrt(1 - skew SR + (kurt - 1)/4 SR^2))
+;;; (SR per period). The zoo below simulates K null factors to show both.
+
+(module model.zoo
+  (import std.core std.collections std.stats model.graph model.linalg model.rng)
+  (export subsets
+    spec-name
+    trials-new
+    trials-step
+    trials-done?
+    trials-count
+    trials-target
+    trials-sharpes
+    trials-best
+    expected-max-sharpe
+    deflated-sharpe
+    moments)
+  (begin
+
+    ;; All subsets of xs, smallest first.
+    (defun subsets (xs)
+      (let ((all
+              (foldl
+                (lambda (acc x) (append acc (map (lambda (s) (append s (list x))) acc)))
+                (list '())
+                xs)))
+        (sort (lambda (a b) (< (length a) (length b))) all)))
+
+    ;; "none", "illiq + quality"
+    (defun spec-name (g controls)
+      (if (null? controls)
+        "no controls"
+        (foldl
+          (lambda (acc c) (string-append acc " + " (node-label g c)))
+          (node-label g (car controls))
+          (cdr controls))))
+
+    ;; Mean, standard deviation, skewness and (non-excess) kurtosis.
+    (defun moments (xs)
+      (let* ((n (length xs)) (m (vec-mean xs)) (sd (vec-sd xs)))
+        (if (or (< n 3) (= sd 0.0))
+          (hash-map 'mean m 'sd sd 'skew 0.0 'kurt 3.0)
+          (let ((z (map (lambda (x) (/ (- x m) sd)) xs)))
+            (hash-map
+              'mean
+              m
+              'sd
+              sd
+              'skew
+              (/ (foldl (lambda (acc v) (+ acc (* v v v))) 0.0 z) n)
+              'kurt
+              (/ (foldl (lambda (acc v) (+ acc (* v v v v))) 0.0 z) n))))))
+
+    (define euler-gamma 0.5772156649015329)
+
+    ;; Expected maximum of k Sharpe ratios with variance v under the null
+    ;; (same units as the ratios); 0 for a single trial.
+    (defun expected-max-sharpe (k v)
+      (if (<= k 1)
+        0.0
+        (*
+          (sqrt v)
+          (+
+            (* (- 1.0 euler-gamma) (stats:normal-quantile (- 1.0 (/ 1.0 k))))
+            (* euler-gamma (stats:normal-quantile (- 1.0 (/ 1.0 (* k 2.718281828459045)))))))))
+
+    ;; Probability that a per-period Sharpe ratio `sr` over `t` periods,
+    ;; with the given skewness and kurtosis, exceeds the benchmark `sr0`.
+    (defun deflated-sharpe (sr sr0 t-obs skew kurt)
+      (let ((den (- (+ 1.0 (* (/ (- kurt 1.0) 4.0) sr sr)) (* skew sr))))
+        (normal-cdf (/ (* (- sr sr0) (sqrt (- t-obs 1))) (sqrt (max 1e-9 den))))))
+
+    ;; ------------------------------------------------------------------
+    ;; K null factors: each a T-month series of N(0, sd^2) premia, the
+    ;; same noise as a real factor's monthly premium but no effect. Built a
+    ;; few trials per tick.
+    ;; ------------------------------------------------------------------
+
+    (defun trials-new (seed target months sd)
+      (hash-map 'rng (rng-new seed) 'target target 'months months 'sd sd 'sharpes '() 'best #f))
+
+    (defun trials-done? (z) (>= (length (hash-map-ref z 'sharpes)) (hash-map-ref z 'target)))
+    (defun trials-count (z) (length (hash-map-ref z 'sharpes)))
+    (defun trials-target (z) (hash-map-ref z 'target))
+
+    ;; Monthly Sharpe ratios of the trials so far.
+    (defun trials-sharpes (z) (hash-map-ref z 'sharpes))
+
+    ;; The best trial so far: hash map with 'sharpe (monthly) 'skew 'kurt.
+    (defun trials-best (z) (hash-map-ref z 'best))
+
+    (defun trials-step (z k)
+      (let ((rng (hash-map-ref z 'rng))
+            (months (hash-map-ref z 'months))
+            (sd (hash-map-ref z 'sd))
+            (todo (min k (- (hash-map-ref z 'target) (trials-count z)))))
+        (let
+          loop
+          ((i 0) (z z))
+          (if (>= i todo)
+            z
+            (let* ((xs (map (lambda (_) (* sd (rng-normal! rng))) (iota months)))
+                   (mo (moments xs))
+                   (sr
+                     (if (> (hash-map-ref mo 'sd) 0.0)
+                       (/ (hash-map-ref mo 'mean) (hash-map-ref mo 'sd))
+                       0.0))
+                   (best (hash-map-ref z 'best))
+                   (z2 (hash-map-assoc z 'sharpes (cons sr (hash-map-ref z 'sharpes)))))
+              (loop
+                (+ i 1)
+                (if (or (not best) (> sr (hash-map-ref best 'sharpe)))
+                  (hash-map-assoc
+                    z2
+                    'best
+                    (hash-map
+                      'sharpe
+                      sr
+                      'skew
+                      (hash-map-ref mo 'skew)
+                      'kurt
+                      (hash-map-ref mo 'kurt)))
+                  z2)))))))))

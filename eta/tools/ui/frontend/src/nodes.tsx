@@ -1,4 +1,4 @@
-import { Component, For, JSX, Show } from 'solid-js';
+import { Component, For, JSX, Show, createEffect } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import type { UiNode } from './model';
 import { emitHandler, isHandler, str } from './model';
@@ -10,6 +10,7 @@ import { Dag } from './chart/Dag';
 import { FileButton, Slider, Select, Toggle } from './inputs';
 import { Table } from './Table';
 import { InfoButton, hasInfo } from './info';
+import { renderMarkdown, typesetMath } from './markdown';
 
 type NodeProps = { node: UiNode };
 
@@ -125,6 +126,60 @@ const Text: Component<NodeProps> = (props) => (
   </p>
 );
 
+/**
+ * Markdown in the page (the same dialect as panel help, with $...$ and
+ * $$...$$ maths), for live explanations such as a derived formula.
+ * 'tone "critical" | "good" | "warning" tints its left rule.
+ */
+export const Markdown: Component<NodeProps> = (props) => {
+  let el!: HTMLDivElement;
+  createEffect(() => {
+    el.innerHTML = renderMarkdown(str(props.node.p.text));
+    void typesetMath(el);
+  });
+  const tone = () => str(props.node.p.tone);
+  return <div class={`markdown inline-markdown${tone() ? ` tone-${tone()}` : ''}`} style={boxStyle(props.node.p)} ref={el} />;
+};
+
+/**
+ * Progress of a computation: 'label, 'value (0..1, or none for "working"),
+ * 'detail (e.g. "140 / 240 months - 6 actors"), 'tone "critical" on failure.
+ * A finished bar (value 1) settles to a quiet full track.
+ */
+export const Progress: Component<NodeProps> = (props) => {
+  const value = () => {
+    const v = props.node.p.value;
+    return typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null;
+  };
+  const cls = () =>
+    [
+      'progress',
+      value() === null ? 'indeterminate' : '',
+      value() === 1 ? 'complete' : '',
+      props.node.p.tone === 'critical' ? 'critical' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  return (
+    <div class={cls()} style={boxStyle(props.node.p)}>
+      <div class="progress-head">
+        <span class="progress-label">{str(props.node.p.label)}</span>
+        <span class="progress-detail num">{str(props.node.p.detail)}</span>
+      </div>
+      <div
+        class="progress-track"
+        role="progressbar"
+        aria-label={str(props.node.p.label)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={value() === null ? undefined : Math.round(value()! * 100)}
+      >
+        <div class="progress-fill" style={{ width: value() === null ? '35%' : `${value()! * 100}%` }} />
+      </div>
+    </div>
+  );
+};
+
 const Stat: Component<NodeProps> = (props) => (
   <div class="stat">
     <span class="stat-label">{str(props.node.p.label)}</span>
@@ -176,6 +231,8 @@ const registry: Record<string, Component<NodeProps>> = {
   card: Panel,
   heading: Heading,
   text: Text,
+  markdown: Markdown,
+  progress: Progress,
   stat: Stat,
   kv: Kv,
   button: Button,

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DAG_GAP_MIN, cascade, labelLines, edgeGeometry, edgeSign, edgeWidth, flowSeconds, focusSet, layoutDag, maxAbsWeight, numericValues,
-  orderColumns, parseDag, rankNodes, topoOrder, validateDag,
+  DAG_GAP_MIN, arrowHead, boxExit, cascade, labelLines, edgeGeometry, edgeSign, edgeWidth, flowSeconds, focusSet,
+  freeEdgeGeometry, layoutDag, layoutEdge, maxAbsWeight, numericValues, orderColumns, parseDag, pinned, rankNodes, topoOrder,
+  tweenPositions, validateDag,
 } from './dagModel';
 
 // The WWR mechanism: drivers -> hazard -> default -> cva, factor -> {default, exposure}.
@@ -32,7 +33,10 @@ describe('parseDag', () => {
   it('reads nodes, edges and defaults', () => {
     const d = parseDag(wwr);
     expect(d.nodes).toHaveLength(7);
-    expect(d.nodes[3]).toEqual({ id: 'factor', label: 'Systemic factor', value: null, format: 'num', group: 'latent', note: '' });
+    expect(d.nodes[3]).toEqual({
+      id: 'factor', label: 'Systemic factor', value: null, format: 'num', group: 'latent', note: '',
+      x: null, y: null, mark: '', badge: '',
+    });
     expect(d.edges[0]).toMatchObject({ key: 'oil->hazard', weight: 2.91, label: 'β', format: 'num' });
     expect(d.edges[2].weight).toBeNull();
     expect(d.selected).toBe('oil');
@@ -190,5 +194,94 @@ describe('labelLines', () => {
     expect(labelLines('DEFAULT BY 5Y', 70)).toEqual(['DEFAULT', 'BY 5Y']);
     expect(labelLines('EE | DEFAULT', 60)).toEqual(['EE |', 'DEFAULT']);
     expect(labelLines('SUPERCALIFRAGILISTIC', 40)).toEqual(['SUPERCALIFRAGILISTIC']);
+  });
+});
+
+describe('editing extensions', () => {
+  const mixed = {
+    nodes: [
+      { id: 'a', x: 0, y: 0.5, mark: 'conditioned', badge: 'Z' },
+      { id: 'b', x: 0.5, y: 0 },
+      { id: 'c', x: 1, y: 0.5 },
+    ],
+    edges: [
+      { from: 'a', to: 'b' },
+      { from: 'b', to: 'c', kind: 'undirected', tone: 'open' },
+      { from: 'a', to: 'c', kind: 'bidirected' },
+    ],
+    'selected-edge': 'a->b',
+  };
+
+  it('reads positions, marks, badges, edge kinds, tones and the selected edge', () => {
+    const d = parseDag(mixed);
+    expect(d.nodes[0]).toMatchObject({ x: 0, y: 0.5, mark: 'conditioned', badge: 'Z' });
+    expect(d.edges.map((e) => e.key)).toEqual(['a->b', 'b--c', 'a<->c']);
+    expect(d.edges[1]).toMatchObject({ kind: 'undirected', tone: 'open' });
+    expect(d.selectedEdge).toBe('a->b');
+    expect(pinned(d.nodes)).toBe(true);
+    expect(d.arrows).toBe(true);
+    expect(parseDag(wwr).arrows).toBe(false);
+    expect(parseDag({ ...wwr, arrows: true }).arrows).toBe(true);
+  });
+
+  it('only directed edges count for cycles, ranks and paths', () => {
+    // a -- b plus b -> a is not a cycle; nor is a <-> b with a -> b.
+    const d = parseDag({ nodes: ['a', 'b'], edges: [{ from: 'a', to: 'b', kind: 'undirected' }, { from: 'b', to: 'a' }] });
+    expect(validateDag(d)).toBeNull();
+    expect(topoOrder(d)).toEqual(['b', 'a']);
+    expect(rankNodes(parseDag(mixed)).get('c')).toBe(1); // no directed edges: a sink
+    expect(focusSet(parseDag(mixed), 'b').edges.has('b--c')).toBe(false);
+  });
+
+  it('treats an undirected edge as the same edge both ways round', () => {
+    const d = parseDag({
+      nodes: ['a', 'b'],
+      edges: [{ from: 'a', to: 'b', kind: 'undirected' }, { from: 'b', to: 'a', kind: 'undirected' }],
+    });
+    expect(validateDag(d)).toMatch(/duplicate edge/);
+  });
+
+  it('places pinned nodes inside the area, whole', () => {
+    const d = parseDag(mixed);
+    const L = layoutDag(d, rankNodes(d), 600, 300);
+    expect(L.pinned).toBe(true);
+    const a = L.pos.get('a')!;
+    const c = L.pos.get('c')!;
+    expect(a.x - L.nodeW / 2).toBeGreaterThanOrEqual(8);
+    expect(c.x + L.nodeW / 2).toBeLessThanOrEqual(592);
+    expect(a.y).toBe(c.y);
+    // Room for the badge above the top row.
+    expect(L.pos.get('b')!.y - L.nodeH / 2).toBeGreaterThanOrEqual(20);
+  });
+
+  it('clips free edges at node borders and points arrows at the target', () => {
+    expect(boxExit({ x: 0, y: 0 }, 1, 0, 100, 40)).toEqual({ x: 50, y: 0 });
+    expect(boxExit({ x: 0, y: 0 }, 0, -1, 100, 40)).toEqual({ x: 0, y: -20 });
+    const g = freeEdgeGeometry({ x: 0, y: 0 }, { x: 300, y: 0 }, 100, 40, 0);
+    expect(g.d).toBe('M53,0 Q150,0 247,0');
+    expect(g.end).toEqual({ x: 247, y: 0 });
+    expect(g.endDir.x).toBeCloseTo(1);
+    expect(g.startDir.x).toBeCloseTo(-1);
+    expect(arrowHead({ x: 10, y: 0 }, { x: 1, y: 0 }, 8)).toBe('M10,0 L2,4.4 L2,-4.4 Z');
+  });
+
+  it('uses the left-to-right cubic only for directed edges that run forwards', () => {
+    const d = parseDag(wwr);
+    const L = layoutDag(d, rankNodes(d), 800, 300);
+    expect(layoutEdge(d.edges[0], L)!.d).toMatch(/ C/);
+    const back = { ...d.edges[0], from: d.edges[0].to, to: d.edges[0].from };
+    expect(layoutEdge(back, L)!.d).toMatch(/ Q/);
+    expect(layoutEdge({ ...d.edges[0], kind: 'bidirected' }, L)!.d).toMatch(/ Q/);
+  });
+
+  it('tweens positions and starts new nodes at their targets', () => {
+    const a = new Map([['p', { x: 0, y: 0 }]]);
+    const b = new Map([
+      ['p', { x: 100, y: 50 }],
+      ['q', { x: 7, y: 7 }],
+    ]);
+    const mid = tweenPositions(a, b, 0.5);
+    expect(mid.get('p')).toEqual({ x: 50, y: 25 });
+    expect(mid.get('q')).toEqual({ x: 7, y: 7 });
   });
 });

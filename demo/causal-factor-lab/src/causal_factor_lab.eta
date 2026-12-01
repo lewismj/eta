@@ -1,0 +1,100 @@
+;;; causal_factor_lab.eta -- Causal factor investing, hands on.
+;;;
+;;; A factor premium is a causal claim: tilting a portfolio towards value
+;;; earns a return because value causes it. A regression only measures an
+;;; association, and which association depends on what it controls for.
+;;; Lopez de Prado (Causal Factor Investing, 2023) argues that the factor
+;;; literature mostly skips the causal graph, so confounders and colliders
+;;; go unchecked and estimated premia can be biased or even of the wrong
+;;; sign; and that searching many specifications makes any backtest look
+;;; good. The lab makes each point something to click:
+;;;
+;;;   Causal graph    draw the mechanism, choose the regression, see every
+;;;                   path, the bias, the proof, and twenty years of backtest
+;;;   Specification   every regression at once, and what a search over
+;;;     zoo           many strategies does to a Sharpe ratio (deflated)
+;;;   Discovery       the PC algorithm learning the graph from data
+;;;   Logic           the graphs data cannot tell apart, theory as
+;;;                   constraints (CLP(B)), and the premium each implies
+;;;   Under the hood  the code behind it all, down to std.causal, with a
+;;;                   call graph; and the actors doing the work
+;;;
+;;; Heavy computation (twenty years of months, every specification, the
+;;; zoo's null factors, PC's data, indexing the sources) runs on a pool of
+;;; worker actors in parallel (app/pool.eta); every panel that waits on it
+;;; shows its progress.
+;;;
+;;; The graph is the data-generating model throughout: edit it in the first
+;;; tab and every other tab follows.
+;;;
+;;; Run (from this folder):  eta run
+;;;   or from the repository: etai --path stdlib demo/causal-factor-lab/src/causal_factor_lab.eta
+;;; ETA_UI=window opens a standalone window instead of the browser.
+
+(module causal_factor_lab
+  (import std.core
+    std.ui
+    app.state
+    app.pool
+    tabs.graph
+    tabs.zoo
+    tabs.discovery
+    tabs.logic
+    tabs.source)
+  (begin
+
+    (define tabs
+      (list
+        (cons "graph" "Causal graph")
+        (cons "zoo" "Specification zoo")
+        (cons "discovery" "Discovery")
+        (cons "logic" "Logic")
+        (cons "source" "Under the hood")))
+
+    (define state
+      (apply
+        ui:state
+        (append
+          (list 'tab "graph" 'results 0)
+          shared-state
+          graph-state
+          zoo-state
+          discovery-state
+          logic-state
+          source-state)))
+
+    (defun tab-view (s)
+      (let ((t1 (ui:get s 'tab)))
+        (cond ((equal? t1 "zoo") (zoo-view s))
+          ((equal? t1 "discovery") (discovery-view s))
+          ((equal? t1 "logic") (logic-view s))
+          ((equal? t1 "source") (source-view s))
+          (else (graph-view s)))))
+
+    (defun view (s)
+      (ui:window
+        "Causal factor lab"
+        'id
+        "eta.demo.causal-factor-lab"
+        'window-width
+        1760
+        'window-height
+        1000
+        (ui:tabs
+          tabs
+          'value
+          (ui:get s 'tab)
+          'on-change
+          (lambda (v) (ui:set! s 'tab v))
+          (tab-view s))))
+
+    ;; Background work carries on whichever tab is on screen. The worker
+    ;; actors (app/pool.eta) do the heavy lifting in parallel; each tick
+    ;; collects what they finished, then each tab files its results.
+    (defun tick! (s)
+      (when (> (pool-poll!) 0) (ui:update! s 'results (lambda (n) (+ n 1))))
+      (graph-tick! s)
+      (zoo-tick! s)
+      (discovery-tick! s))
+
+    (ui:run view state 'on-tick tick! 'tick-ms 100)))

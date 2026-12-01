@@ -12,6 +12,8 @@
  * "$5 and $10" stay text; write \$ for a literal dollar.
  */
 
+import { highlightEta } from './highlight';
+
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -74,9 +76,15 @@ export function renderMarkdown(src: string): string {
     }
     if (t.startsWith('```')) {
       flush();
+      const lang = t.slice(3).trim().toLowerCase();
       const body: string[] = [];
       while (++i < lines.length && !lines[i].trim().startsWith('```')) body.push(lines[i]);
-      out.push(`<pre><code>${escapeHtml(body.join('\n'))}</code></pre>`);
+      // Eta (and Scheme) blocks are highlighted as in the info drawer's Code tab.
+      out.push(
+        lang === 'eta' || lang === 'scheme'
+          ? `<pre class="code"><code>${highlightEta(body.join('\n'))}</code></pre>`
+          : `<pre><code>${escapeHtml(body.join('\n'))}</code></pre>`,
+      );
       continue;
     }
     if (t.startsWith('$$')) {

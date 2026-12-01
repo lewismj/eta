@@ -1204,6 +1204,157 @@ body {
   opacity: 0.22;
 }
 
+/* Arrowheads, and edges that are not plain directed edges. */
+.dag-edge .dag-arrow {
+  fill: currentColor;
+  stroke: none;
+  opacity: 0.85;
+}
+.dag-edge.undirected .dag-edge-base {
+  opacity: 0.7;
+  stroke-dasharray: none;
+}
+.dag-edge.bidirected .dag-edge-base {
+  stroke-dasharray: 5 4;
+  opacity: 0.7;
+}
+
+/* Path tones: an open path glows and flows, a blocked one is dashed and dim. */
+.dag-edge.tone-open {
+  color: var(--critical);
+}
+.dag-edge.tone-open .dag-edge-base {
+  opacity: 0.9;
+  filter: drop-shadow(0 0 3px currentColor);
+}
+.dag-edge.tone-causal {
+  color: var(--good);
+}
+.dag-edge.tone-causal .dag-edge-base {
+  opacity: 0.9;
+}
+.dag-edge.tone-blocked {
+  color: var(--text-muted);
+}
+.dag-edge.tone-blocked .dag-edge-base {
+  stroke-dasharray: 2 5;
+  opacity: 0.55;
+}
+.dag-edge.tone-muted {
+  opacity: 0.28;
+}
+.dag-edge.tone-removed {
+  color: var(--critical);
+  animation: dag-removed 1.4s var(--ease-out) forwards;
+}
+.dag-edge.tone-removed .dag-edge-base {
+  stroke-dasharray: 3 4;
+}
+@keyframes dag-removed {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.12;
+  }
+}
+.dag-edges > .dag-edge {
+  animation: dag-enter var(--t-med) var(--ease-out);
+}
+.dag-edges > .dag-edge.tone-removed {
+  animation: dag-removed 1.4s var(--ease-out) forwards;
+}
+@keyframes dag-enter {
+  from {
+    opacity: 0;
+  }
+}
+.dag-edge.selected .dag-edge-base {
+  opacity: 1;
+  filter: drop-shadow(0 0 4px var(--accent));
+}
+.dag-edge-hit {
+  stroke: transparent !important;
+  stroke-width: 14px;
+  fill: none;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.dag-edge.clickable:hover .dag-edge-base {
+  opacity: 1;
+}
+
+/* Node marks: conditioned on (shaded, inner ring), intervened on (do). */
+.dag-ring {
+  fill: none;
+  stroke: none;
+  rx: calc(var(--radius-s) - 2px);
+  pointer-events: none;
+}
+.dag-node.mark-conditioned .dag-box {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+}
+.dag-node.mark-conditioned .dag-ring {
+  stroke: var(--accent);
+  stroke-width: 1px;
+}
+.dag-node.mark-intervened .dag-box {
+  stroke: var(--highlight);
+  stroke-width: 2px;
+}
+.dag-badge rect {
+  fill: var(--surface-raised);
+  stroke: var(--border-strong);
+  rx: 7px;
+}
+.dag-badge text {
+  fill: var(--text-primary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.dag-node.driver .dag-badge rect {
+  fill: var(--dag-driver);
+  stroke: none;
+}
+.dag-node.driver .dag-badge text {
+  fill: var(--accent-ink);
+}
+.dag-node.outcome .dag-badge rect {
+  fill: var(--dag-outcome);
+  stroke: none;
+}
+.dag-node.outcome .dag-badge text {
+  fill: var(--accent-ink);
+}
+.dag-node.mark-conditioned .dag-badge rect {
+  stroke: var(--accent);
+}
+
+/* Drawing a new edge: drag from a node onto another. */
+.dag-area.connectable .dag-node {
+  cursor: grab;
+}
+.dag-area.dragging,
+.dag-area.dragging .dag-node {
+  cursor: grabbing;
+}
+.dag-rubber {
+  stroke: var(--accent);
+  stroke-width: 2px;
+  stroke-dasharray: 5 4;
+  pointer-events: none;
+}
+.dag-rubber.on-target {
+  stroke-dasharray: none;
+}
+.dag-node.drop-target .dag-box,
+.dag-node.drag-source .dag-box {
+  stroke: var(--accent);
+  stroke-width: 2px;
+}
+
 .dag-tip {
   max-width: 280px;
 }
@@ -1219,6 +1370,13 @@ body {
   }
   .dag-delta {
     animation: none;
+  }
+  .dag-edges > .dag-edge {
+    animation: none;
+  }
+  .dag-edges > .dag-edge.tone-removed {
+    animation: none;
+    opacity: 0.12;
   }
 }
 
@@ -1379,6 +1537,94 @@ pre.code {
 .markdown {
   color: var(--text-secondary);
   line-height: 1.55;
+}
+/* ui:progress: a computation under way. */
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-s);
+}
+.progress-label {
+  color: var(--text-secondary);
+}
+.progress-detail {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.progress-track {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width var(--t-med) var(--ease-out);
+}
+.progress.complete .progress-fill {
+  background: var(--good);
+  opacity: 0.7;
+}
+.progress.critical .progress-fill {
+  background: var(--critical);
+}
+.progress.indeterminate .progress-fill {
+  position: absolute;
+  animation: progress-sweep 1.2s var(--ease-out) infinite;
+}
+@keyframes progress-sweep {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress.indeterminate .progress-fill {
+    animation: none;
+    left: 0;
+  }
+}
+
+/* ui:markdown: help-style text inside a panel. */
+.inline-markdown {
+  font-size: var(--fs-m);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inline-markdown > :first-child {
+  margin-top: 0;
+}
+.inline-markdown > :last-child {
+  margin-bottom: 0;
+}
+.inline-markdown.tone-critical,
+.inline-markdown.tone-good,
+.inline-markdown.tone-warning {
+  border-left: 3px solid var(--border-strong);
+  padding-left: 10px;
+}
+.inline-markdown.tone-critical {
+  border-left-color: var(--critical);
+}
+.inline-markdown.tone-good {
+  border-left-color: var(--good);
+}
+.inline-markdown.tone-warning {
+  border-left-color: var(--warning);
 }
 .markdown h2,
 .markdown h3,

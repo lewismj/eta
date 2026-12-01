@@ -1,0 +1,513 @@
+;;; tabs/zoo.eta -- The specification zoo: every regression a researcher
+;;; could have run, and what searching over them does to a Sharpe ratio.
+;;;
+;;; Left: the specification curve. Each point is one choice of controls,
+;;; at the factor premium it estimates over the simulated twenty years
+;;; (Fama-MacBeth, from the Causal graph tab's backtest). Green points
+;;; satisfy the back-door criterion and sit on the true effect; red ones
+;;; do not, and spread out - many of them "significant", some with the
+;;; wrong sign. Click one to make it the regression in the Causal graph tab.
+;;;
+;;; Right: the factor zoo. K null factors (no effect, same noise) are
+;;; backtested and the best is kept, as a researcher who tries K ideas and
+;;; publishes one would. The deflated Sharpe ratio (Bailey and Lopez de
+;;; Prado) asks whether a Sharpe ratio beats what the best of K would show
+;;; by luck: the best null fails, a causal premium passes.
+
+(module tabs.zoo
+  (import std.core
+    std.collections
+    std.ui
+    std.chart
+    app.format
+    app.resources
+    app.state
+    model.graph
+    model.scm
+    model.identify
+    model.panel
+    model.zoo
+    app.pool
+    tabs.graph)
+  (export zoo-state zoo-view zoo-tick!)
+  (begin
+
+    (defun info (name) (help (string-append "zoo/" name)))
+
+    (define panel-source
+      (source-excerpts
+        '(("spec-curve"
+            ("model/zoo.eta" "subsets")
+            ("tabs/zoo.eta" "start-specs!" "spec-curve")
+            ("model/jobs.eta" "%specs"))
+          ("specs"
+            ("model/identify.eta" "backdoor-ok?")
+            ("tabs/zoo.eta" "spec-meta" "spec-rows" "spec-table"))
+          ("search" ("tabs/zoo.eta" "search-panel"))
+          ("zoo"
+            ("model/jobs.eta" "%trials")
+            ("tabs/zoo.eta" "start-trials!" "trials-summary" "zoo-panel"))
+          ("sharpes" ("tabs/zoo.eta" "%histogram" "sharpe-plot"))
+          ("deflated"
+            ("model/zoo.eta" "moments" "expected-max-sharpe" "deflated-sharpe")
+            ("tabs/zoo.eta" "deflated-text")
+            ("std/stats.eta" "stats:normal-quantile")))))
+
+    (defun code (name) (hash-map-ref panel-source name #f))
+
+    (define zoo-state (list 'specs-meta '() 'specs-key #f 'zoo-k 100 'zoo-key #f))
+
+    (define specs-per-job 4)
+    (define trials-per-job 25)
+    (define k-options (list "1" "10" "50" "100" "250" "500" "1000"))
+
+    ;; ------------------------------------------------------------------
+    ;; Specifications: one row per control set. The model side (name,
+    ;; validity, population coefficient) is computed here; the Fama-MacBeth
+    ;; statistics over the twenty simulated years are "specs" jobs for the
+    ;; worker actors, a few specifications each.
+    ;; ------------------------------------------------------------------
+
+    ;; What the rows depend on: the model and its backtest (not the
+    ;; controls currently chosen, so picking a specification keeps them).
+    (defun specs-key (s p)
+      (list
+        (ui:get s 'graph)
+        (ui:get s 'x)
+        (ui:get s 'y)
+        (ui:get s 'latent)
+        (ui:get s 'shift)
+        (panel-months p)))
+
+    (defun spec-meta (s controls id)
+      (let ((g (ui:get s 'graph)) (x (ui:get s 'x)) (y (ui:get s 'y)))
+        (hash-map
+          'id
+          id
+          'name
+          (spec-name g controls)
+          'controls
+          controls
+          'size
+          (length controls)
+          'valid
+          (backdoor-ok? g x y controls)
+          'verdict
+          (if (backdoor-ok? g x y controls) "valid" "biased")
+          'population
+          (or (population-coef g x y controls) 0.0))))
+
+    (defun start-specs! (s p)
+      (let* ((g (ui:get s 'graph))
+             (index (scm-index g))
+             (ix (lambda (v) (cdr (assoc v index))))
+             (sets (subsets (candidate-controls s)))
+             (meta (map2 (lambda (c i) (spec-meta s c i)) sets (iota (length sets))))
+             (entries
+               (map
+                 (lambda (m)
+                   (cons
+                     (hash-map-ref m 'id)
+                     (map ix (cons (ui:get s 'x) (hash-map-ref m 'controls)))))
+                 meta))
+             (covs (panel-covs p))
+             (yi (ix (ui:get s 'y))))
+        (ui:set! s 'specs-meta meta)
+        (task-start!
+          "specs"
+          (let
+            loop
+            ((es entries) (acc '()))
+            (if (null? es)
+              (reverse acc)
+              (let ((n (min specs-per-job (length es))))
+                (loop (drop n es) (cons (list 'specs (list covs yi (take n es))) acc))))))))
+
+    ;; Add a job's statistics (spec-id n mean sd t sharpe sr skew kurt) to
+    ;; the row's model side.
+    (defun %with-stats (m st)
+      (foldl
+        (lambda (acc kv) (hash-map-assoc acc (car kv) (cdr kv)))
+        m
+        (map2 cons '(months estimate sd t sharpe sr-monthly skew kurt) (cdr st))))
+
+    ;; Rows with their statistics, as far as the workers have got.
+    (defun spec-rows (s)
+      (let ((stats (apply append (filter (lambda (r) r) (vector->list (task-results "specs"))))))
+        (filter
+          (lambda (r) r)
+          (map
+            (lambda (m) (let ((st (assoc (hash-map-ref m 'id) stats))) (and st (%with-stats m st))))
+            (ui:get s 'specs-meta)))))
+
+    (defun zoo-tick! (s)
+      (let ((p (current-panel s)))
+        (when (panel-done? p)
+          (let ((key (specs-key s p)))
+            (when (not (equal? key (ui:get s 'specs-key)))
+              (ui:set! s 'specs-key key)
+              (start-specs! s p))))))
+
+    ;; ------------------------------------------------------------------
+    ;; The zoo: K null factors with the noise of the naive factor's monthly
+    ;; premium, as "trials" jobs of 25 each.
+    ;; ------------------------------------------------------------------
+
+    (defun start-trials! (s)
+      (let* ((p (current-panel s))
+             (k (ui:get s 'zoo-k))
+             (sd
+               (max
+                 1e-6
+                 (hash-map-ref (series-stats (fm-series p (ui:get s 'x) (ui:get s 'y) '())) 'sd))))
+        (ui:set! s 'zoo-key (list k (ui:get s 'specs-key)))
+        (task-start!
+          "trials"
+          (map
+            (lambda (i)
+              (list
+                'trials
+                (list
+                  (+ 99 (* 7919 i))
+                  (min trials-per-job (- k (* i trials-per-job)))
+                  (panel-months p)
+                  sd)))
+            (iota (exact (ceiling (/ k trials-per-job))))))))
+
+    ;; Monthly Sharpe ratios so far, and the best trial (hash map with
+    ;; 'sharpe 'skew 'kurt), from the workers' results.
+    (defun trials-summary (s)
+      (let* ((trials
+               (if (ui:get s 'zoo-key)
+                 (apply append (filter (lambda (r) r) (vector->list (task-results "trials"))))
+                 '()))
+             (best (foldl (lambda (b t3) (if (or (not b) (> (car t3) (car b))) t3 b)) #f trials)))
+        (hash-map
+          'sharpes
+          (map car trials)
+          'k
+          (length trials)
+          'best
+          (and best (hash-map 'sharpe (car best) 'skew (cadr best) 'kurt (caddr best))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Panels
+    ;; ------------------------------------------------------------------
+
+    (defun search-panel (s a)
+      (let* ((rows (spec-rows s))
+             (total (length (ui:get s 'specs-meta)))
+             (truth (hash-map-ref a 'truth))
+             (bad (filter (lambda (r) (not (hash-map-ref r 'valid))) rows))
+             (sig (filter (lambda (r) (> (abs (hash-map-ref r 't)) 2.0)) bad))
+             (flips
+               (filter
+                 (lambda (r)
+                   (and
+                     (< (* (hash-map-ref r 'estimate) truth) 0.0)
+                     (> (abs (hash-map-ref r 't)) 2.0)))
+                 bad)))
+        (ui:panel
+          'info
+          (info "search")
+          'source
+          (code "search")
+          'title
+          "Specification search"
+          (if (panel-done? (current-panel s))
+            (ui:progress
+              "Fama-MacBeth for every specification"
+              'value
+              (if (> total 0) (/ (length rows) (* 1.0 total)) #f)
+              'detail
+              (progress-detail "specs" (length rows) total "specifications"))
+            (ui:progress
+              "Waiting for the backtest (Causal graph tab)"
+              'value
+              (/ (panel-filled (current-panel s)) (* 1.0 (panel-months (current-panel s))))
+              'detail
+              (progress-detail
+                "backtest"
+                (panel-filled (current-panel s))
+                (panel-months (current-panel s))
+                "months")))
+          (ui:kv
+            (list
+              (cons "True effect" (signed truth 3))
+              (cons "Valid specifications" (number->string (- (length rows) (length bad))))
+              (cons "Biased specifications" (number->string (length bad)))
+              (cons "... significant (|t| > 2)" (number->string (length sig)))
+              (cons "... significant, wrong sign" (number->string (length flips))))))))
+
+    (defun zoo-panel (s)
+      (let* ((z (trials-summary s))
+             (running (task-running? "trials"))
+             (ready (panel-done? (current-panel s))))
+        (ui:panel
+          'info
+          (info "zoo")
+          'source
+          (code "zoo")
+          'title
+          "Factor zoo"
+          (ui:select
+            "Strategies tried (K)"
+            k-options
+            'value
+            (number->string (ui:get s 'zoo-k))
+            'on-change
+            (lambda (v) (ui:set! s 'zoo-k (string->number v))))
+          (ui:button
+            (cond (running "Backtesting...")
+              ((> (hash-map-ref z 'k) 0) "Run again")
+              (else "Backtest K null factors"))
+            'variant
+            (if (or running (not ready)) "default" "primary")
+            'on-click
+            (lambda (ev) (when (and ready (not running)) (start-trials! s))))
+          (if (ui:get s 'zoo-key)
+            (ui:progress
+              "Null factors backtested"
+              'value
+              (/ (hash-map-ref z 'k) (* 1.0 (max 1 (car (ui:get s 'zoo-key)))))
+              'detail
+              (progress-detail "trials" (hash-map-ref z 'k) (car (ui:get s 'zoo-key)) "factors"))
+            #f))))
+
+    ;; Monthly SRs to annualised; histogram bins of width w.
+    (defun %histogram (xs w)
+      (if (null? xs)
+        (cons '() '())
+        (let* ((lo (* w (floor (/ (apply min xs) w))))
+               (hi (* w (+ 1 (floor (/ (apply max xs) w)))))
+               (n (max 1 (exact (round (/ (- hi lo) w)))))
+               (counts (make-vector n 0)))
+          (for-each
+            (lambda (x)
+              (let ((i (min (- n 1) (max 0 (exact (floor (/ (- x lo) w)))))))
+                (vector-set! counts i (+ 1 (vector-ref counts i)))))
+            xs)
+          (cons (map (lambda (i) (+ lo (* w (+ i 0.5)))) (iota n)) (vector->list counts)))))
+
+    (defun %spec (s pred)
+      (let
+        loop
+        ((rs (spec-rows s)))
+        (cond ((null? rs) #f) ((pred (car rs)) (car rs)) (else (loop (cdr rs))))))
+
+    (defun %naive (s) (%spec s (lambda (r) (null? (hash-map-ref r 'controls)))))
+    (defun %valid (s) (%spec s (lambda (r) (hash-map-ref r 'valid))))
+
+    (defun sharpe-plot (s)
+      (let* ((z (trials-summary s))
+             (srs (map annualise (hash-map-ref z 'sharpes)))
+             (h (%histogram srs 0.1))
+             (top (if (null? (cdr h)) 1 (apply max (cdr h))))
+             (marker
+               (lambda (x name slot)
+                 (chart:line (list x x) (list 0 top) 'label name 'width 2 'slot slot 'key name)))
+             (naive (%naive s))
+             (valid (%valid s))
+             (k (hash-map-ref z 'k))
+             (v
+               (if (> k 1)
+                 (let ((m (/ (apply + (hash-map-ref z 'sharpes)) k)))
+                   (/
+                     (apply + (map (lambda (x) (* (- x m) (- x m))) (hash-map-ref z 'sharpes)))
+                     (- k 1)))
+                 0.0)))
+        (chart:plot
+          'info
+          (info "sharpes")
+          'source
+          (code "sharpes")
+          'title
+          "Sharpe ratios of K null factors"
+          'subtitle
+          (if (> k 0)
+            (string-append (number->string k) " backtested, annualised")
+            "Backtest the zoo to fill this in")
+          'x
+          (chart:axis "Annualised Sharpe ratio" 'format "num")
+          'y
+          (chart:axis "Factors" 'format "int" 'min 0)
+          (if (pair? (car h))
+            (chart:area (car h) (cdr h) 'label "Null factors" 'slot 0 'key "hist")
+            #f)
+          (if (> k 1) (marker (annualise (expected-max-sharpe k v)) "Expected best by luck" 4) #f)
+          (if (hash-map-ref z 'best)
+            (marker (annualise (hash-map-ref (hash-map-ref z 'best) 'sharpe)) "Best null factor" 7)
+            #f)
+          (if valid (marker (hash-map-ref valid 'sharpe) "Causal premium" 2) #f)
+          (if naive (marker (hash-map-ref naive 'sharpe) "No controls" 1) #f))))
+
+    (defun %dsr (row sr0)
+      (deflated-sharpe
+        (hash-map-ref row 'sr-monthly)
+        sr0
+        (hash-map-ref row 'months)
+        (hash-map-ref row 'skew)
+        (hash-map-ref row 'kurt)))
+
+    (defun deflated-text (s)
+      (let* ((z (trials-summary s))
+             (k (hash-map-ref z 'k))
+             (srs (hash-map-ref z 'sharpes))
+             (v
+               (if (> k 1)
+                 (let ((m (/ (apply + srs) k)))
+                   (/ (apply + (map (lambda (x) (* (- x m) (- x m))) srs)) (- k 1)))
+                 0.0))
+             (sr0 (expected-max-sharpe k v))
+             (best (hash-map-ref z 'best))
+             (valid (%valid s))
+             (naive (%naive s))
+             (months (if valid (hash-map-ref valid 'months) 240))
+             (line
+               (lambda (name sr dsr)
+                 (string-append "| " name " | " (fixed (annualise sr) 2) " | " (pct dsr 1) " |\n"))))
+        (if (< k 2)
+          "Backtest at least two null factors to deflate Sharpe ratios. With K trials, the best Sharpe ratio expected **by luck alone** is\n\n$$\\mathrm{E}[\\max_k \\widehat{SR}_k] \\approx \\sqrt{V[\\widehat{SR}]}\\left((1-\\gamma)\\,Z^{-1}\\!\\left(1-\\tfrac{1}{K}\\right) + \\gamma\\,Z^{-1}\\!\\left(1-\\tfrac{1}{Ke}\\right)\\right)$$"
+          (string-append
+            "After **"
+            (number->string k)
+            "** trials, luck alone is expected to produce an annualised Sharpe ratio of **"
+            (fixed (annualise sr0) 2)
+            "**. The deflated Sharpe ratio is the probability that a strategy's true Sharpe ratio exceeds that:\n\n"
+            "| Strategy | Sharpe | DSR |\n|---|---:|---:|\n"
+            (if best
+              (line
+                "Best null factor"
+                (hash-map-ref best 'sharpe)
+                (deflated-sharpe
+                  (hash-map-ref best 'sharpe)
+                  sr0
+                  months
+                  (hash-map-ref best 'skew)
+                  (hash-map-ref best 'kurt)))
+              "")
+            (if valid
+              (line
+                "Causal premium (valid controls)"
+                (hash-map-ref valid 'sr-monthly)
+                (%dsr valid sr0))
+              "")
+            (if naive (line "No controls" (hash-map-ref naive 'sr-monthly) (%dsr naive sr0)) "")
+            "\nA DSR above 95% is evidence of a real premium after accounting for the search. The best null factor's Sharpe ratio looks like a discovery; deflated, it is what K tries buy you."))))
+
+    (defun deflated-panel (s)
+      (ui:panel
+        'info
+        (info "deflated")
+        'source
+        (code "deflated")
+        'title
+        "Deflated Sharpe ratio"
+        (ui:markdown (deflated-text s))))
+
+    (defun spec-curve (s a)
+      (let* ((rows (spec-rows s))
+             (ranked
+               (sort
+                 (lambda (r1 r2) (< (hash-map-ref r1 'estimate) (hash-map-ref r2 'estimate)))
+                 rows))
+             (pts
+               (map2 (lambda (r i) (hash-map-assoc r 'rank (+ i 1))) ranked (iota (length ranked))))
+             (n (max 2 (length pts)))
+             (truth (hash-map-ref a 'truth))
+             (current (spec-name (ui:get s 'graph) (ui:get s 'controls)))
+             (pick (lambda (row) (set-controls! s (hash-map-ref row 'controls)))))
+        (chart:plot
+          'info
+          (info "spec-curve")
+          'source
+          (code "spec-curve")
+          'title
+          "Specification curve"
+          'subtitle
+          "Every set of controls, ranked by its estimated premium - click one to use it"
+          'x
+          (chart:axis "Specification (ranked)" 'format "int" 'min 0 'max (+ n 1))
+          'y
+          (chart:axis "Factor premium (Fama-MacBeth)" 'format "num")
+          (chart:line (list 0 (+ n 1)) (list 0.0 0.0) 'label "Zero" 'width 1 'slot 6 'key "zero")
+          (chart:line
+            (list 0 (+ n 1))
+            (list truth truth)
+            'label
+            "True effect"
+            'width
+            2
+            'slot
+            3
+            'key
+            "truth")
+          (chart:points
+            (filter (lambda (r) (hash-map-ref r 'valid)) pts)
+            'x
+            'rank
+            'y
+            'estimate
+            'key
+            'name
+            'label
+            'name
+            'series
+            "Valid (back-door)"
+            'slot
+            2
+            'size
+            9
+            'selected
+            current
+            'on-select
+            pick)
+          (chart:points
+            (filter (lambda (r) (not (hash-map-ref r 'valid))) pts)
+            'x
+            'rank
+            'y
+            'estimate
+            'key
+            'name
+            'label
+            'name
+            'series
+            "Biased"
+            'slot
+            7
+            'size
+            7
+            'selected
+            current
+            'on-select
+            pick))))
+
+    (defun spec-table (s)
+      (ui:table
+        (spec-rows s)
+        '((name "Controls")
+          (verdict "Back-door")
+          (estimate "Premium" "num")
+          (t "t-stat" "num")
+          (sharpe "Sharpe" "num")
+          (population "Population" "num"))
+        'key
+        'name
+        'selected
+        (spec-name (ui:get s 'graph) (ui:get s 'controls))
+        'info
+        (info "specs")
+        'source
+        (code "specs")
+        'title
+        "Specifications"
+        'on-select
+        (lambda (row) (set-controls! s (hash-map-ref row 'controls)))))
+
+    (defun zoo-view (s)
+      (let ((a (analysis s)))
+        (ui:row
+          (ui:column 'width 310 (search-panel s a) (zoo-panel s))
+          (ui:column (ui:row 'flex 1.1 (spec-curve s a)) (ui:row 'flex 1 (spec-table s)))
+          (ui:column 'width 460 (ui:row 'flex 1 (sharpe-plot s)) (deflated-panel s)))))))

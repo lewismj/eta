@@ -1,0 +1,244 @@
+;;; model/paths.eta -- Every path between X and Y, and why each one is
+;;; open or blocked, derived with std.logic.
+;;;
+;;; The graph becomes a small fact base:
+;;;     step(A, B, ->)   for each edge A -> B
+;;;     step(B, A, <-)   (the same edge walked against its arrow)
+;;; and paths are the solutions of
+;;;     path(X, Y, Visited, [step...])
+;;; enumerated with findall over membero/== goals, exactly as a Prolog
+;;; program would. d-separation is then three rules about the interior
+;;; nodes of a path, given the conditioning set Z:
+;;;     blocks(N) :- non_collider(N), member(N, Z).
+;;;     blocks(N) :- collider(N), \+ (member(D, [N | desc(N)]), member(D, Z)).
+;;;     open(Path) :- \+ (interior(N, Path), blocks(N)).
+;;; Each answer carries its reason, so the UI can show the proof: which
+;;; node blocks a path and by which rule, or which conditioning opened it.
+
+(module model.paths
+  (import std.core std.collections std.logic model.graph)
+  (export all-paths path-open? path-label path-edge-keys path-proof)
+  (begin
+
+    ;; step(A, B, Dir) facts.
+    (defun %facts (g)
+      (foldl
+        (lambda (acc e)
+          (append
+            acc
+            (list (list (edge-from e) (edge-to e) '->) (list (edge-to e) (edge-from e) '<-))))
+        '()
+        (graph-edges g)))
+
+    ;; stepo(A, B, Dir): one branch per fact; A, B, Dir may be bound or free.
+    (defun stepo (facts a b dir)
+      (map (lambda (f) (lambda () (and (== a (car f)) (== b (cadr f)) (== dir (caddr f))))) facts))
+
+    ;; Simple paths from `cur` to `goal` avoiding `visited`, each a list of
+    ;; (from to dir) steps. Neighbours come from a findall over stepo with
+    ;; `cur` bound, and `naf (membero ...)` keeps paths simple.
+    (defun %paths-from (facts cur goal visited)
+      (let* ((b (logic-var))
+             (d (logic-var))
+             (nexts
+               (findall
+                 (lambda () (cons (deref-lvar b) (deref-lvar d)))
+                 (map
+                   (lambda (branch)
+                     (lambda ()
+                       (and
+                         (branch)
+                         (naf (lambda () (run1 (lambda () #t) (membero (deref-lvar b) visited)))))))
+                   (stepo facts cur b d)))))
+        (foldl
+          (lambda (acc nd)
+            (let ((step (list cur (car nd) (cdr nd))))
+              (if (equal? (car nd) goal)
+                (append acc (list (list step)))
+                (append
+                  acc
+                  (map
+                    (lambda (rest) (cons step rest))
+                    (%paths-from facts (car nd) goal (cons (car nd) visited)))))))
+          '()
+          nexts)))
+
+    ;; Interior nodes of a path with their role:
+    ;;   collider   -> N <-   (both arrows point in)
+    ;;   chain/fork otherwise
+    (defun %interior (steps)
+      (let
+        loop
+        ((ss steps) (acc '()))
+        (if (or (null? ss) (null? (cdr ss)))
+          (reverse acc)
+          (let* ((in (car ss))
+                 (out (cadr ss))
+                 (node (cadr in))
+                 (collider (and (eq? (caddr in) '->) (eq? (caddr out) '<-)))
+                 (role
+                   (cond (collider 'collider)
+                     ((and (eq? (caddr in) '<-) (eq? (caddr out) '->)) 'fork)
+                     (else 'chain))))
+            (loop (cdr ss) (cons (list node role) acc))))))
+
+    ;; Path classification, from the first and all steps:
+    ;;   causal     X -> ... -> Y
+    ;;   back-door  X <- ...          (starts with an arrow into X)
+    ;;   other      X -> ... <- ...   (non-causal, out of X)
+    (defun %kind (steps)
+      (cond ((every? (lambda (s) (eq? (caddr s) '->)) steps) 'causal)
+        ((eq? (caddr (car steps)) '<-) 'back-door)
+        (else 'other)))
+
+    ;; Proofs for one path given conditioning set z: a list of
+    ;; (node role rule) for every interior node that blocks the path, and
+    ;; for every collider that the conditioning opens (rule 'opened or
+    ;; 'opened-by-descendant). The findall goals are the clauses above.
+    (defun %blockers (g steps z)
+      (let* ((interior (%interior steps))
+             (n (logic-var))
+             (role (logic-var))
+             (in-z (lambda (v) (lambda () (run1 (lambda () #t) (membero v z))))))
+        (findall
+          (lambda () (list (deref-lvar n) (deref-lvar role) 'blocks))
+          (map
+            (lambda (branch)
+              (lambda ()
+                (and
+                  (branch)
+                  (let ((node (deref-lvar n)))
+                    (if (eq? (deref-lvar role) 'collider)
+                      ;; collider: blocks unless it or a descendant is in Z
+                      (and
+                        (naf (in-z node))
+                        (naf
+                          (lambda ()
+                            (run1
+                              (lambda () #t)
+                              (map
+                                (lambda (d) (lambda () (and (succeeds? (in-z d)) #t)))
+                                (descendants g node))))))
+                      ;; chain or fork: blocks when conditioned on
+                      (succeeds? (in-z node)))))))
+            (map (lambda (pr) (lambda () (and (== n (car pr)) (== role (cadr pr))))) interior)))))
+
+    ;; Colliders on the path that conditioning opened, with the conditioned
+    ;; node (itself or a descendant).
+    (defun %openers (g steps z)
+      (filter
+        (lambda (x) x)
+        (map
+          (lambda (pr)
+            (and
+              (eq? (cadr pr) 'collider)
+              (cond ((member (car pr) z) (list (car pr) 'collider 'opened (car pr)))
+                (else
+                  (let ((d (filter (lambda (d) (member d z)) (descendants g (car pr)))))
+                    (and (pair? d) (list (car pr) 'collider 'opened-by-descendant (car d))))))))
+          (%interior steps))))
+
+    ;; Every simple path between x and y, as hash maps:
+    ;;   'steps  ((from to dir) ...)    'kind  causal | back-door | other
+    ;;   'open   #t/#f given z          'blockers / 'openers  the proof
+    ;;   'mediators  conditioned nodes on a causal path (over-control)
+    (defun all-paths (g x y z)
+      (if (equal? x y)
+        '()
+        (map
+          (lambda (steps)
+            (let ((blockers (%blockers g steps z)))
+              (hash-map
+                'steps
+                steps
+                'kind
+                (%kind steps)
+                'open
+                (null? blockers)
+                'blockers
+                blockers
+                'openers
+                (%openers g steps z))))
+          (%paths-from (%facts g) x y (list x)))))
+
+    (defun path-open? (p) (hash-map-ref p 'open))
+
+    ;; "Value -> Distress -> Return", "Value <- Illiquidity -> Return".
+    (defun path-label (g p)
+      (let ((steps (hash-map-ref p 'steps)))
+        (foldl
+          (lambda (acc s)
+            (string-append acc (if (eq? (caddr s) '->) " → " " ← ") (node-label g (cadr s))))
+          (node-label g (car (car steps)))
+          steps)))
+
+    ;; The graph's own edges along the path, as "a->b" keys (UI edge keys).
+    (defun path-edge-keys (p)
+      (map
+        (lambda (s)
+          (if (eq? (caddr s) '->)
+            (string-append (car s) "->" (cadr s))
+            (string-append (cadr s) "->" (car s))))
+        (hash-map-ref p 'steps)))
+
+    ;; Markdown: the derivation for one path.
+    (defun path-proof (g p z)
+      (let* ((label (lambda (id) (string-append "*" (node-label g id) "*")))
+             (kind (hash-map-ref p 'kind))
+             (head
+               (string-append
+                 "**"
+                 (path-label g p)
+                 "** is a "
+                 (cond ((eq? kind 'causal) "causal path (the effect itself flows here)")
+                   ((eq? kind 'back-door)
+                    "back-door path (it starts with an arrow *into* the factor)")
+                   (else "non-causal path out of the factor"))
+                 ".\n\n"))
+             (block-lines
+               (map
+                 (lambda (b)
+                   (if (eq? (cadr b) 'collider)
+                     (string-append
+                       "- `blocks("
+                       (car b)
+                       ")` by the collider rule: "
+                       (label (car b))
+                       " is a collider (→ · ←) and neither it nor any of its descendants is conditioned on.\n")
+                     (string-append
+                       "- `blocks("
+                       (car b)
+                       ")` by the conditioning rule: "
+                       (label (car b))
+                       " is a "
+                       (symbol->string (cadr b))
+                       " on the path and is in the regression.\n")))
+                 (hash-map-ref p 'blockers)))
+             (open-lines
+               (map
+                 (lambda (o)
+                   (if (eq? (caddr o) 'opened)
+                     (string-append
+                       "- "
+                       (label (car o))
+                       " is a collider, and conditioning on it **opens** the path (selection on a common effect).\n")
+                     (string-append
+                       "- "
+                       (label (car o))
+                       " is a collider; conditioning on its descendant "
+                       (label (cadddr* o))
+                       " **opens** the path.\n")))
+                 (hash-map-ref p 'openers))))
+        (string-append
+          head
+          (apply string-append (append block-lines open-lines))
+          (cond ((not (hash-map-ref p 'open))
+                 (if (eq? kind 'causal)
+                   "\nSo `open` fails: part of the effect is **controlled away** (over-control).\n"
+                   "\nSo `open` fails: the path carries no spurious association. Good.\n"))
+            ((eq? kind 'causal)
+             "\nNo interior node blocks it: `open` succeeds, as a causal path should.\n")
+            (else
+              "\nNo interior node blocks it: `open` succeeds, and this path **biases** the regression.\n")))))
+
+    (defun cadddr* (xs) (car (cdr (cdr (cdr xs)))))))

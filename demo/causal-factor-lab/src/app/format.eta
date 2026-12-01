@@ -1,0 +1,27 @@
+;;; app/format.eta -- Number and list formatting shared by the tabs.
+
+(module app.format
+  (import std.core std.collections)
+  (export fixed signed pct join-strings)
+  (begin
+
+    ;; Fixed-point text for a number with `d` decimals: (fixed 0.0512 3) => "0.051".
+    (defun fixed (x d)
+      (let* ((scale (let loop ((k 0) (m 1)) (if (= k d) m (loop (+ k 1) (* m 10)))))
+             (n (exact (round (* (abs x) scale))))
+             (whole (exact (floor (/ n scale))))
+             (frac (number->string (- n (* whole scale))))
+             (pad (let loop ((f frac)) (if (< (string-length f) d) (loop (string-append "0" f)) f))))
+        (string-append
+          (if (and (< x 0) (> n 0)) "-" "")
+          (number->string whole)
+          (if (= d 0) "" (string-append "." pad)))))
+
+    ;; Like fixed, with an explicit sign: "+0.051", "-0.120".
+    (defun signed (x d) (if (>= x 0) (string-append "+" (fixed x d)) (fixed x d)))
+
+    (defun pct (x d) (string-append (fixed (* 100.0 x) d) "%"))
+
+    ;; ("a" "b" "c") ", " => "a, b, c"
+    (defun join-strings (xs sep)
+      (if (null? xs) "" (foldl (lambda (acc x) (string-append acc sep x)) (car xs) (cdr xs))))))

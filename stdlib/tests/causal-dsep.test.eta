@@ -46,6 +46,40 @@
           (make-test
             "symbol form remains supported"
             (lambda () (assert-true (dag:d-connected? p 'b 'd '()))))
+          ;; Regression: a ball arriving at an observed node from its child
+          ;; used to pass on to the node's parents, so chains and forks were
+          ;; only blocked when walked from the parent end.
+          (make-test
+            "chain is blocked from either end"
+            (lambda ()
+              (assert-true (dag:d-separated? p '(c) '(a) '(b)))
+              (assert-true (dag:d-separated? p 'c 'a '(b)))
+              (assert-true (dag:d-separated? '((a -> b) (b -> c)) 'c 'a '(b)))))
+          (make-test
+            "fork is blocked by conditioning on its root, from either side"
+            (lambda ()
+              (let ((g '((r -> x) (r -> y))))
+                (assert-true (dag:d-separated? g 'x 'y '(r)))
+                (assert-true (dag:d-separated? g 'y 'x '(r)))
+                (assert-true (dag:d-connected? g 'y 'x '())))))
+          (make-test
+            "confounded mediator: blocked through the conditioned factor"
+            (lambda ()
+              ;; illiq -> value -> distress -> ret <- illiq, value -> media <- ret
+              (let ((g
+                      '((illiq -> value)
+                        (illiq -> ret)
+                        (quality -> value)
+                        (quality -> ret)
+                        (value -> distress)
+                        (distress -> ret)
+                        (value -> media)
+                        (ret -> media)
+                        (rates -> ret))))
+                (assert-true (dag:d-separated? g 'distress 'illiq '(value)))
+                (assert-true (dag:d-separated? g 'illiq 'distress '(value)))
+                (assert-true (dag:d-connected? g 'distress 'illiq '(value ret)))
+                (assert-true (dag:d-connected? g 'distress 'illiq '())))))
           (make-test
             "Bayes-ball handles long chains"
             (lambda ()

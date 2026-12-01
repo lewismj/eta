@@ -1,0 +1,367 @@
+;;; tabs/source.eta -- Under the hood: browse the code behind the lab, from
+;;; its tabs down to std.causal, std.logic and std.clpb.
+;;;
+;;; Every source file is indexed by a worker actor ("index" jobs: one file
+;;; each, see model/srcindex.eta): its top-level definitions, their text
+;;; and the identifiers they use. Pick a module, then a definition: its
+;;; code is shown highlighted, with a call graph - who calls it on the
+;;; left, what it calls on the right - drawn with the same chart:dag as
+;;; the causal graphs. Click a node to follow the call. The Actors panel
+;;; shows the pool doing the lab's work across every tab.
+
+(module tabs.source
+  (import std.core std.collections std.fs std.ui std.chart app.format app.resources app.pool)
+  (export source-state source-view)
+  (begin
+
+    (defun info (name) (help (string-append "source/" name)))
+
+    (define source-state
+      (list 'src-module "model/scm.eta" 'src-def "causal-effect" 'src-history '() 'src-started #f))
+
+    ;; What can be browsed: the lab's own modules and the library modules
+    ;; it is built on. Files that cannot be found are skipped.
+    (define lab-modules
+      (list
+        "causal_factor_lab.eta"
+        "app/state.eta"
+        "app/pool.eta"
+        "app/resources.eta"
+        "model/graph.eta"
+        "model/scm.eta"
+        "model/linalg.eta"
+        "model/paths.eta"
+        "model/identify.eta"
+        "model/panel.eta"
+        "model/zoo.eta"
+        "model/discovery.eta"
+        "model/equivalence.eta"
+        "model/jobs.eta"
+        "model/srcindex.eta"
+        "tabs/graph.eta"
+        "tabs/zoo.eta"
+        "tabs/discovery.eta"
+        "tabs/logic.eta"
+        "tabs/source.eta"))
+
+    (define library-modules
+      (list
+        "std/causal.eta"
+        "std/causal/adjustment.eta"
+        "std/causal/admg.eta"
+        "std/causal/identify.eta"
+        "std/causal/learn.eta"
+        "std/causal/estimate.eta"
+        "std/logic.eta"
+        "std/clp.eta"
+        "std/clpb.eta"
+        "std/actor.eta"
+        "std/chart.eta"
+        "std/stats.eta"))
+
+    (define modules
+      (filter
+        (lambda (f) (let ((p (source-path f))) (and p (fs:file-exists? p))))
+        (append lab-modules library-modules)))
+
+    (defun library? (file) (and (>= (string-length file) 4) (equal? (substring file 0 4) "std/")))
+
+    ;; Start indexing once, the first time the tab is shown.
+    (defun ensure-index! (s)
+      (unless (ui:get s 'src-started)
+        (ui:set! s 'src-started #t)
+        (task-start! "index" (map (lambda (f) (list 'index (list (source-path f)))) modules))))
+
+    ;; Entries of module i: (name kind first-line last-line text tokens), or '().
+    (defun entries-of (i) (let ((r (vector-ref (task-results "index") i))) (or r '())))
+
+    (defun module-index (file)
+      (let
+        loop
+        ((ms modules) (i 0))
+        (cond ((null? ms) #f) ((equal? (car ms) file) i) (else (loop (cdr ms) (+ i 1))))))
+
+    (defun entry (file name)
+      (let ((i (module-index file)))
+        (and
+          i
+          (let
+            loop
+            ((es (entries-of i)))
+            (cond ((null? es) #f) ((equal? (car (car es)) name) (car es)) (else (loop (cdr es))))))))
+
+    ;; Where `name` is defined: the same module if it defines it, else the
+    ;; first module that does. Returns the file, or #f.
+    (defun resolve (name from)
+      (if (entry from name)
+        from
+        (let
+          loop
+          ((ms modules))
+          (cond ((null? ms) #f) ((entry (car ms) name) (car ms)) (else (loop (cdr ms)))))))
+
+    ;; What a definition calls: its tokens that name a definition somewhere,
+    ;; as (file . name).
+    (defun callees (file e)
+      (filter
+        (lambda (x) x)
+        (map
+          (lambda (tok)
+            (and (not (equal? tok (car e))) (let ((f (resolve tok file))) (and f (cons f tok)))))
+          (list-ref e 5))))
+
+    ;; Who calls (file, name): definitions whose tokens mention the name and
+    ;; that would resolve it to this file.
+    (defun callers (file name)
+      (apply
+        append
+        (map
+          (lambda (f)
+            (map
+              (lambda (e2) (cons f (car e2)))
+              (filter
+                (lambda (e2)
+                  (and
+                    (not (and (equal? f file) (equal? (car e2) name)))
+                    (member name (list-ref e2 5))
+                    (equal? (resolve name f) file)))
+                (entries-of (module-index f)))))
+          modules)))
+
+    (defun go! (s file name)
+      (ui:set!
+        s
+        'src-history
+        (cons (cons (ui:get s 'src-module) (ui:get s 'src-def)) (ui:get s 'src-history)))
+      (ui:set! s 'src-module file)
+      (ui:set! s 'src-def name))
+
+    (defun back! (s)
+      (let ((h (ui:get s 'src-history)))
+        (when (pair? h)
+          (ui:set! s 'src-module (car (car h)))
+          (ui:set! s 'src-def (cdr (car h)))
+          (ui:set! s 'src-history (cdr h)))))
+
+    ;; ------------------------------------------------------------------
+    ;; Panels
+    ;; ------------------------------------------------------------------
+
+    (defun modules-panel (s)
+      (let ((p (or (task-progress "index") (cons 0 (length modules)))))
+        (ui:column
+          'width
+          300
+          (ui:panel
+            'info
+            (info "modules")
+            'title
+            "Modules"
+            (ui:progress
+              "Indexing the sources"
+              'value
+              (/ (car p) (* 1.0 (max 1 (cdr p))))
+              'detail
+              (progress-detail "index" (car p) (cdr p) "files")))
+          (ui:table
+            (map2
+              (lambda (f i)
+                (hash-map
+                  'file
+                  f
+                  'from
+                  (if (library? f) "library" "lab")
+                  'defs
+                  (length (entries-of i))))
+              modules
+              (iota (length modules)))
+            '((file "Module") (from "From") (defs "Definitions" "int"))
+            'key
+            'file
+            'selected
+            (ui:get s 'src-module)
+            'title
+            "Browse"
+            'flex
+            1
+            'on-select
+            (lambda (row)
+              (let* ((f (hash-map-ref row 'file)) (es (entries-of (module-index f))))
+                (go! s f (if (pair? es) (car (car es)) #f))))))))
+
+    (defun defs-table (s)
+      (let ((i (module-index (ui:get s 'src-module))))
+        (ui:column
+          'width
+          320
+          (ui:table
+            (map
+              (lambda (e)
+                (hash-map
+                  'name
+                  (car e)
+                  'kind
+                  (cadr e)
+                  'lines
+                  (string-append (number->string (caddr e)) "-" (number->string (cadddr* e)))))
+              (if i (entries-of i) '()))
+            '((name "Definition") (kind "Kind") (lines "Lines"))
+            'key
+            'name
+            'selected
+            (ui:get s 'src-def)
+            'title
+            (ui:get s 'src-module)
+            'on-select
+            (lambda (row) (go! s (ui:get s 'src-module) (hash-map-ref row 'name)))))))
+
+    (defun cadddr* (xs) (car (cdr (cdr (cdr xs)))))
+
+    ;; Callers left, the definition in the middle, callees right; click to go.
+    (defun call-graph (s file name e)
+      (let* ((all-in (callers file name))
+             (ins (take (min 8 (length all-in)) all-in))
+             (outs (take (min 10 (length (callees file e))) (callees file e)))
+             (spread (lambda (k n) (if (<= n 1) 0.5 (/ k (* 1.0 (- n 1))))))
+             (node
+               (lambda (side fn x y)
+                 (hash-map
+                   'id
+                   (string-append side (car fn) "#" (cdr fn))
+                   'label
+                   (cdr fn)
+                   'x
+                   x
+                   'y
+                   y
+                   'note
+                   (car fn)
+                   'group
+                   (if (library? (car fn)) "outcome" ""))))
+             (in-nodes
+               (map2
+                 (lambda (fn k) (node "in:" fn 0.0 (spread k (length ins))))
+                 ins
+                 (iota (length ins))))
+             (out-nodes
+               (map2
+                 (lambda (fn k) (node "out:" fn 1.0 (spread k (length outs))))
+                 outs
+                 (iota (length outs))))
+             (self
+               (hash-map
+                 'id
+                 "self"
+                 'label
+                 name
+                 'x
+                 0.5
+                 'y
+                 0.5
+                 'note
+                 file
+                 'group
+                 "driver"
+                 'badge
+                 (if (library? file) "std" "lab")))
+             (decode
+               (lambda (id)
+                 (let
+                   loop
+                   ((i 0))
+                   (cond ((>= i (string-length id)) #f)
+                     ((equal? (substring id i (+ i 1)) "#")
+                      (let ((colon
+                              (let
+                                c
+                                ((k 0))
+                                (if (equal? (substring id k (+ k 1)) ":") k (c (+ k 1))))))
+                        (cons
+                          (substring id (+ colon 1) i)
+                          (substring id (+ i 1) (string-length id)))))
+                     (else (loop (+ i 1))))))))
+        (chart:dag
+          (append in-nodes (list self) out-nodes)
+          (append
+            (map (lambda (n) (hash-map 'from (hash-map-ref n 'id) 'to "self")) in-nodes)
+            (map (lambda (n) (hash-map 'from "self" 'to (hash-map-ref n 'id))) out-nodes))
+          'info
+          (info "call-graph")
+          'title
+          "Call graph"
+          'subtitle
+          "Callers on the left, callees on the right - click one to go there (amber: library)"
+          'height
+          300
+          'on-select
+          (lambda (id) (let ((d (decode id))) (when d (go! s (car d) (cdr d))))))))
+
+    (defun code-panel (s)
+      (let* ((file (ui:get s 'src-module))
+             (name (ui:get s 'src-def))
+             (e (and name (entry file name))))
+        (ui:column
+          (ui:row
+            'flex
+            0
+            (ui:button "Back" 'on-click (lambda (ev) (back! s)))
+            (ui:text
+              (if e
+                (string-append
+                  file
+                  " - "
+                  (cadr e)
+                  " "
+                  name
+                  " (lines "
+                  (number->string (caddr e))
+                  "-"
+                  (number->string (cadddr* e))
+                  ")")
+                (if (task-done? "index") "Pick a definition" "Indexing..."))
+              'muted
+              #t))
+          (if e (call-graph s file name e) #f)
+          (ui:panel
+            'info
+            (info "code")
+            'title
+            (if e name "Code")
+            'flex
+            1
+            (if e
+              (ui:markdown (string-append "```eta\n" (list-ref e 4) "\n```"))
+              (ui:text "" 'muted #t))))))
+
+    (defun actors-panel ()
+      (ui:panel
+        'info
+        (info "actors")
+        'title
+        "Actors"
+        (ui:kv
+          (list
+            (cons
+              "Mode"
+              (if (eq? (pool-mode) 'actors) "worker actors (parallel)" "inline (no actors)"))
+            (cons "Workers" (number->string (pool-size)))))
+        (ui:table
+          (map
+            (lambda (w)
+              (hash-map
+                'worker
+                (string-append "actor " (number->string (+ 1 (car w))))
+                'busy
+                (if (> (cadr w) 0) "working" "idle")
+                'done
+                (caddr w)))
+            (pool-workers))
+          '((worker "Worker") (busy "State") (done "Jobs done" "int"))
+          'key
+          'worker
+          'height
+          230)))
+
+    (defun source-view (s)
+      (ensure-index! s)
+      (ui:row (ui:column 'width 300 (modules-panel s) (actors-panel)) (defs-table s) (code-panel s)))))

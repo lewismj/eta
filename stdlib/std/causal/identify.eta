@@ -293,12 +293,15 @@
     ;;@example
     ;; (%bayes-ball-step-lite 'x 'x 'x #t 'x)
     (defun %bayes-ball-step-lite (dag node dir observed? anc-z)
-      (cond ((eq? dir 'up)
-             (if observed?
-               (%as-up-states (%dag-parents-raw dag node))
-               (append
-                 (%as-up-states (%dag-parents-raw dag node))
-                 (%as-down-states (%dag-children-raw dag node)))))
+      (cond
+      ;; Arriving from a child: an observed node blocks (the middle of a
+      ;; chain or fork); an unobserved one passes to parents and children.
+      ((eq? dir 'up)
+       (if observed?
+         '()
+         (append
+           (%as-up-states (%dag-parents-raw dag node))
+           (%as-down-states (%dag-children-raw dag node)))))
         ((eq? dir 'down)
          (append
            (if observed? '() (%as-down-states (%dag-children-raw dag node)))

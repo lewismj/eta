@@ -1,0 +1,406 @@
+;;; tabs/logic.eta -- Data, theory and logic: which graphs remain, and
+;;; what each says the premium is.
+;;;
+;;; The graphs consistent with the data (the Markov equivalence class of
+;;; the true graph, or of what PC learned) are enumerated by CLP(B)
+;;; (model/equivalence.eta). Economic theory enters as constraints - each
+;;; toggle forbids some arrows - and the class shrinks as it is posted.
+;;; For each remaining graph, IDA computes the factor premium that graph
+;;; implies: data alone supports all of them equally. Logic queries over
+;;; the class (std.logic) say in which graphs value causes returns at all.
+;;;
+;;; This is the lab's last point: an estimate is causal only relative to a
+;;; graph, and the graph comes from theory as much as from data.
+
+(module tabs.logic
+  (import std.core
+    std.collections
+    std.logic
+    std.ui
+    std.chart
+    app.format
+    app.resources
+    app.state
+    model.graph
+    model.discovery
+    model.equivalence)
+  (export logic-state logic-view)
+  (begin
+
+    (defun info (name) (help (string-append "logic/" name)))
+
+    (define panel-source
+      (source-excerpts
+        '(("knowledge"
+            ("tabs/logic.eta" "theory" "%forbidden" "equivalence")
+            ("std/clpb.eta" "clp:boolean" "clp:not" "clp:labeling-b")
+            ("std/clp.eta" "clp:labeling" "%clp-search"))
+          ("cpdag" ("model/equivalence.eta" "equivalence-class") ("tabs/logic.eta" "cpdag-graph"))
+          ("members" ("model/equivalence.eta" "acyclic?") ("tabs/logic.eta" "member-graph"))
+          ("premia" ("model/equivalence.eta" "ida-effect") ("tabs/logic.eta" "premia-plot"))
+          ("queries" ("tabs/logic.eta" "causeso" "query-text") ("std/logic.eta" "findall" "run1")))))
+
+    (defun code (name) (hash-map-ref panel-source name #f))
+
+    (define logic-state (list 'eq-source "oracle" 'theory '() 'eq-pick #f))
+
+    (define max-members 8)
+
+    (defun label (s v) (node-label (ui:get s 'graph) v))
+
+    ;; ------------------------------------------------------------------
+    ;; Theory: statements an economist would defend, each a set of
+    ;; forbidden arrows over the variables that exist.
+    ;; ------------------------------------------------------------------
+
+    (define theory
+      (list
+        (list
+          "time"
+          "Returns are realised after characteristics are measured"
+          (lambda (ids) (map (lambda (v) (cons "ret" v)) '("illiq" "quality" "value" "distress"))))
+        (list
+          "fundamentals"
+          "Valuation does not cause illiquidity or profitability"
+          (lambda (ids) (list (cons "value" "illiq") (cons "value" "quality"))))
+        (list
+          "media"
+          "Media coverage reacts to prices; it does not move them"
+          (lambda (ids) (map (lambda (v) (cons "media" v)) ids)))
+        (list
+          "rates"
+          "Rate shocks are exogenous to any one stock"
+          (lambda (ids) (map (lambda (v) (cons v "rates")) ids)))
+        (list
+          "distress"
+          "Cheapness signals distress, not the other way round"
+          (lambda (ids) (list (cons "distress" "value"))))))
+
+    (defun %forbidden (s ids)
+      (foldl
+        (lambda (acc rule)
+          (if (member (car rule) (ui:get s 'theory)) (append acc ((caddr rule) ids)) acc))
+        '()
+        theory))
+
+    (defun toggle-theory! (s id on)
+      (ui:set!
+        s
+        'theory
+        (if on
+          (cons id (filter (lambda (t1) (not (equal? t1 id))) (ui:get s 'theory)))
+          (filter (lambda (t1) (not (equal? t1 id))) (ui:get s 'theory))))
+      (ui:set! s 'eq-pick #f))
+
+    ;; ------------------------------------------------------------------
+    ;; The class, memoised on what it depends on.
+    ;; ------------------------------------------------------------------
+
+    (define eq-cache (vector #f #f))
+
+    (defun %learned-ready? (s) (let ((pc (ui:get s 'pc))) (and pc (pc-done? pc))))
+
+    (defun %norm-v (t3) (if (string<? (car t3) (caddr t3)) t3 (list (caddr t3) (cadr t3) (car t3))))
+
+    (defun equivalence (s)
+      (let* ((g (ui:get s 'graph))
+             (ids (observed-ids s))
+             (learned (and (equal? (ui:get s 'eq-source) "learned") (%learned-ready? s)))
+             (pc (and learned (ui:get s 'pc))))
+        (memo
+          eq-cache
+          (list
+            g
+            ids
+            learned
+            (and pc (pc-skeleton pc))
+            (ui:get s 'theory)
+            (ui:get s 'x)
+            (ui:get s 'y))
+          (lambda ()
+            (let* ((skeleton (if pc (pc-skeleton pc) (oracle-skeleton g ids)))
+                   (vs (map %norm-v (if pc (pc-vstructures pc) (oracle-vstructures g ids))))
+                   (forbidden (%forbidden s ids))
+                   (cls (equivalence-class ids skeleton vs forbidden))
+                   (x (ui:get s 'x))
+                   (y (ui:get s 'y))
+                   (dags (hash-map-ref cls 'dags)))
+              (hash-map-assoc
+                (hash-map-assoc
+                  (hash-map-assoc cls 'skeleton skeleton)
+                  'effects
+                  (map (lambda (d) (ida-effect g d x y)) dags))
+                'learned
+                (if learned #t #f)))))))
+
+    ;; Same direction in every member: compelled.
+    (defun %compelled (dags)
+      (if (null? dags)
+        '()
+        (filter (lambda (e) (every? (lambda (d) (member-equal? e d)) (cdr dags))) (car dags))))
+
+    (defun %true-dag? (g d)
+      (every? (lambda (e) (or (not (adjacent? g (car e) (cdr e))) (edge-ref g (car e) (cdr e)))) d))
+
+    ;; ------------------------------------------------------------------
+    ;; Logic queries over the class: causes(G, A, B) holds when graph G
+    ;; has a directed path A -> ... -> B.
+    ;;   step(G, A, C) :- edge(G, A, C).
+    ;;   causes(G, A, B) :- step(G, A, B).
+    ;;   causes(G, A, B) :- step(G, A, C), causes(G, C, B).
+    ;; ------------------------------------------------------------------
+
+    (defun causeso (edges a b visited)
+      (let* ((c (logic-var))
+             (steps
+               (findall
+                 (lambda () (deref-lvar c))
+                 (map (lambda (e) (lambda () (and (== a (car e)) (== c (cdr e))))) edges))))
+        (foldl
+          (lambda (acc nxt)
+            (cond ((equal? nxt b) (append acc (list (lambda () #t))))
+              ((member nxt visited) acc)
+              (else (append acc (causeso edges nxt b (cons nxt visited))))))
+          '()
+          steps)))
+
+    (defun %holds-in (dags a b)
+      (let ((gi (logic-var)))
+        (findall
+          (lambda () (deref-lvar gi))
+          (map2
+            (lambda (d i)
+              (lambda ()
+                (and
+                  (== gi i)
+                  (succeeds? (lambda () (run1 (lambda () #t) (causeso d a b (list a))))))))
+            dags
+            (iota (length dags) 1)))))
+
+    (defun query-text (s eq)
+      (let* ((dags (hash-map-ref eq 'dags))
+             (x (ui:get s 'x))
+             (y (ui:get s 'y))
+             (q
+               (lambda (a b)
+                 (let ((hits (%holds-in dags a b)))
+                   (string-append
+                     "?- causes(G, "
+                     a
+                     ", "
+                     b
+                     ").\n"
+                     (if (null? hits)
+                       "false.\n"
+                       (string-append
+                         "G = "
+                         (join-strings (map number->string hits) " ; ")
+                         ".    % "
+                         (number->string (length hits))
+                         " of "
+                         (number->string (length dags))
+                         "\n")))))))
+        (string-append "```\n" (q x y) "\n" (q y x) "```")))
+
+    ;; ------------------------------------------------------------------
+    ;; Panels
+    ;; ------------------------------------------------------------------
+
+    (defun knowledge-panel (s eq)
+      (ui:panel
+        'info
+        (info "knowledge")
+        'source
+        (code "knowledge")
+        'title
+        "Data and theory"
+        (ui:select
+          "Independences from"
+          (list
+            (cons "oracle" "The true graph (infinite data)")
+            (cons "learned" "PC on data (Discovery tab)"))
+          'value
+          (ui:get s 'eq-source)
+          'on-change
+          (lambda (v) (ui:set! s 'eq-source v) (ui:set! s 'eq-pick #f)))
+        (if (and (equal? (ui:get s 'eq-source) "learned") (not (hash-map-ref eq 'learned)))
+          (ui:text "PC has not finished yet: using the true graph until it does." 'tone "critical")
+          #f)
+        (ui:text "Theory (each statement forbids some arrows):" 'muted #t)
+        (map
+          (lambda (rule)
+            (ui:toggle
+              (cadr rule)
+              'value
+              (if (member (car rule) (ui:get s 'theory)) #t #f)
+              'on-change
+              (lambda (on) (toggle-theory! s (car rule) on))))
+          theory)
+        (ui:kv
+          (list
+            (cons "Graphs consistent" (number->string (length (hash-map-ref eq 'dags))))
+            (cons "Constraints posted" (number->string (hash-map-ref eq 'constraints)))
+            (cons "CLP(B) solutions" (number->string (hash-map-ref eq 'labelled)))
+            (cons
+              "Rejected as cyclic"
+              (number->string (- (hash-map-ref eq 'labelled) (length (hash-map-ref eq 'dags)))))))
+        (if (hash-map-ref eq 'consistent)
+          #f
+          (ui:text "This theory contradicts the data: no graph satisfies both." 'tone "critical"))))
+
+    (defun %nodes (s ids)
+      (map
+        (lambda (v)
+          (let ((n (node-ref (ui:get s 'graph) v)))
+            (hash-map
+              'id
+              v
+              'label
+              (hash-map-ref n 'label)
+              'x
+              (hash-map-ref n 'x)
+              'y
+              (hash-map-ref n 'y)
+              'note
+              (hash-map-ref n 'note)
+              'group
+              (cond ((equal? v (ui:get s 'x)) "driver")
+                ((equal? v (ui:get s 'y)) "outcome")
+                (else "")))))
+        ids))
+
+    (defun cpdag-graph (s eq)
+      (let* ((dags (hash-map-ref eq 'dags))
+             (compelled (%compelled dags))
+             (edges
+               (map
+                 (lambda (k)
+                   (let ((fwd (member-equal? k compelled))
+                         (bwd (member-equal? (cons (cdr k) (car k)) compelled)))
+                     (cond (fwd (hash-map 'from (car k) 'to (cdr k) 'tone "causal"))
+                       (bwd (hash-map 'from (cdr k) 'to (car k) 'tone "causal"))
+                       (else (hash-map 'from (car k) 'to (cdr k) 'kind "undirected")))))
+                 (hash-map-ref eq 'skeleton))))
+        (chart:dag
+          (%nodes s (observed-ids s))
+          (if (null? dags) '() edges)
+          'info
+          (info "cpdag")
+          'source
+          (code "cpdag")
+          'title
+          "What data and theory determine"
+          'subtitle
+          (string-append
+            (number->string (length compelled))
+            " arrows compelled (green), "
+            (number->string (- (length (hash-map-ref eq 'skeleton)) (length compelled)))
+            " undecided")
+          'flex
+          1)))
+
+    (defun member-graph (s eq d i effect)
+      (let ((compelled (%compelled (hash-map-ref eq 'dags))) (g (ui:get s 'graph)))
+        (chart:dag
+          (%nodes s (observed-ids s))
+          (map
+            (lambda (e)
+              (hash-map 'from (car e) 'to (cdr e) 'tone (if (member-equal? e compelled) "" "open")))
+            d)
+          'title
+          (string-append "Graph " (number->string (+ i 1)) (if (%true-dag? g d) " (the truth)" ""))
+          'subtitle
+          (string-append "premium " (signed effect 3))
+          'height
+          210)))
+
+    (defun members-grid (s eq)
+      (let* ((dags (hash-map-ref eq 'dags))
+             (shown (take (min max-members (length dags)) dags))
+             (cells
+               (map2
+                 (lambda (d i) (member-graph s eq d i (list-ref (hash-map-ref eq 'effects) i)))
+                 shown
+                 (iota (length shown))))
+             (rows
+               (let
+                 loop
+                 ((cs cells) (acc '()))
+                 (if (null? cs)
+                   (reverse acc)
+                   (loop (drop (min 4 (length cs)) cs) (cons (take (min 4 (length cs)) cs) acc))))))
+        (ui:panel
+          'info
+          (info "members")
+          'source
+          (code "members")
+          'title
+          (string-append
+            "Every graph the evidence allows ("
+            (number->string (length dags))
+            (if (> (length dags) max-members)
+              (string-append ", first " (number->string max-members))
+              "")
+            ") - red arrows could point either way")
+          (map (lambda (r) (ui:row 'flex 0 r)) rows))))
+
+    (defun premia-plot (s eq a)
+      (let* ((effects (hash-map-ref eq 'effects))
+             (names
+               (map
+                 (lambda (i) (string-append "Graph " (number->string i)))
+                 (iota (length effects) 1))))
+        (chart:plot
+          'info
+          (info "premia")
+          'source
+          (code "premia")
+          'title
+          "Possible value premia (IDA)"
+          'subtitle
+          (string-append "True effect " (signed (hash-map-ref a 'truth) 3))
+          'x
+          (chart:axis "Effect of X on Y" 'format "num" 'zero #t)
+          (chart:bars
+            names
+            effects
+            'label
+            "Premium"
+            'selected
+            (and (ui:get s 'eq-pick) (list-ref names (ui:get s 'eq-pick)))))))
+
+    (defun queries-panel (s eq)
+      (let* ((effects (hash-map-ref eq 'effects))
+             (lo (if (null? effects) 0.0 (apply min effects)))
+             (hi (if (null? effects) 0.0 (apply max effects))))
+        (ui:panel
+          'info
+          (info "queries")
+          'source
+          (code "queries")
+          'title
+          "Queries over the class"
+          (ui:markdown (query-text s eq))
+          (ui:markdown
+            (cond ((null? effects) "No graph is consistent: drop a theory statement.")
+              ((< (- hi lo) 0.0005)
+               (string-append
+                 "Every remaining graph implies the same premium, **"
+                 (signed lo 3)
+                 "**: data and theory together identify it."))
+              (else
+                (string-append
+                  "The data support premia anywhere from **"
+                  (signed lo 3)
+                  "** to **"
+                  (signed hi 3)
+                  "**. Only theory can say which graph, and so which number, is right.")))
+            'tone
+            (if (and (pair? effects) (< (- hi lo) 0.0005)) "good" "warning")))))
+
+    (defun logic-view (s)
+      (let ((eq (equivalence s)) (a (analysis s)))
+        (ui:row
+          (ui:column 'width 330 (knowledge-panel s eq))
+          (ui:column (ui:row 'flex 1 (cpdag-graph s eq)) (ui:row 'flex 0 (members-grid s eq)))
+          (ui:column 'width 420 (ui:row 'flex 1 (premia-plot s eq a)) (queries-panel s eq)))))))

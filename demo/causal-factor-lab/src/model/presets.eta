@@ -1,0 +1,160 @@
+;;; model/presets.eta -- The lab's scenarios: one causal story of a value
+;;; premium, told several ways.
+;;;
+;;; Variables are standardised characteristics of a stock, observed at the
+;;; start of a month, and its return over the month (in %, so the return's
+;;; own noise is large: about 2.5% a month). The value effect is small and
+;;; positive, as the literature finds for a risk premium; what changes from
+;;; scenario to scenario is what else is going on, and what the regression
+;;; conditions on.
+;;;
+;;; The default ("The full picture") is built so that the classic
+;;; specification errors are each visible:
+;;;   - the true effect of value on returns is +0.06 (all through distress);
+;;;   - no controls: +0.18 (illiquidity confounds it upwards);
+;;;   - controlling for illiquidity only: about -0.02 (quality, still
+;;;     omitted, pushes the other way: the sign flips);
+;;;   - adding media attention (a collider): about -0.6;
+;;;   - adding distress (the mediator): 0 - the premium is controlled away.
+
+(module model.presets
+  (import std.core std.collections model.graph)
+  (export preset-ids preset-options preset-ref default-preset)
+  (begin
+
+    ;; Node positions are shared by every scenario, so switching keeps the
+    ;; picture stable and only edges come and go.
+    (define all-nodes
+      (list
+        (make-node
+          "illiq"
+          "Illiquidity"
+          0.02
+          0.1
+          1.0
+          "Illiquid stocks trade cheaply (high book-to-market) and earn an illiquidity premium: a confounder.")
+        (make-node
+          "quality"
+          "Profitability"
+          0.02
+          0.9
+          1.0
+          "Profitable firms trade at high prices (low book-to-market) and earn more: a confounder pushing the other way.")
+        (make-node "value" "Value (B/M)" 0.33 0.5 1.0 "The factor: standardised book-to-market.")
+        (make-node
+          "distress"
+          "Distress risk"
+          0.64
+          0.12
+          1.0
+          "Cheap firms are closer to distress, and distress risk is priced: the mechanism (a mediator).")
+        (make-node
+          "ret"
+          "Return"
+          0.98
+          0.5
+          2.5
+          "Next month's return, in %. Most of its variation is noise.")
+        (make-node
+          "media"
+          "Media attention"
+          0.64
+          0.92
+          1.0
+          "Coverage rises for cheap, troubled names and for big movers: caused by value and by returns (a collider).")
+        (make-node
+          "rates"
+          "Rate shock"
+          0.98
+          0.06
+          1.0
+          "A macro shock that moves returns only: adjusting for it is harmless and sharpens estimates.")))
+
+    (defun e (a b w) (make-edge a b w))
+
+    (define confounders
+      (list
+        (e "illiq" "value" 0.7)
+        (e "illiq" "ret" 0.4)
+        (e "quality" "value" -0.3)
+        (e "quality" "ret" 0.3)))
+
+    (define mechanism (list (e "value" "distress" 0.5) (e "distress" "ret" 0.12)))
+
+    (define collider (list (e "value" "media" 0.5) (e "ret" "media" 0.6)))
+
+    (define macro (list (e "rates" "ret" -0.4)))
+
+    ;; A scenario: its graph, which variables are X and Y, the regression's
+    ;; controls, the variables nobody observes, and the story.
+    (defun scenario (id title edges controls latent story)
+      (hash-map
+        'id
+        id
+        'title
+        title
+        'graph
+        (make-graph all-nodes edges)
+        'x
+        "value"
+        'y
+        "ret"
+        'controls
+        controls
+        'latent
+        latent
+        'story
+        story))
+
+    (define presets
+      (list
+        (scenario
+          "full"
+          "The full picture"
+          (append confounders mechanism collider macro)
+          '()
+          '()
+          "Value earns a small premium through distress risk (+0.06). Two confounders push the naive estimate in opposite directions, and media attention sits downstream of both value and returns. Try adding controls one at a time and watch the estimate jump, and even change sign, while the truth stays put.")
+        (scenario
+          "confounded"
+          "Confounding"
+          (append confounders (list (e "value" "ret" 0.06)))
+          '()
+          '()
+          "Illiquidity makes stocks both cheap and rewarding, so value looks better than it is. Adjust for illiquidity alone and profitability, still omitted, drags the estimate below zero. Only the full back-door set recovers +0.06.")
+        (scenario
+          "collider"
+          "Collider bias"
+          (append (list (e "value" "ret" 0.06)) collider)
+          '("media")
+          '()
+          "Among stocks in the news, cheap ones that are covered must have done something to deserve it, and Berkson's paradox does the rest: conditioning on attention makes value look like a losing bet. Remove the control and the bias disappears.")
+        (scenario
+          "mediator"
+          "Over-control"
+          (append mechanism macro)
+          '("distress" "rates")
+          '()
+          "The premium is compensation for distress risk. Control for distress and you remove the very channel that pays it: the regression reports no premium at all. Controlling for the rate shock, by contrast, is harmless.")
+        (scenario
+          "front-door"
+          "Hidden confounder"
+          (append confounders mechanism macro)
+          '()
+          '("illiq")
+          "Nobody measures illiquidity well, so no regression can adjust for it and the back-door is shut. But value acts only through distress, so the front-door formula still identifies the effect: the ID algorithm finds it.")))
+
+    (define default-preset "full")
+
+    (define preset-ids (map (lambda (p) (hash-map-ref p 'id)) presets))
+
+    (define preset-options
+      (map (lambda (p) (cons (hash-map-ref p 'id) (hash-map-ref p 'title))) presets))
+
+    (defun preset-ref (id)
+      (let
+        loop
+        ((ps presets))
+        (cond ((null? ps) (car presets))
+          ((equal? (hash-map-ref (car ps) 'id) id) (car ps))
+          (else (loop (cdr ps))))))))

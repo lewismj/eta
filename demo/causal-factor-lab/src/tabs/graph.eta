@@ -1,0 +1,788 @@
+;;; tabs/graph.eta -- The causal graph lab: draw the mechanism, choose the
+;;; regression, and see at once whether it measures a cause.
+;;;
+;;; The graph is editable: drag from one variable onto another to add a
+;;; cause, click an arrow to change its strength, reverse or delete it.
+;;; Clicking a variable conditions on it (adds it to the regression), or,
+;;; in the other click modes, hides it or makes it X or Y. After every
+;;; change:
+;;;   - every path between X and Y is listed and coloured on the graph:
+;;;     green = causal and open, red = non-causal and open (it biases the
+;;;     estimate), grey dashes = blocked; the logic proof says why;
+;;;   - the verdict compares the regression's coefficient with the true
+;;;     causal effect (both exact: they come from the model's covariance);
+;;;   - Identification says which control sets would be right, or, with
+;;;     hidden variables, whether anything can be (ID, front-door);
+;;;   - the backtest re-simulates twenty years of months and shows the
+;;;     premium each specification would have earned, through a regime
+;;;     change that breaks confounded estimates and leaves causal ones alone.
+
+(module tabs.graph
+  (import std.core
+    std.collections
+    std.ui
+    std.chart
+    app.format
+    app.resources
+    app.state
+    model.graph
+    model.presets
+    model.scm
+    model.paths
+    model.identify
+    model.panel
+    model.jobs
+    app.pool)
+  (export graph-state graph-view graph-tick! current-panel)
+  (begin
+
+    (defun info (name) (help (string-append "graph/" name)))
+
+    (define panel-source
+      (source-excerpts
+        '(("scenario" ("model/presets.eta" "scenario") ("app/state.eta" "load-preset!"))
+          ("regression"
+            ("app/state.eta" "toggle-control!" "toggle-latent!")
+            ("tabs/graph.eta" "click-node!"))
+          ("edit"
+            ("model/graph.eta" "add-edge" "flip-edge")
+            ("tabs/graph.eta" "connect!" "edge-panel"))
+          ("causal-graph" ("tabs/graph.eta" "dag-nodes" "dag-edges" "causal-graph"))
+          ("paths"
+            ("model/paths.eta" "stepo" "%paths-from" "%blockers" "all-paths")
+            ("std/logic.eta" "findall" "membero" "naf")
+            ("std/causal.eta" "dag:d-connected?" "%path-active?"))
+          ("proof"
+            ("model/paths.eta" "%blockers" "%openers" "path-proof")
+            ("std/logic.eta" "succeeds?" "naf" "run1"))
+          ("verdict"
+            ("model/scm.eta" "implied-cov" "causal-effect" "population-coef")
+            ("app/state.eta" "analysis"))
+          ("identification"
+            ("model/identify.eta" "identify")
+            ("tabs/graph.eta" "identification-text")
+            ("std/causal.eta" "dag:satisfies-backdoor?" "dag:adjustment-sets-observed")
+            ("std/causal/admg.eta" "admg:project")
+            ("std/causal/adjustment.eta" "front-door?")
+            ("std/causal/identify.eta" "id" "%id-rec"))
+          ("backtest"
+            ("model/panel.eta" "panel-step" "fm-series")
+            ("model/scm.eta" "shift-mechanism" "sample-cov!")
+            ("tabs/graph.eta" "backtest-plot")))))
+
+    (defun code (name) (hash-map-ref panel-source name #f))
+
+    ;; This tab's state, merged into the app state.
+    (define graph-state (list 'click "condition" 'shift -1.0 'panel #f 'panel-key #f))
+
+    (define new-edge-weight 0.3)
+    ;; Months per job: 20 jobs for 20 years, spread over the actors.
+    (define months-per-job 12)
+    (define panel-seed 2024)
+
+    (defun label (s id) (node-label (ui:get s 'graph) id))
+
+    ;; ------------------------------------------------------------------
+    ;; Edits
+    ;; ------------------------------------------------------------------
+
+    (define click-options
+      (list
+        (cons "condition" "Condition on it (add to the regression)")
+        (cons "latent" "Hide it (unobserved)")
+        (cons "x" "Make it the factor X")
+        (cons "y" "Make it the outcome Y")))
+
+    (defun click-node! (s v)
+      (ui:set! s 'edit-error #f)
+      (let ((mode (ui:get s 'click)))
+        (cond ((equal? mode "latent") (toggle-latent! s v))
+          ((equal? mode "x") (set-x! s v))
+          ((equal? mode "y") (set-y! s v))
+          (else (toggle-control! s v)))))
+
+    ;; Dragging a onto b draws a -> b (an existing b -> a is reversed).
+    (defun connect! (s a b)
+      (set-graph! s (add-edge (ui:get s 'graph) a b new-edge-weight))
+      (when (edge-ref (ui:get s 'graph) a b) (ui:set! s 'sel-edge (cons a b))))
+
+    (defun select-edge! (s a b)
+      (let ((cur (ui:get s 'sel-edge)))
+        (ui:set! s 'sel-edge (if (equal? cur (cons a b)) #f (cons a b)))
+        (ui:set! s 'edit-error #f)))
+
+    (defun flip! (s)
+      (let ((e (ui:get s 'sel-edge)))
+        (when e
+          (set-graph! s (flip-edge (ui:get s 'graph) (car e) (cdr e)))
+          (when (edge-ref (ui:get s 'graph) (cdr e) (car e))
+            (ui:set! s 'sel-edge (cons (cdr e) (car e)))))))
+
+    (defun delete! (s)
+      (let ((e (ui:get s 'sel-edge)))
+        (when e
+          (set-graph! s (remove-edge (ui:get s 'graph) (car e) (cdr e)))
+          (ui:set! s 'sel-edge #f))))
+
+    (defun reweight! (s w)
+      (let ((e (ui:get s 'sel-edge)))
+        (when e (set-graph! s (cons 'ok (set-weight (ui:get s 'graph) (car e) (cdr e) w))))))
+
+    ;; ------------------------------------------------------------------
+    ;; The backtest panel: rebuilt when the model or the regime changes,
+    ;; then simulated a few months per tick.
+    ;; ------------------------------------------------------------------
+
+    ;; Controls do not need new data (any specification replays over the
+    ;; stored months); the model, the factor and the regime do.
+    (defun panel-key (s) (list (ui:get s 'graph) (ui:get s 'x) (ui:get s 'shift)))
+
+    ;; A new model, factor or regime: an empty panel, and one "months" job
+    ;; per block of months for the worker actors (model/jobs.eta).
+    (defun current-panel (s)
+      (when (not (equal? (ui:get s 'panel-key) (panel-key s)))
+        (let* ((g (ui:get s 'graph))
+               (x (ui:get s 'x))
+               (p (panel-new panel-seed g x (ui:get s 'shift)))
+               (months (panel-months p))
+               (wire (graph->wire g)))
+          (ui:set! s 'panel-key (panel-key s))
+          (ui:set! s 'panel p)
+          (task-start!
+            "backtest"
+            (map
+              (lambda (start)
+                (list
+                  'months
+                  (list
+                    wire
+                    x
+                    (ui:get s 'shift)
+                    panel-seed
+                    start
+                    (min months-per-job (- months start))
+                    (hash-map-ref p 'stocks)
+                    (panel-shift-at p))))
+              (iota (exact (ceiling (/ months months-per-job))) 0 months-per-job)))))
+      (ui:get s 'panel))
+
+    ;; File the blocks of months the workers have finished.
+    (defun graph-tick! (s)
+      (let ((p (current-panel s)))
+        (when (< (panel-filled p) (panel-months p))
+          (let ((done (filter (lambda (r) r) (vector->list (task-results "backtest")))))
+            (when (pair? done)
+              (ui:set! s 'panel (foldl (lambda (acc r) (panel-fill acc (car r) (cadr r))) p done)))))))
+
+    ;; ------------------------------------------------------------------
+    ;; The graph
+    ;; ------------------------------------------------------------------
+
+    (defun %role (s v)
+      (cond ((equal? v (ui:get s 'x)) "X")
+        ((equal? v (ui:get s 'y)) "Y")
+        ((member v (ui:get s 'controls)) "Z")
+        ((member v (ui:get s 'latent)) "U")
+        (else #f)))
+
+    (defun dag-nodes (s a)
+      (map
+        (lambda (n)
+          (let* ((v (hash-map-ref n 'id))
+                 (base
+                   (hash-map
+                     'id
+                     v
+                     'label
+                     (hash-map-ref n 'label)
+                     'x
+                     (hash-map-ref n 'x)
+                     'y
+                     (hash-map-ref n 'y)
+                     'note
+                     (hash-map-ref n 'note)
+                     'group
+                     (cond ((equal? v (ui:get s 'x)) "driver")
+                       ((equal? v (ui:get s 'y)) "outcome")
+                       ((member v (ui:get s 'latent)) "latent")
+                       (else ""))
+                     'mark
+                     (if (member v (ui:get s 'controls)) "conditioned" ""))))
+            (let* ((role (%role s v)) (with-badge (if role (hash-map-assoc base 'badge role) base)))
+              ;; The outcome shows the regression's estimate, so a change
+              ;; of controls pulses into it.
+              (if (and (equal? v (ui:get s 'y)) (hash-map-ref a 'yours))
+                (hash-map-assoc
+                  (hash-map-assoc with-badge 'value (hash-map-ref a 'yours))
+                  'format
+                  "num")
+                with-badge))))
+        (graph-nodes (ui:get s 'graph))))
+
+    ;; Tone of each graph edge from the paths: the selected path alone,
+    ;; or else every open path (causal green, biasing red).
+    (defun %edge-tones (s a)
+      (let* ((paths (hash-map-ref a 'paths))
+             (sel (ui:get s 'path))
+             (chosen (and sel (< sel (length paths)) (list-ref paths sel)))
+             (tone-of
+               (lambda (p)
+                 (cond ((not (path-open? p)) "blocked")
+                   ((eq? (hash-map-ref p 'kind) 'causal) "causal")
+                   (else "open")))))
+        (if chosen
+          (map (lambda (k) (cons k (tone-of chosen))) (path-edge-keys chosen))
+          (foldl
+            (lambda (acc p)
+              (if (path-open? p)
+                (append acc (map (lambda (k) (cons k (tone-of p))) (path-edge-keys p)))
+                acc))
+            '()
+            ;; red wins over green where they share an edge
+            (append
+              (filter (lambda (p) (eq? (hash-map-ref p 'kind) 'causal)) paths)
+              (filter (lambda (p) (not (eq? (hash-map-ref p 'kind) 'causal))) paths))))))
+
+    (defun dag-edges (s a)
+      (let ((tones (%edge-tones s a)) (sel (ui:get s 'path)))
+        (map
+          (lambda (e)
+            (let* ((k (string-append (edge-from e) "->" (edge-to e)))
+                   (hit
+                     (let
+                       loop
+                       ((ts (reverse tones)))
+                       (cond ((null? ts) #f)
+                         ((equal? (car (car ts)) k) (cdr (car ts)))
+                         (else (loop (cdr ts)))))))
+              (hash-map
+                'from
+                (edge-from e)
+                'to
+                (edge-to e)
+                'weight
+                (edge-w e)
+                'tone
+                (cond (hit hit) (sel "muted") (else "")))))
+          (graph-edges (ui:get s 'graph)))))
+
+    (defun causal-graph (s a)
+      (let ((e (ui:get s 'sel-edge)))
+        (chart:dag
+          (dag-nodes s a)
+          (dag-edges s a)
+          'info
+          (info "causal-graph")
+          'source
+          (code "causal-graph")
+          'title
+          "Causal graph"
+          'subtitle
+          "Drag between variables to add a cause - click an arrow to edit it - click a variable to use it"
+          'flex
+          1
+          'selected-edge
+          (and e (string-append (car e) "->" (cdr e)))
+          'on-select
+          (lambda (v) (click-node! s v))
+          'on-edge
+          (lambda (a2 b) (select-edge! s a2 b))
+          'on-connect
+          (lambda (a2 b) (connect! s a2 b)))))
+
+    ;; ------------------------------------------------------------------
+    ;; Left column
+    ;; ------------------------------------------------------------------
+
+    (defun scenario-panel (s)
+      (let ((p (preset-ref (ui:get s 'preset))))
+        (ui:panel
+          'info
+          (info "scenario")
+          'source
+          (code "scenario")
+          'title
+          "Scenario"
+          (ui:select
+            "Story"
+            preset-options
+            'value
+            (ui:get s 'preset)
+            'on-change
+            (lambda (v) (load-preset! s v)))
+          (ui:text (hash-map-ref p 'story) 'muted #t)
+          (ui:button
+            "Reset this scenario"
+            'on-click
+            (lambda (ev) (load-preset! s (ui:get s 'preset)))))))
+
+    (defun %names (s ids)
+      (if (null? ids) "none" (join-strings (map (lambda (v) (label s v)) ids) ", ")))
+
+    (defun regression-panel (s a)
+      (let ((sets (hash-map-ref (hash-map-ref a 'ident) 'sets)) (obs (observed-ids s)))
+        (ui:panel
+          'info
+          (info "regression")
+          'source
+          (code "regression")
+          'title
+          "Your regression"
+          (ui:row
+            'flex
+            0
+            (ui:select
+              "Factor X"
+              (map (lambda (v) (cons v (label s v))) obs)
+              'value
+              (ui:get s 'x)
+              'on-change
+              (lambda (v) (set-x! s v)))
+            (ui:select
+              "Outcome Y"
+              (map (lambda (v) (cons v (label s v))) obs)
+              'value
+              (ui:get s 'y)
+              'on-change
+              (lambda (v) (set-y! s v))))
+          (ui:select
+            "Clicking a variable"
+            click-options
+            'value
+            (ui:get s 'click)
+            'on-change
+            (lambda (v) (ui:set! s 'click v)))
+          (ui:kv
+            (list
+              (cons "Controls (Z)" (%names s (ui:get s 'controls)))
+              (cons "Unobserved (U)" (%names s (ui:get s 'latent)))))
+          (ui:row
+            'flex
+            0
+            (ui:button
+              "Adjust correctly"
+              'variant
+              "primary"
+              'on-click
+              (lambda (ev) (when (pair? sets) (set-controls! s (car sets)))))
+            (ui:button "No controls" 'on-click (lambda (ev) (set-controls! s '()))))
+          (if (ui:get s 'edit-error) (ui:text (ui:get s 'edit-error) 'tone "critical") #f))))
+
+    (defun edge-panel (s)
+      (let* ((e (ui:get s 'sel-edge)) (edge (and e (edge-ref (ui:get s 'graph) (car e) (cdr e)))))
+        (ui:panel
+          'info
+          (info "edit")
+          'source
+          (code "edit")
+          'title
+          "Edit the mechanism"
+          (if edge
+            (ui:column
+              'flex
+              0
+              (ui:text (string-append (label s (car e)) " → " (label s (cdr e))))
+              (ui:slider
+                "Strength (structural coefficient)"
+                'min
+                -1.0
+                'max
+                1.0
+                'step
+                0.02
+                'value
+                (edge-w edge)
+                'format
+                "num"
+                'on-change
+                (lambda (w) (reweight! s w)))
+              (ui:row
+                'flex
+                0
+                (ui:button "Reverse" 'on-click (lambda (ev) (flip! s)))
+                (ui:button "Delete" 'on-click (lambda (ev) (delete! s)))
+                (ui:button "Done" 'on-click (lambda (ev) (ui:set! s 'sel-edge #f)))))
+            (ui:text
+              "Drag from one variable onto another to add a cause. Click an arrow to change its strength, reverse it or delete it."
+              'muted
+              #t)))))
+
+    ;; ------------------------------------------------------------------
+    ;; Right column
+    ;; ------------------------------------------------------------------
+
+    (defun %sign-flip? (a b) (and a b (< (* a b) 0.0) (> (abs a) 0.005) (> (abs b) 0.005)))
+
+    (defun verdict-text (s a)
+      (let* ((truth (hash-map-ref a 'truth))
+             (yours (hash-map-ref a 'yours))
+             (ident (hash-map-ref a 'ident))
+             (ok (hash-map-ref ident 'backdoor-ok))
+             (open-bad
+               (filter
+                 (lambda (p) (and (path-open? p) (not (eq? (hash-map-ref p 'kind) 'causal))))
+                 (hash-map-ref a 'paths)))
+             (issues (hash-map-ref a 'issues))
+             (x (label s (ui:get s 'x))))
+        (cond ((not yours) "The regressors are perfectly collinear: the regression has no answer.")
+          (ok
+            (string-append
+              "**Causal.** The controls satisfy the back-door criterion, so the coefficient on *"
+              x
+              "* is its causal effect: "
+              (signed yours 3)
+              "."))
+          (else
+            (string-append
+              (cond ((%sign-flip? yours truth) "**Wrong sign.** ")
+                ((> (abs (- yours truth)) (* 0.5 (max 0.01 (abs truth)))) "**Badly biased.** ")
+                (else "**Biased.** "))
+              "Your regression reports "
+              (signed yours 3)
+              " for an effect of "
+              (signed truth 3)
+              ".\n\n"
+              (apply
+                string-append
+                (map
+                  (lambda (p)
+                    (string-append "- Open non-causal path: " (path-label (ui:get s 'graph) p) "\n"))
+                  open-bad))
+              (apply
+                string-append
+                (map
+                  (lambda (i)
+                    (string-append
+                      "- *"
+                      (label s (car i))
+                      "* "
+                      (cond ((eq? (cdr i) 'mediator)
+                             "is a mediator: controlling for it removes part of the effect")
+                        ((eq? (cdr i) 'collider)
+                         "is caused by both X and Y: conditioning on it opens a collider")
+                        (else "descends from X: it should not be a control"))
+                      "\n"))
+                  issues)))))))
+
+    (defun verdict-panel (s a)
+      (let* ((truth (hash-map-ref a 'truth))
+             (yours (hash-map-ref a 'yours))
+             (ok (hash-map-ref (hash-map-ref a 'ident) 'backdoor-ok)))
+        (ui:panel
+          'info
+          (info "verdict")
+          'source
+          (code "verdict")
+          'title
+          "Verdict"
+          (ui:row
+            'flex
+            0
+            (ui:stat "True effect" truth 'format "num")
+            (ui:stat "Your estimate" (or yours 0.0) 'format "num")
+            (ui:stat "Bias" (if yours (- yours truth) 0.0) 'format "num"))
+          (ui:markdown
+            (verdict-text s a)
+            'tone
+            (cond (ok "good") ((and yours (%sign-flip? yours truth)) "critical") (else "warning"))))))
+
+    (defun identification-text (s a)
+      (let* ((g (ui:get s 'graph))
+             (ident (hash-map-ref a 'ident))
+             (status (hash-map-ref ident 'status))
+             (x (ui:get s 'x))
+             (y (ui:get s 'y))
+             (tx (lambda (v) (string-append "\\text{" (label s v) "}")))
+             (set-tex
+               (lambda (zs)
+                 (if (null? zs)
+                   "\\varnothing"
+                   (string-append "\\{" (join-strings (map tx zs) ", ") "\\}"))))
+             (sets (hash-map-ref ident 'sets)))
+        (cond ((eq? status 'no-effect)
+               (string-append
+                 "There is no directed path from *"
+                 (label s x)
+                 "* to *"
+                 (label s y)
+                 "*: intervening on it changes nothing.\n\n$$P(y \\mid do(x)) = P(y)$$"))
+          ((eq? status 'adjust)
+           (string-append
+             "**Identified by adjustment** (back-door criterion). Minimal valid sets:\n\n"
+             (apply string-append (map (lambda (z) (string-append "- $" (set-tex z) "$\n")) sets))
+             "\nWith $Z = "
+             (set-tex (car sets))
+             "$:\n\n$$P(y \\mid do(x)) = "
+             (if (null? (car sets)) "P(y \\mid x)" "\\sum_{z} P(y \\mid x, z)\\,P(z)")
+             "$$\n\nIn this linear model the effect is the coefficient on $x$ in the regression of $y$ on $x$ and $Z$: "
+             (signed (or (hash-map-ref a 'adjusted) 0.0) 3)
+             ".\n\nYour controls "
+             (if (hash-map-ref ident 'backdoor-ok)
+               "**are** one of the valid sets (or a superset of one)."
+               "are **not** valid.")))
+          ((eq? status 'front-door)
+           (let ((m (car (hash-map-ref ident 'front-door))))
+             (string-append
+               "**No adjustment works:** every valid set needs an unobserved variable. "
+               "But *"
+               (label s m)
+               "* satisfies the **front-door criterion**, so the effect is still identified:\n\n"
+               "$$P(y \\mid do(x)) = \\sum_{m} P(m \\mid x) \\sum_{x'} P(y \\mid x', m)\\,P(x')$$\n\n"
+               "Linear version: (effect of $x$ on $m$) × (effect of $m$ on $y$ given $x$) = "
+               (signed
+                 (* (or (population-coef g x m '()) 0.0) (or (population-coef g m y (list x)) 0.0))
+                 3)
+               ".\n\nThe ID algorithm (Shpitser-Pearl) agrees; its estimand:\n\n```\n"
+               (or (hash-map-ref ident 'id-raw) "")
+               "\n```")))
+          ((eq? status 'id)
+           (string-append
+             "**No adjustment set or front-door mediator works**, but the complete ID algorithm still identifies the effect. Its estimand (P(a b c) reads as P(a | b, c)):\n\n```\n"
+             (hash-map-ref ident 'id-raw)
+             "\n```"))
+          (else
+            (string-append
+              "**Not identifiable.** With these variables unobserved, no formula over the observed ones equals $P(y \\mid do(x))$: "
+              "the ID algorithm finds a hedge. Any regression is an association, not an effect. Observe more, or argue from theory.")))))
+
+    (defun identification-panel (s a)
+      (ui:panel
+        'info
+        (info "identification")
+        'source
+        (code "identification")
+        'title
+        "Identification"
+        (ui:markdown (identification-text s a))))
+
+    (defun proof-panel (s a)
+      (let* ((paths (hash-map-ref a 'paths))
+             (sel (ui:get s 'path))
+             (p
+               (cond ((and sel (< sel (length paths))) (list-ref paths sel))
+                 (else
+                   (let ((bad
+                           (filter
+                             (lambda (p)
+                               (and (path-open? p) (not (eq? (hash-map-ref p 'kind) 'causal))))
+                             paths)))
+                     (if (pair? bad) (car bad) (if (pair? paths) (car paths) #f)))))))
+        (ui:panel
+          'info
+          (info "proof")
+          'source
+          (code "proof")
+          'title
+          "Why (logic proof)"
+          (if p
+            (ui:markdown (path-proof (ui:get s 'graph) p (ui:get s 'controls)))
+            (ui:text "X and Y are not connected by any path." 'muted #t)))))
+
+    ;; ------------------------------------------------------------------
+    ;; Paths and backtest
+    ;; ------------------------------------------------------------------
+
+    (defun paths-table (s a)
+      (let* ((g (ui:get s 'graph))
+             (rows
+               (map2
+                 (lambda (p i)
+                   (let ((kind (hash-map-ref p 'kind)) (open (path-open? p)))
+                     (hash-map
+                       'i
+                       i
+                       'path
+                       (path-label g p)
+                       'kind
+                       (cond ((eq? kind 'causal) "causal")
+                         ((eq? kind 'back-door) "back-door")
+                         (else "non-causal"))
+                       'status
+                       (if open "open" "blocked")
+                       'effect
+                       (cond ((and open (eq? kind 'causal)) "carries the effect")
+                         (open "biases the estimate")
+                         ((eq? kind 'causal) "effect controlled away")
+                         (else "harmless")))))
+                 (hash-map-ref a 'paths)
+                 (iota (length (hash-map-ref a 'paths))))))
+        (ui:table
+          rows
+          '((path "Path") (kind "Type") (status "Status") (effect "Consequence"))
+          'key
+          'i
+          'selected
+          (ui:get s 'path)
+          'info
+          (info "paths")
+          'source
+          (code "paths")
+          'title
+          (string-append "Paths from X to Y (" (number->string (length rows)) ")")
+          'on-select
+          (lambda (row)
+            (let ((i (hash-map-ref row 'i)))
+              (ui:set! s 'path (if (equal? i (ui:get s 'path)) #f i)))))))
+
+    (defun %cumsum (xs)
+      (let
+        loop
+        ((xs xs) (total 0.0) (acc '()))
+        (if (null? xs)
+          (reverse acc)
+          (let ((t2 (+ total (car xs)))) (loop (cdr xs) t2 (cons t2 acc))))))
+
+    (defun %stats-text (xs from to)
+      (let ((part (take (- to from) (drop from xs))))
+        (if (< (length part) 6) "-" (fixed (hash-map-ref (series-stats part) 'sharpe) 2))))
+
+    (defun backtest-plot (s a)
+      (let* ((p (current-panel s))
+             (x (ui:get s 'x))
+             (y (ui:get s 'y))
+             (sets (hash-map-ref (hash-map-ref a 'ident) 'sets))
+             (done (car (panel-progress p)))
+             (months (panel-months p))
+             (shift (panel-shift-at p))
+             (ts (map (lambda (m) (/ (+ m 1) 12.0)) (iota done)))
+             (series
+               (append
+                 (list (list "Your regression" (fm-series p x y (ui:get s 'controls)) 0))
+                 (list (list "No controls" (fm-series p x y '()) 1))
+                 (if (pair? sets)
+                   (list (list "Valid adjustment" (fm-series p x y (car sets)) 2))
+                   '())))
+             (truth (hash-map-ref a 'truth))
+             (cums (map (lambda (sr) (%cumsum (cadr sr))) series))
+             (all (apply append (cons (map (lambda (t1) (* truth 12.0 t1)) ts) cums)))
+             (lo (if (null? all) -1.0 (min 0.0 (apply min all))))
+             (hi (if (null? all) 1.0 (max 0.0 (apply max all)))))
+        (chart:plot
+          'info
+          (info "backtest")
+          'source
+          (code "backtest")
+          'title
+          "Backtest: cumulative factor premium"
+          'subtitle
+          (string-append
+            (if (< done months)
+              (string-append
+                "simulating month "
+                (number->string done)
+                " / "
+                (number->string months))
+              "20 years, 300 stocks a month")
+            " - regime change at year "
+            (number->string (exact (/ shift 12))))
+          'x
+          (chart:axis "Years" 'format "num" 'min 0 'max (/ months 12.0))
+          'y
+          (chart:axis "Cumulative premium" 'format "num")
+          (chart:line
+            (list (/ shift 12.0) (/ shift 12.0))
+            (list lo hi)
+            'label
+            "Regime change"
+            'width
+            1
+            'slot
+            7
+            'key
+            "shift")
+          (chart:line
+            ts
+            (map (lambda (t1) (* truth 12.0 t1)) ts)
+            'label
+            "True effect"
+            'width
+            1
+            'slot
+            3
+            'key
+            "truth")
+          (map2
+            (lambda (sr cum)
+              (chart:line
+                ts
+                cum
+                'label
+                (car sr)
+                'slot
+                (caddr sr)
+                'emphasis
+                (= (caddr sr) 0)
+                'key
+                (car sr)))
+            series
+            cums))))
+
+    (defun backtest-panel (s a)
+      (let* ((p (current-panel s))
+             (x (ui:get s 'x))
+             (y (ui:get s 'y))
+             (shift (panel-shift-at p))
+             (done (car (panel-progress p)))
+             (sets (hash-map-ref (hash-map-ref a 'ident) 'sets))
+             (row
+               (lambda (name controls)
+                 (let ((xs (fm-series p x y controls)))
+                   (cons
+                     name
+                     (string-append
+                       (%stats-text xs 0 (min done shift))
+                       " → "
+                       (if (> done shift) (%stats-text xs shift done) "-")))))))
+        (ui:panel
+          'info
+          (info "backtest")
+          'source
+          (code "backtest")
+          'title
+          "Regime change"
+          (ui:slider
+            "How value is formed after the change (×)"
+            'min
+            -1.0
+            'max
+            1.5
+            'step
+            0.25
+            'value
+            (ui:get s 'shift)
+            'format
+            "num"
+            'live
+            #f
+            'on-change
+            (lambda (v) (ui:set! s 'shift v)))
+          (ui:text "Sharpe ratio before → after the change:" 'muted #t)
+          (ui:kv
+            (append
+              (list (row "Your regression" (ui:get s 'controls)) (row "No controls" '()))
+              (if (pair? sets) (list (row "Valid adjustment" (car sets))) '())))
+          (ui:progress
+            "Simulating twenty years of months"
+            'value
+            (/ (panel-filled p) (* 1.0 (panel-months p)))
+            'detail
+            (progress-detail "backtest" (panel-filled p) (panel-months p) "months")
+            'tone
+            (if (task-error "backtest") "critical" "")))))
+
+    ;; Left: scenario, regression, edits. Middle: the graph over the paths
+    ;; and the backtest. Right: verdict, identification, proof.
+    (defun graph-view (s)
+      (let ((a (analysis s)))
+        (ui:row
+          (ui:column
+            'width
+            310
+            (scenario-panel s)
+            (regression-panel s a)
+            (edge-panel s)
+            (backtest-panel s a))
+          (ui:column
+            (ui:row 'flex 1.25 (causal-graph s a))
+            (ui:row 'flex 1 (ui:column 'flex 1.1 (paths-table s a)) (backtest-plot s a)))
+          (ui:column 'width 400 (verdict-panel s a) (identification-panel s a) (proof-panel s a)))))))

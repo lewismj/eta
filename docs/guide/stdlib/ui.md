@@ -77,6 +77,8 @@ and `'()` are ignored, so `(if cond node #f)` and `(map ...)` work inline.
 | `(ui:row . children)` / `(ui:column . children)` | Flex layout. `'width` (px), `'height` (px), `'flex` (grow factor; `0` sizes to content), `'align` (`"start"`, `"center"`, `"end"` on the cross axis). Panels in a column keep their natural height; the column scrolls. |
 | `(ui:panel . children)` / `(ui:card . children)` | Surface with an optional `'title`. |
 | `(ui:heading text)` / `(ui:text text)` | Text; `(ui:text s 'muted #t)` for secondary notes, `'tone "critical"` for an error (announced as an alert). |
+| `(ui:progress label)` | Progress of a computation: `'value` 0..1 (omit for unknown length), `'detail` text, `'tone "critical"` on failure. |
+| `(ui:markdown text)` | Markdown in the page, as in panel help (tables, code, `$...$` and `$$...$$` maths); `'tone` `"critical"`, `"good"` or `"warning"` adds a coloured rule. |
 | `(ui:stat label value)` | Headline figure. `'format`: `"num"`, `"pct"`, `"bp"`, `"int"`, `"usd"`. |
 | `(ui:kv rows)` | Key/value list from `(label . value)` pairs. |
 | `(ui:button label)` | `'on-click`, `'variant "primary"`. |

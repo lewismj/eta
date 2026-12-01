@@ -104,3 +104,32 @@ describe('tabs', () => {
     expect(parseTabs(undefined)).toEqual([]);
   });
 });
+
+describe('markdown', () => {
+  it('renders markdown in the page and tints it by tone', () => {
+    render(() => <NodeView node={n('markdown', { text: 'The estimate is **biased**.', tone: 'critical' })} />);
+    const el = document.querySelector('.inline-markdown') as HTMLElement;
+    expect(el.querySelector('strong')!.textContent).toBe('biased');
+    expect(el.classList.contains('tone-critical')).toBe(true);
+  });
+});
+
+describe('progress', () => {
+  it('shows a determinate bar with its detail', () => {
+    render(() => <NodeView node={n('progress', { label: 'Backtest', value: 0.25, detail: '60 / 240 months' })} />);
+    const bar = screen.getByRole('progressbar');
+    expect(bar.getAttribute('aria-valuenow')).toBe('25');
+    expect((bar.firstElementChild as HTMLElement).style.width).toBe('25%');
+    expect(screen.getByText('60 / 240 months')).toBeTruthy();
+  });
+
+  it('is indeterminate without a value and complete at 1', () => {
+    render(() => (
+      <NodeView node={n('row', {}, [n('progress', { label: 'a' }, [], 'r/a'), n('progress', { label: 'b', value: 1 }, [], 'r/b')])} />
+    ));
+    const [a, b] = Array.from(document.querySelectorAll('.progress'));
+    expect(a.classList.contains('indeterminate')).toBe(true);
+    expect(screen.getAllByRole('progressbar')[0].getAttribute('aria-valuenow')).toBeNull();
+    expect(b.classList.contains('complete')).toBe(true);
+  });
+});

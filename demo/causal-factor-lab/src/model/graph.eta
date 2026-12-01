@@ -1,0 +1,209 @@
+;;; model/graph.eta -- The causal graph the lab is about, and its edits.
+;;;
+;;; A graph is a hash map with 'nodes and 'edges:
+;;;   node  (hash-map 'id "value" 'label "Value (B/M)" 'x 0.36 'y 0.5
+;;;                   'noise 1.0 'note "...")
+;;;   edge  (hash-map 'from "value" 'to "ret" 'w 0.06)
+;;; Node ids are strings (what the UI sends back); std.causal works on
+;;; symbols, so graph->dag converts. Every edge carries a structural
+;;; coefficient `w`: the graph is also a linear structural causal model
+;;; (model/scm.eta), so changing the picture changes the data.
+;;;
+;;; Edits return (ok . graph) or (error . "why"): an edge that would close
+;;; a cycle is refused, since a cause cannot be its own effect.
+
+(module model.graph
+  (import std.core std.collections)
+  (export make-node
+    make-edge
+    make-graph
+    graph-nodes
+    graph-edges
+    node-ids
+    node-ref
+    node-label
+    edge-from
+    edge-to
+    edge-w
+    edge-ref
+    adjacent?
+    parents
+    children
+    descendants
+    ancestors
+    directed-path?
+    topo-order
+    add-edge
+    remove-edge
+    flip-edge
+    set-weight
+    graph->dag
+    node-sym
+    member-equal?
+    assoc-equal)
+  (begin
+
+    (defun make-node (id label x y . opts)
+      (hash-map
+        'id
+        id
+        'label
+        label
+        'x
+        x
+        'y
+        y
+        'noise
+        (if (pair? opts) (car opts) 1.0)
+        'note
+        (if (and (pair? opts) (pair? (cdr opts))) (cadr opts) "")))
+
+    (defun make-edge (from to w) (hash-map 'from from 'to to 'w w))
+
+    (defun make-graph (nodes edges) (hash-map 'nodes nodes 'edges edges))
+
+    (defun graph-nodes (g) (hash-map-ref g 'nodes))
+    (defun graph-edges (g) (hash-map-ref g 'edges))
+    (defun node-ids (g) (map (lambda (n) (hash-map-ref n 'id)) (graph-nodes g)))
+    (defun edge-from (e) (hash-map-ref e 'from))
+    (defun edge-to (e) (hash-map-ref e 'to))
+    (defun edge-w (e) (hash-map-ref e 'w))
+
+    (defun node-ref (g id)
+      (let
+        loop
+        ((ns (graph-nodes g)))
+        (cond ((null? ns) #f)
+          ((equal? (hash-map-ref (car ns) 'id) id) (car ns))
+          (else (loop (cdr ns))))))
+
+    (defun node-label (g id) (let ((n (node-ref g id))) (if n (hash-map-ref n 'label) id)))
+
+    ;; The edge a -> b, or #f.
+    (defun edge-ref (g a b)
+      (let
+        loop
+        ((es (graph-edges g)))
+        (cond ((null? es) #f)
+          ((and (equal? (edge-from (car es)) a) (equal? (edge-to (car es)) b)) (car es))
+          (else (loop (cdr es))))))
+
+    (defun adjacent? (g a b) (or (edge-ref g a b) (edge-ref g b a)))
+
+    (defun parents (g id)
+      (map edge-from (filter (lambda (e) (equal? (edge-to e) id)) (graph-edges g))))
+
+    (defun children (g id)
+      (map edge-to (filter (lambda (e) (equal? (edge-from e) id)) (graph-edges g))))
+
+    ;; Everything reachable from `id` along `next` (excluding `id` itself
+    ;; unless a cycle leads back to it, which a DAG never does).
+    (defun %reach (g id next)
+      (let
+        loop
+        ((todo (next g id)) (seen '()))
+        (cond ((null? todo) (reverse seen))
+          ((member (car todo) seen) (loop (cdr todo) seen))
+          (else (loop (append (cdr todo) (next g (car todo))) (cons (car todo) seen))))))
+
+    (defun descendants (g id) (%reach g id children))
+    (defun ancestors (g id) (%reach g id parents))
+
+    ;; Is there a directed path a -> ... -> b (of length >= 1)?
+    (defun directed-path? (g a b) (if (member b (descendants g a)) #t #f))
+
+    ;; Node ids, causes before effects (Kahn; ties keep node order).
+    (defun topo-order (g)
+      (let
+        loop
+        ((left (node-ids g)) (done '()))
+        (if (null? left)
+          (reverse done)
+          (let ((ready
+                  (filter (lambda (id) (every? (lambda (p) (member p done)) (parents g id))) left)))
+            (if (null? ready)
+              (append (reverse done) left) ; cyclic: cannot happen through the edits below
+              (loop
+                (filter (lambda (id) (not (equal? id (car ready)))) left)
+                (cons (car ready) done)))))))
+
+    (defun %ok (g) (cons 'ok g))
+    (defun %refuse (why) (cons 'error why))
+
+    (defun %without (g a b)
+      (make-graph
+        (graph-nodes g)
+        (filter
+          (lambda (e) (not (and (equal? (edge-from e) a) (equal? (edge-to e) b))))
+          (graph-edges g))))
+
+    ;; Add a -> b with coefficient w, unless it exists, is a self-loop, or
+    ;; would close a cycle (b already causes a). An existing b -> a is
+    ;; replaced: drawing the arrow the other way round reverses it.
+    (defun add-edge (g a b w)
+      (cond ((equal? a b) (%refuse "A variable cannot cause itself."))
+        ((edge-ref g a b)
+         (%refuse (string-append (node-label g a) " already causes " (node-label g b) ".")))
+        ((edge-ref g b a) (flip-edge g b a))
+        ((directed-path? g b a)
+         (%refuse
+           (string-append
+             "Refused: "
+             (node-label g b)
+             " already causes "
+             (node-label g a)
+             ", so "
+             (node-label g a)
+             " -> "
+             (node-label g b)
+             " would make a cycle.")))
+        (else (%ok (make-graph (graph-nodes g) (append (graph-edges g) (list (make-edge a b w))))))))
+
+    (defun remove-edge (g a b)
+      (if (edge-ref g a b) (%ok (%without g a b)) (%refuse "No such edge.")))
+
+    ;; Reverse a -> b into b -> a, keeping its strength, unless that makes
+    ;; a cycle (another directed path from a to b exists).
+    (defun flip-edge (g a b)
+      (let ((e (edge-ref g a b)))
+        (cond ((not e) (%refuse "No such edge."))
+          ((directed-path? (%without g a b) a b)
+           (%refuse
+             (string-append
+               "Refused: "
+               (node-label g a)
+               " also causes "
+               (node-label g b)
+               " through another path, so reversing this edge would make a cycle.")))
+          (else
+            (%ok
+              (make-graph
+                (graph-nodes g)
+                (map (lambda (x) (if (eq? x e) (make-edge b a (edge-w e)) x)) (graph-edges g))))))))
+
+    (defun set-weight (g a b w)
+      (make-graph
+        (graph-nodes g)
+        (map
+          (lambda (e)
+            (if (and (equal? (edge-from e) a) (equal? (edge-to e) b)) (make-edge a b w) e))
+          (graph-edges g))))
+
+    (defun node-sym (id) (string->symbol id))
+
+    ;; Membership by equal?. The builtin member compares by identity, which
+    ;; is right for strings and symbols (interned) but never matches a
+    ;; freshly built pair such as an edge key (a . b).
+    (defun member-equal? (x xs) (any? (lambda (y) (equal? x y)) xs))
+
+    ;; Lookup by equal?: the builtin assoc compares keys as atoms only, so a
+    ;; pair key such as (a . b) never matches.
+    (defun assoc-equal (key alist)
+      (cond ((null? alist) #f)
+        ((equal? key (car (car alist))) (car alist))
+        (else (assoc-equal key (cdr alist)))))
+
+    ;; The graph as std.causal edges: ((a -> b) ...). Isolated nodes do not
+    ;; appear (std.causal graphs are edge lists).
+    (defun graph->dag (g)
+      (map (lambda (e) (list (node-sym (edge-from e)) '-> (node-sym (edge-to e)))) (graph-edges g)))))

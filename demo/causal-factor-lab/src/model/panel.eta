@@ -1,0 +1,148 @@
+;;; model/panel.eta -- Twenty years of simulated months, and Fama-MacBeth
+;;; factor premia for any regression specification.
+;;;
+;;; Each month draws a cross-section of stocks from the structural model
+;;; and keeps only its covariance matrix. A month's cross-sectional
+;;; regression of returns on the factor and the controls is a solve on
+;;; that matrix, and its factor slope is the return of the corresponding
+;;; factor-mimicking (long-short) portfolio (Fama and MacBeth, 1973). So a
+;;; specification's whole history is a pass over the stored matrices: the
+;;; UI re-runs it instantly whenever the controls change.
+;;;
+;;; Half-way through, the mechanism that forms the factor changes
+;;; (shift-mechanism: the confounders' influence on value is scaled, by
+;;; default reversed). A correctly adjusted premium does not care: it
+;;; measures X's own effect, which did not change. A confounded one does.
+;;;
+;;; Work is done a few months per UI tick (panel-step), so the backtest
+;;; draws itself.
+
+(module model.panel
+  (import std.core std.collections model.graph model.scm model.linalg model.rng)
+  (export panel-new
+    panel-step
+    panel-fill
+    panel-filled
+    panel-covs
+    panel-done?
+    panel-progress
+    panel-months
+    panel-shift-at
+    fm-series
+    series-stats
+    annualise)
+  (begin
+
+    (define default-months 240)
+    (define default-stocks 300)
+
+    ;; A new panel over graph g with factor x; after `shift-at` months
+    ;; every coefficient into x is multiplied by `mult`.
+    (defun panel-new (seed g x mult . opts)
+      (let ((months (if (pair? opts) (car opts) default-months))
+            (stocks (if (and (pair? opts) (pair? (cdr opts))) (cadr opts) default-stocks)))
+        (hash-map
+          'graph
+          g
+          'shifted
+          (shift-mechanism g x mult)
+          'index
+          (scm-index g)
+          'months
+          months
+          'shift-at
+          (exact (floor (/ months 2)))
+          'stocks
+          stocks
+          'rng
+          (rng-new seed)
+          'covs
+          (make-vector months #f)
+          'done
+          0)))
+
+    (defun panel-months (p) (hash-map-ref p 'months))
+    (defun panel-shift-at (p) (hash-map-ref p 'shift-at))
+    (defun panel-done? (p) (>= (hash-map-ref p 'done) (hash-map-ref p 'months)))
+    (defun panel-progress (p) (cons (hash-map-ref p 'done) (hash-map-ref p 'months)))
+
+    ;; Simulate up to k more months.
+    (defun panel-step (p k)
+      (let ((stop (min (hash-map-ref p 'months) (+ (hash-map-ref p 'done) k))))
+        (let
+          loop
+          ((m (hash-map-ref p 'done)))
+          (when (< m stop)
+            (vector-set!
+              (hash-map-ref p 'covs)
+              m
+              (sample-cov!
+                (hash-map-ref p 'rng)
+                (if (< m (hash-map-ref p 'shift-at))
+                  (hash-map-ref p 'graph)
+                  (hash-map-ref p 'shifted))
+                (hash-map-ref p 'stocks)))
+            (loop (+ m 1))))
+        (hash-map-assoc p 'done stop)))
+
+    ;; Months simulated elsewhere (a worker actor): `covs` for the months
+    ;; from `start`. They may arrive in any order; 'done is the run of
+    ;; complete months from the beginning, which is what the charts draw.
+    (defun panel-fill (p start covs)
+      (let ((v (hash-map-ref p 'covs)))
+        (let
+          loop
+          ((m start) (cs covs))
+          (when (and (pair? cs) (< m (vector-length v)))
+            (vector-set! v m (car cs))
+            (loop (+ m 1) (cdr cs))))
+        (let
+          loop
+          ((d (hash-map-ref p 'done)))
+          (if (and (< d (vector-length v)) (vector-ref v d))
+            (loop (+ d 1))
+            (hash-map-assoc p 'done d)))))
+
+    ;; Months simulated so far, wherever they are.
+    (defun panel-filled (p)
+      (let ((v (hash-map-ref p 'covs)))
+        (let
+          loop
+          ((i 0) (n 0))
+          (if (= i (vector-length v)) n (loop (+ i 1) (if (vector-ref v i) (+ n 1) n))))))
+
+    ;; The complete months' covariance matrices, in order.
+    (defun panel-covs (p)
+      (map (lambda (m) (vector-ref (hash-map-ref p 'covs) m)) (iota (hash-map-ref p 'done))))
+
+    ;; Monthly factor premia (the slope on x) of the regression of y on x
+    ;; and `controls`, for every simulated month so far. A month whose
+    ;; regressors are collinear contributes 0.
+    (defun fm-series (p x y controls)
+      (let* ((index (hash-map-ref p 'index))
+             (ix (lambda (v) (cdr (assoc v index))))
+             (yi (ix y))
+             (xs (map ix (cons x controls)))
+             (covs (hash-map-ref p 'covs)))
+        (map
+          (lambda (m)
+            (let ((b (ols-from-cov (vector-ref covs m) yi xs))) (if b (vector-ref b 0) 0.0)))
+          (iota (hash-map-ref p 'done)))))
+
+    (defun annualise (sharpe-monthly) (* sharpe-monthly (sqrt 12.0)))
+
+    ;; Mean, standard deviation, t-statistic and annualised Sharpe ratio of
+    ;; a monthly series.
+    (defun series-stats (xs)
+      (let* ((n (length xs)) (m (vec-mean xs)) (sd (vec-sd xs)))
+        (hash-map
+          'n
+          n
+          'mean
+          m
+          'sd
+          sd
+          't
+          (if (> sd 0.0) (/ m (/ sd (sqrt n))) 0.0)
+          'sharpe
+          (if (> sd 0.0) (annualise (/ m sd)) 0.0))))))

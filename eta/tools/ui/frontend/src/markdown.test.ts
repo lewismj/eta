@@ -26,6 +26,14 @@ describe('renderInline', () => {
 });
 
 describe('renderMarkdown', () => {
+  it('highlights eta fences and leaves other fences plain', () => {
+    const eta = renderMarkdown('```eta\n(defun f (x) "<s>")\n```');
+    expect(eta.startsWith('<pre class="code"><code>')).toBe(true);
+    expect(eta).toContain('tok-');
+    expect(eta).toContain('&lt;s&gt;');
+    expect(renderMarkdown('```\n(a <b>)\n```')).toBe('<pre><code>(a &lt;b&gt;)</code></pre>');
+  });
+
   it('headings start at h2 (the drawer title is the h1)', () => {
     expect(renderMarkdown('# Title\n## Sub')).toBe('<h2>Title</h2>\n<h3>Sub</h3>');
   });

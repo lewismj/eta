@@ -41,6 +41,8 @@
     ui:card
     ui:heading
     ui:text
+    ui:markdown
+    ui:progress
     ui:stat
     ui:kv
     ui:button
@@ -314,6 +316,27 @@
     (defun ui:divider args (apply ui:node 'divider args))
     (defun ui:heading (text . args) (apply ui:node 'heading 'text text args))
     (defun ui:text (text . args) (apply ui:node 'text 'text text args))
+
+    ;;@doc (ui:markdown text . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Markdown shown in the page, in the dialect of panel help: headings,
+    ;; lists, tables, code and maths ($...$ inline, $$...$$ display). Props:
+    ;; 'tone ("critical", "good", "warning": a coloured rule on the left),
+    ;; 'flex, 'width, 'height.
+    ;;@example
+    ;; (ui:markdown "**Back-door adjustment** for $Z$")
+    (defun ui:markdown (text . args) (apply ui:node 'markdown 'text text args))
+
+    ;;@doc (ui:progress label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Progress of a computation. Props: 'value (0..1; omit it for work of
+    ;; unknown length), 'detail (text on the right, e.g. "140 / 240 months"),
+    ;; 'tone ("critical" when it failed), 'flex, 'width.
+    ;;@example
+    ;; (ui:progress "Backtest" 'value 0.5 'detail "120 / 240 months")
+    (defun ui:progress (label . args) (apply ui:node 'progress 'label label args))
     (defun ui:button (label . args) (apply ui:node 'button 'label label args))
 
     ;;@doc (ui:stat label value . props)

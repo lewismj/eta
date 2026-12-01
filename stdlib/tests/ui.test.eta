@@ -338,6 +338,71 @@
             (assert-equal "CP-01" (vector-ref got 0)))
           (assert-true (raises? (lambda () (chart:bars '("a" "b") '(1))))))))
 
+    (define test-chart-dag
+      (make-test
+        "chart:dag: positions, marks, edge kinds and tones, edit handlers"
+        (lambda ()
+          (let* ((got (vector #f #f #f))
+                 (d
+                   (chart:dag
+                     (list
+                       (hash-map 'id 'a 'x 0.0 'y 0.5 'mark "conditioned" 'badge "Z")
+                       (hash-map 'id "b" 'x 1.0 'y 0.5)
+                       "c")
+                     (list
+                       '(a -> b 0.5)
+                       '(b <-> c)
+                       '(a -- c)
+                       (hash-map 'from "a" 'to "c" 'kind "directed" 'tone 'open))
+                     'selected-edge
+                     "a->b"
+                     'on-select
+                     (lambda (v) (vector-set! got 0 v))
+                     'on-edge
+                     (lambda (f t) (vector-set! got 1 (list f t)))
+                     'on-connect
+                     (lambda (f t) (vector-set! got 2 (list f t)))))
+                 (p (wire-props d))
+                 (nodes (hash-map-ref p "nodes"))
+                 (edges (hash-map-ref p "edges")))
+            (assert-equal "a" (hash-map-ref (car nodes) "id"))
+            (assert-approx-equal 0.5 (hash-map-ref (car nodes) "y") 1e-12)
+            (assert-equal "conditioned" (hash-map-ref (car nodes) "mark"))
+            (assert-equal "Z" (hash-map-ref (car nodes) "badge"))
+            (assert-equal #f (hash-map-ref (caddr nodes) "x" #f))
+            (assert-equal 0.5 (hash-map-ref (car edges) "weight"))
+            (assert-equal #f (hash-map-ref (car edges) "kind" #f))
+            (assert-equal "bidirected" (hash-map-ref (cadr edges) "kind"))
+            (assert-equal "undirected" (hash-map-ref (caddr edges) "kind"))
+            (assert-equal "open" (hash-map-ref (cadddr edges) "tone"))
+            (assert-equal "a->b" (hash-map-ref p "selected-edge"))
+            ((handler-of d "on-edge") (hash-map "from" "a" "to" "b"))
+            ((handler-of d "on-connect") (hash-map "from" "c" "to" "a"))
+            ;; unknown ids never reach the app
+            ((handler-of d "on-connect") (hash-map "from" "c" "to" "zz"))
+            (assert-equal '("a" "b") (vector-ref got 1))
+            (assert-equal '("c" "a") (vector-ref got 2)))
+          (assert-true (raises? (lambda () (chart:dag '("a") '((a -> zz)))))))))
+
+    (defun cadddr (xs) (car (cdr (cdr (cdr xs)))))
+
+    (define test-markdown
+      (make-test
+        "ui:markdown carries its text and tone"
+        (lambda ()
+          (let ((p (wire-props (ui:markdown "**bold** $x$" 'tone "good"))))
+            (assert-equal "**bold** $x$" (hash-map-ref p "text"))
+            (assert-equal "good" (hash-map-ref p "tone"))))))
+
+    (define test-progress
+      (make-test
+        "ui:progress carries label, value and detail"
+        (lambda ()
+          (let ((p (wire-props (ui:progress "Backtest" 'value 0.5 'detail "120 / 240"))))
+            (assert-equal "Backtest" (hash-map-ref p "label"))
+            (assert-approx-equal 0.5 (hash-map-ref p "value") 1e-12)
+            (assert-equal "120 / 240" (hash-map-ref p "detail"))))))
+
     (define test-chart-heatmap
       (make-test
         "chart:heatmap flattens rows and passes row and column labels"
@@ -509,6 +574,9 @@
           test-chart-line
           test-chart-area-and-band
           test-chart-bars
+          test-chart-dag
+          test-markdown
+          test-progress
           test-chart-heatmap
           test-chart-surface
           test-data-table-fact-table

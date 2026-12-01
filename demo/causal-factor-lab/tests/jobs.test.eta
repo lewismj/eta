@@ -1,0 +1,157 @@
+;;; tests/jobs.test.eta -- The work done on worker actors: it must give the
+;;; same answers as doing it in process, and its inputs and results must
+;;; be plain data (no hash maps cross between actors).
+;;;
+;;; Run (in demo/causal-factor-lab):  eta test
+
+(module lab.jobs.tests
+  (import std.test
+    std.core
+    std.collections
+    model.linalg
+    model.rng
+    model.graph
+    model.presets
+    model.scm
+    model.panel
+    model.jobs
+    model.srcindex)
+  (begin
+
+    (define full (hash-map-ref (preset-ref "full") 'graph))
+
+    (defun plain? (v)
+      (cond ((pair? v) (and (plain? (car v)) (plain? (cdr v))))
+        ((vector? v) (every? plain? (vector->list v)))
+        (else (not (hash-map? v)))))
+
+    (define test-wire
+      (make-test
+        "graphs travel as plain lists and come back the same model"
+        (lambda ()
+          (let* ((w (graph->wire full)) (g2 (wire->graph w)))
+            (assert-true (plain? w))
+            (assert-equal w (graph->wire g2))
+            (assert-approx-equal
+              (causal-effect full "value" "ret")
+              (causal-effect g2 "value" "ret")
+              1e-12)
+            (assert-approx-equal
+              (population-coef full "value" "ret" '("illiq"))
+              (population-coef g2 "value" "ret" '("illiq"))
+              1e-12)))))
+
+    (define test-months-deterministic
+      (make-test
+        "a months job is deterministic and plain"
+        (lambda ()
+          (let* ((args (list (graph->wire full) "value" -1.0 2024 12 3 50 6))
+                 (a (run-job 'months args))
+                 (b (run-job 'months args)))
+            (assert-equal 12 (car a))
+            (assert-equal 3 (length (cadr a)))
+            (assert-true (plain? a))
+            (assert-equal a b)))))
+
+    (define test-moments-merge
+      (make-test
+        "moment batches merge to the covariance of the whole sample"
+        (lambda ()
+          (let* ((r1 (rng-new 9))
+                 (b1 (sample-moments! r1 full 400))
+                 (b2 (sample-moments! r1 full 400))
+                 (whole (sample-moments! (rng-new 9) full 800))
+                 (merged (moments->cov (list b1 b2)))
+                 (single (moments->cov (list whole))))
+            (for-each
+              (lambda (i)
+                (for-each
+                  (lambda (j) (assert-approx-equal (mat-ref single i j) (mat-ref merged i j) 1e-9))
+                  (iota 7)))
+              (iota 7))))))
+
+    (define test-specs-job
+      (make-test
+        "a specs job matches the in-process Fama-MacBeth series"
+        (lambda ()
+          (let* ((p (panel-step (panel-new 3 full "value" -1.0 24 100) 24))
+                 (index (scm-index full))
+                 (ix (lambda (v) (cdr (assoc v index))))
+                 (r
+                   (car
+                     (run-job
+                       'specs
+                       (list
+                         (panel-covs p)
+                         (ix "ret")
+                         (list (list 0 (ix "value") (ix "illiq") (ix "quality")))))))
+                 (st (series-stats (fm-series p "value" "ret" '("illiq" "quality")))))
+            (assert-equal 0 (car r))
+            (assert-equal 24 (cadr r))
+            (assert-approx-equal (hash-map-ref st 'mean) (caddr r) 1e-12)
+            (assert-approx-equal (hash-map-ref st 't) (list-ref r 4) 1e-9)))))
+
+    (define test-trials-job
+      (make-test
+        "a trials job returns one (sharpe skew kurt) per factor"
+        (lambda ()
+          (let ((r (run-job 'trials (list 5 10 60 0.15))))
+            (assert-equal 10 (length r))
+            (assert-true (every? (lambda (t3) (= 3 (length t3))) r))
+            (assert-equal r (run-job 'trials (list 5 10 60 0.15)))))))
+
+    (define test-panel-fill
+      (make-test
+        "months arriving out of order: done is the complete run from the start"
+        (lambda ()
+          (let* ((p (panel-new 1 full "value" -1.0 6 50))
+                 (block
+                   (lambda (start)
+                     (cadr (run-job 'months (list (graph->wire full) "value" -1.0 1 start 2 50 3)))))
+                 (p1 (panel-fill p 2 (block 2))))
+            (assert-equal 0 (car (panel-progress p1)))
+            (assert-equal 2 (panel-filled p1))
+            (let ((p2 (panel-fill p1 0 (block 0))))
+              (assert-equal 4 (car (panel-progress p2)))
+              (assert-equal 4 (length (panel-covs p2))))))))
+
+    (define sample-source
+      (string-append
+        "(module m\n"
+        "  (begin\n"
+        "    ;; Adds one.\n"
+        "    (defun inc (x) (+ x 1))\n"
+        "\n"
+        "    (define label \"(defun fake ()\")\n"
+        "    (define paren #\\()\n"
+        "    (defun (twice f) (lambda (x) (f (f x))))\n"
+        "    (defun use () (inc (twice inc)))))\n"))
+
+    (define test-index
+      (make-test
+        "the source index finds definitions, with comments, past strings and characters"
+        (lambda ()
+          (let* ((es (index-text sample-source)) (names (map car es)))
+            (assert-equal '("inc" "label" "paren" "twice" "use") names)
+            (let ((inc (car es)))
+              (assert-equal "defun" (cadr inc))
+              (assert-equal 3 (caddr inc)) ; starts at its comment
+              (assert-true (> (string-length (list-ref inc 4)) 0)))
+            (let ((use (list-ref es 4)))
+              (assert-true (member "inc" (list-ref use 5)))
+              (assert-true (member "twice" (list-ref use 5))))
+            (assert-true (plain? es))))))
+
+    (define suite
+      (make-group
+        "lab.jobs"
+        (list
+          test-wire
+          test-months-deterministic
+          test-moments-merge
+          test-specs-job
+          test-trials-job
+          test-panel-fill
+          test-index)))
+
+    (print-tap (run suite))))

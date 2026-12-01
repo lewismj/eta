@@ -1,0 +1,108 @@
+;;; app/resources.eta -- Files the lab reads: panel help (docs/*.md) and
+;;; code excerpts for the info drawer's Code tab.
+;;;
+;;; Paths are relative to the lab folder (the one with eta.toml), found from
+;;; where the app runs: the package itself (eta run), the repository root
+;;; (etai demo/causal-factor-lab/src/causal_factor_lab.eta), or one or two
+;;; levels inside it. Missing files just mean no help or no Code tab.
+
+(module app.resources
+  (import std.core std.collections std.fs std.ui)
+  (export lab-root stdlib-root source-path read-text help source-excerpts)
+  (begin
+
+    (defun read-text (path)
+      (let ((in (open-input-file path)) (out (open-output-string)))
+        (let
+          loop
+          ()
+          (let ((ch (read-char in)))
+            (if (eq? ch #f)
+              (begin (close-port in) (get-output-string out))
+              (begin (write-char ch out) (loop)))))))
+
+    (define lab-root
+      (let
+        loop
+        ((cs '("." "demo/causal-factor-lab" ".." "../..")))
+        (cond ((null? cs) #f)
+          ((fs:file-exists? (fs:path-join (car cs) "src/causal_factor_lab.eta")) (car cs))
+          (else (loop (cdr cs))))))
+
+    ;; The standard library's sources (the folder holding std/causal.eta):
+    ;; next to the repository the lab lives in, on ETA_MODULE_PATH, or in
+    ;; the working directory. #f when none is found: library excerpts are
+    ;; then simply left out.
+    (define stdlib-root
+      (let* ((sep (if (windows?) ";" ":"))
+             (env (getenv "ETA_MODULE_PATH"))
+             (split
+               (lambda (str)
+                 (let
+                   loop
+                   ((i 0) (start 0) (acc '()))
+                   (cond ((= i (string-length str)) (reverse (cons (substring str start i) acc)))
+                     ((equal? (substring str i (+ i 1)) sep)
+                      (loop (+ i 1) (+ i 1) (cons (substring str start i) acc)))
+                     (else (loop (+ i 1) start acc))))))
+             (candidates
+               (append
+                 (if lab-root (list (fs:path-join lab-root "../../stdlib")) '())
+                 (if env (split env) '())
+                 (list "stdlib" "../stdlib" "../../stdlib"))))
+        (let
+          loop
+          ((cs candidates))
+          (cond ((null? cs) #f)
+            ((and
+               (> (string-length (car cs)) 0)
+               (fs:file-exists? (fs:path-join (car cs) "std/causal.eta")))
+             (car cs))
+            (else (loop (cdr cs)))))))
+
+    ;; A source file named relative to src/ ("model/scm.eta") or to the
+    ;; standard library ("std/causal.eta"), or #f.
+    (defun source-path (file)
+      (cond ((and (>= (string-length file) 4) (equal? (substring file 0 4) "std/"))
+             (and stdlib-root (fs:path-join stdlib-root file)))
+        (lab-root (fs:path-join lab-root (string-append "src/" file)))
+        (else #f)))
+
+    ;; Help markdown is read once per name and kept.
+    (define help-cache (vector (hash-map)))
+
+    ;; The markdown for a panel's 'info: docs/<name>.md, or #f.
+    (defun help (name)
+      (let ((hit (hash-map-ref (vector-ref help-cache 0) name 'missing)))
+        (if (not (eq? hit 'missing))
+          hit
+          (let* ((path (and lab-root (fs:path-join lab-root (string-append "docs/" name ".md"))))
+                 (text (and path (fs:file-exists? path) (read-text path))))
+            (vector-set! help-cache 0 (hash-map-assoc (vector-ref help-cache 0) name text))
+            text))))
+
+    ;; Code excerpts for panels' 'source, from a table of
+    ;;   (panel (file name ...) ...)
+    ;; with files relative to src/, or std/... for the standard library
+    ;; (std.causal, std.logic, std.clpb: the code the lab stands on).
+    ;; Returns a hash map from panel to the excerpts (ui:source), without
+    ;; the files that are missing.
+    (defun source-excerpts (table)
+      (if (not lab-root)
+        (hash-map)
+        (foldl
+          (lambda (acc entry)
+            (let ((snips
+                    (foldl
+                      (lambda (out file-names)
+                        (append
+                          out
+                          (map
+                            (lambda (snip) (hash-map-assoc snip "file" (car file-names)))
+                            (let ((path (source-path (car file-names))))
+                              (if path (apply ui:source path (cdr file-names)) '())))))
+                      '()
+                      (cdr entry))))
+              (if (null? snips) acc (hash-map-assoc acc (car entry) snips))))
+          (hash-map)
+          table)))))

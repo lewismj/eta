@@ -1,0 +1,186 @@
+;;; tests/model.test.eta -- The structural model, linear algebra and graph
+;;; edits behind the lab. Reference values were computed independently
+;;; (numpy) from the same structural equations.
+;;;
+;;; Run (in demo/causal-factor-lab):  eta test
+
+(module lab.model.tests
+  (import std.test
+    std.core
+    std.collections
+    model.linalg
+    model.rng
+    model.graph
+    model.presets
+    model.scm
+    model.panel
+    model.zoo)
+  (begin
+
+    (define full (hash-map-ref (preset-ref "full") 'graph))
+
+    (defun coef (controls) (population-coef full "value" "ret" controls))
+
+    (define test-linalg
+      (make-test
+        "solve, inverse and partial correlation"
+        (lambda ()
+          (let* ((a (vector (vector 4.0 1.0) (vector 1.0 3.0)))
+                 (x (mat-solve a (vector 1.0 2.0)))
+                 (inv (mat-inverse a)))
+            (assert-approx-equal (/ 1.0 11.0) (vector-ref x 0) 1e-12)
+            (assert-approx-equal (/ 7.0 11.0) (vector-ref x 1) 1e-12)
+            (assert-approx-equal (/ 3.0 11.0) (mat-ref inv 0 0) 1e-12)
+            (assert-false (mat-inverse (vector (vector 1.0 2.0) (vector 2.0 4.0)))))
+          ;; x <- z -> y: x and y correlate only through z.
+          (let ((c (vector (vector 1.0 0.25 0.5) (vector 0.25 1.0 0.5) (vector 0.5 0.5 1.0))))
+            (assert-approx-equal 0.25 (partial-correlation c 0 1 '()) 1e-12)
+            (assert-approx-equal 0.0 (partial-correlation c 0 1 (list 2)) 1e-12)))))
+
+    (define test-normal-cdf
+      (make-test
+        "normal-cdf matches reference values"
+        (lambda ()
+          (assert-approx-equal 0.5 (normal-cdf 0.0) 1e-7)
+          (assert-approx-equal 0.9750021 (normal-cdf 1.96) 1e-6)
+          (assert-approx-equal 0.0013499 (normal-cdf -3.0) 1e-6))))
+
+    (define test-true-effect
+      (make-test
+        "the value premium is +0.06, all through distress (path rule)"
+        (lambda ()
+          (assert-approx-equal 0.06 (causal-effect full "value" "ret") 1e-12)
+          (assert-approx-equal 0.12 (causal-effect full "distress" "ret") 1e-12)
+          (assert-approx-equal 0.0 (causal-effect full "ret" "value") 1e-12))))
+
+    (define test-specification-errors
+      (make-test
+        "each specification error biases the premium as designed"
+        (lambda ()
+          (assert-approx-equal 0.18025 (coef '()) 1e-5) ; confounded upwards
+          (assert-approx-equal -0.02257 (coef '("illiq")) 1e-5) ; partial fix flips the sign
+          (assert-approx-equal 0.24792 (coef '("quality")) 1e-5)
+          (assert-approx-equal 0.06 (coef '("illiq" "quality")) 1e-9) ; back-door set
+          (assert-approx-equal 0.06 (coef '("illiq" "quality" "rates")) 1e-9) ; harmless extra
+          (assert-approx-equal 0.0 (coef '("illiq" "quality" "distress")) 1e-9) ; over-control
+          (assert-approx-equal -0.56367 (coef '("illiq" "quality" "media")) 1e-5)))) ; collider
+
+    (define test-regime-change
+      (make-test
+        "a regime change in how value is formed moves the naive premium, not the causal one"
+        (lambda ()
+          (let ((shifted (shift-mechanism full "value" -1.0)))
+            (assert-approx-equal -0.06025 (population-coef shifted "value" "ret" '()) 1e-5)
+            (assert-approx-equal
+              0.06
+              (population-coef shifted "value" "ret" '("illiq" "quality"))
+              1e-9)
+            (assert-approx-equal 0.06 (causal-effect shifted "value" "ret") 1e-12)))))
+
+    (define test-implied-cov
+      (make-test
+        "implied covariance: exogenous variances and a direct link"
+        (lambda ()
+          (let* ((s (implied-cov full))
+                 (index (scm-index full))
+                 (ix (lambda (v) (cdr (assoc v index)))))
+            (assert-approx-equal 1.0 (mat-ref s (ix "illiq") (ix "illiq")) 1e-12)
+            (assert-approx-equal 0.7 (mat-ref s (ix "illiq") (ix "value")) 1e-12)
+            (assert-approx-equal (+ 1.0 0.49 0.09) (mat-ref s (ix "value") (ix "value")) 1e-12)))))
+
+    (define test-sample-cov
+      (make-test
+        "sampled covariance converges to the implied one"
+        (lambda ()
+          (let* ((s (sample-cov! (rng-new 5) full 20000))
+                 (t1 (implied-cov full))
+                 (index (scm-index full))
+                 (ix (lambda (v) (cdr (assoc v index)))))
+            (assert-approx-equal
+              (mat-ref t1 (ix "value") (ix "value"))
+              (mat-ref s (ix "value") (ix "value"))
+              0.05)
+            (assert-approx-equal
+              (mat-ref t1 (ix "illiq") (ix "value"))
+              (mat-ref s (ix "illiq") (ix "value"))
+              0.04)))))
+
+    (define test-edits
+      (make-test
+        "edits refuse cycles and keep strengths"
+        (lambda ()
+          (let ((r (add-edge full "ret" "illiq" 0.3))) (assert-equal 'error (car r)))
+          (let ((r (add-edge full "rates" "value" 0.2)))
+            (assert-equal 'ok (car r))
+            (assert-true (edge-ref (cdr r) "rates" "value")))
+          ;; drawing the reverse of an existing arrow reverses it
+          (let ((r (add-edge full "ret" "rates" 0.3)))
+            (assert-equal 'ok (car r))
+            (assert-true (edge-ref (cdr r) "ret" "rates"))
+            (assert-false (edge-ref (cdr r) "rates" "ret"))
+            (assert-approx-equal -0.4 (edge-w (edge-ref (cdr r) "ret" "rates")) 1e-12))
+          ;; With value -> ret added, reversing it would cycle through
+          ;; value -> distress -> ret.
+          (let* ((g (cdr (add-edge full "value" "ret" 0.1))) (r (flip-edge g "value" "ret")))
+            (assert-equal 'error (car r)))
+          (assert-equal 'ok (car (remove-edge full "value" "media")))
+          (assert-equal 'error (car (remove-edge full "media" "value"))))))
+
+    (define test-topo-order
+      (make-test
+        "topological order puts causes first"
+        (lambda ()
+          (let ((order (topo-order full)))
+            (for-each
+              (lambda (e)
+                (assert-true
+                  (< (length (member (edge-to e) order)) (length (member (edge-from e) order)))))
+              (graph-edges full))))))
+
+    (define test-panel
+      (make-test
+        "Fama-MacBeth premia: valid adjustment is unbiased across the regime change"
+        (lambda ()
+          (let* ((p (panel-step (panel-new 3 full "value" -1.0 48 300) 48))
+                 (valid (series-stats (fm-series p "value" "ret" '("illiq" "quality"))))
+                 (naive (fm-series p "value" "ret" '()))
+                 (before (vec-mean (take 24 naive)))
+                 (after (vec-mean (drop 24 naive))))
+            (assert-true (panel-done? p))
+            (assert-equal 48 (hash-map-ref valid 'n))
+            ;; 48 months at ~0.15 noise a month: within 0.07 of the truth
+            (assert-approx-equal 0.06 (hash-map-ref valid 'mean) 0.07)
+            ;; the naive premium falls by about 0.24 at the change
+            (assert-true (> (- before after) 0.1))))))
+
+    (define test-zoo-math
+      (make-test
+        "subsets, expected maximum Sharpe and deflated Sharpe"
+        (lambda ()
+          (assert-equal 8 (length (subsets '("a" "b" "c"))))
+          (assert-equal '() (car (subsets '("a" "b"))))
+          (assert-approx-equal 0.0 (expected-max-sharpe 1 1.0) 1e-12)
+          ;; grows with the number of trials
+          (assert-true (> (expected-max-sharpe 1000 1.0) (expected-max-sharpe 10 1.0)))
+          (assert-approx-equal 3.25 (expected-max-sharpe 1000 1.0) 0.05)
+          ;; at SR = SR0 the DSR is Z(0) = 0.5, to normal-cdf's accuracy (~1e-7)
+          (assert-approx-equal 0.5 (deflated-sharpe 0.2 0.2 120 0.0 3.0) 1e-6)
+          (assert-true (> (deflated-sharpe 0.4 0.1 240 0.0 3.0) 0.99)))))
+
+    (define suite
+      (make-group
+        "lab.model"
+        (list
+          test-linalg
+          test-normal-cdf
+          test-true-effect
+          test-specification-errors
+          test-regime-change
+          test-implied-cov
+          test-sample-cov
+          test-edits
+          test-topo-order
+          test-panel
+          test-zoo-math)))
+
+    (print-tap (run suite))))
