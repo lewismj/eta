@@ -371,8 +371,8 @@
 
     (defun queries-panel (s eq)
       (let* ((effects (hash-map-ref eq 'effects))
-             (lo (if (null? effects) 0.0 (apply min effects)))
-             (hi (if (null? effects) 0.0 (apply max effects))))
+             (lo (if (null? effects) 0.0 (list-min effects)))
+             (hi (if (null? effects) 0.0 (list-max effects))))
         (ui:panel
           'info
           (info "queries")

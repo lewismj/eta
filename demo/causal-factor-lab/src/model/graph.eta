@@ -64,7 +64,7 @@
 
     (defun graph-nodes (g) (hash-map-ref g 'nodes))
     (defun graph-edges (g) (hash-map-ref g 'edges))
-    (defun node-ids (g) (map (lambda (n) (hash-map-ref n 'id)) (graph-nodes g)))
+    (defun node-ids (g) (map* (lambda (n) (hash-map-ref n 'id)) (graph-nodes g)))
     (defun edge-from (e) (hash-map-ref e 'from))
     (defun edge-to (e) (hash-map-ref e 'to))
     (defun edge-w (e) (hash-map-ref e 'w))
@@ -91,10 +91,10 @@
     (defun adjacent? (g a b) (or (edge-ref g a b) (edge-ref g b a)))
 
     (defun parents (g id)
-      (map edge-from (filter (lambda (e) (equal? (edge-to e) id)) (graph-edges g))))
+      (map* edge-from (filter (lambda (e) (equal? (edge-to e) id)) (graph-edges g))))
 
     (defun children (g id)
-      (map edge-to (filter (lambda (e) (equal? (edge-from e) id)) (graph-edges g))))
+      (map* edge-to (filter (lambda (e) (equal? (edge-from e) id)) (graph-edges g))))
 
     ;; Everything reachable from `id` along `next` (excluding `id` itself
     ;; unless a cycle leads back to it, which a DAG never does).
@@ -179,12 +179,12 @@
             (%ok
               (make-graph
                 (graph-nodes g)
-                (map (lambda (x) (if (eq? x e) (make-edge b a (edge-w e)) x)) (graph-edges g))))))))
+                (map* (lambda (x) (if (eq? x e) (make-edge b a (edge-w e)) x)) (graph-edges g))))))))
 
     (defun set-weight (g a b w)
       (make-graph
         (graph-nodes g)
-        (map
+        (map*
           (lambda (e)
             (if (and (equal? (edge-from e) a) (equal? (edge-to e) b)) (make-edge a b w) e))
           (graph-edges g))))
@@ -206,4 +206,4 @@
     ;; The graph as std.causal edges: ((a -> b) ...). Isolated nodes do not
     ;; appear (std.causal graphs are edge lists).
     (defun graph->dag (g)
-      (map (lambda (e) (list (node-sym (edge-from e)) '-> (node-sym (edge-to e)))) (graph-edges g)))))
+      (map* (lambda (e) (list (node-sym (edge-from e)) '-> (node-sym (edge-to e)))) (graph-edges g)))))

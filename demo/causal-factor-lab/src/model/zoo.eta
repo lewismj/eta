@@ -37,7 +37,7 @@
     (defun subsets (xs)
       (let ((all
               (foldl
-                (lambda (acc x) (append acc (map (lambda (s) (append s (list x))) acc)))
+                (lambda (acc x) (append acc (map* (lambda (s) (append s (list x))) acc)))
                 (list '())
                 xs)))
         (sort (lambda (a b) (< (length a) (length b))) all)))
@@ -56,7 +56,7 @@
       (let* ((n (length xs)) (m (vec-mean xs)) (sd (vec-sd xs)))
         (if (or (< n 3) (= sd 0.0))
           (hash-map 'mean m 'sd sd 'skew 0.0 'kurt 3.0)
-          (let ((z (map (lambda (x) (/ (- x m) sd)) xs)))
+          (let ((z (map* (lambda (x) (/ (- x m) sd)) xs)))
             (hash-map
               'mean
               m
@@ -115,7 +115,7 @@
           ((i 0) (z z))
           (if (>= i todo)
             z
-            (let* ((xs (map (lambda (_) (* sd (rng-normal! rng))) (iota months)))
+            (let* ((xs (map* (lambda (_) (* sd (rng-normal! rng))) (iota months)))
                    (mo (moments xs))
                    (sr
                      (if (> (hash-map-ref mo 'sd) 0.0)

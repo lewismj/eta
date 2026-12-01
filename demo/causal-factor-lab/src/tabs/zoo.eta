@@ -28,6 +28,7 @@
     model.panel
     model.zoo
     app.pool
+    app.activity
     tabs.graph)
   (export zoo-state zoo-view zoo-tick!)
   (begin
@@ -278,8 +279,8 @@
     (defun %histogram (xs w)
       (if (null? xs)
         (cons '() '())
-        (let* ((lo (* w (floor (/ (apply min xs) w))))
-               (hi (* w (+ 1 (floor (/ (apply max xs) w)))))
+        (let* ((lo (* w (floor (/ (list-min xs) w))))
+               (hi (* w (+ 1 (floor (/ (list-max xs) w)))))
                (n (max 1 (exact (round (/ (- hi lo) w)))))
                (counts (make-vector n 0)))
           (for-each
@@ -302,7 +303,7 @@
       (let* ((z (trials-summary s))
              (srs (map annualise (hash-map-ref z 'sharpes)))
              (h (%histogram srs 0.1))
-             (top (if (null? (cdr h)) 1 (apply max (cdr h))))
+             (top (if (null? (cdr h)) 1 (list-max (cdr h))))
              (marker
                (lambda (x name slot)
                  (chart:line (list x x) (list 0 top) 'label name 'width 2 'slot slot 'key name)))
@@ -508,6 +509,6 @@
     (defun zoo-view (s)
       (let ((a (analysis s)))
         (ui:row
-          (ui:column 'width 310 (search-panel s a) (zoo-panel s))
+          (ui:column 'width 310 (search-panel s a) (zoo-panel s) (actors-widget))
           (ui:column (ui:row 'flex 1.1 (spec-curve s a)) (ui:row 'flex 1 (spec-table s)))
           (ui:column 'width 460 (ui:row 'flex 1 (sharpe-plot s)) (deflated-panel s)))))))

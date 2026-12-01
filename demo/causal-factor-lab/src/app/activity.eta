@@ -1,0 +1,62 @@
+;;; app/activity.eta -- A small live view of the worker actors: what is
+;;; queued, what each actor is doing, how many jobs each has done, and
+;;; results arriving tick by tick. Shown beside every tab that farms work
+;;; out (app/pool.eta).
+
+(module app.activity
+  (import std.core std.collections std.ui std.chart app.resources app.pool)
+  (export actors-widget)
+  (begin
+
+    (define activity-source
+      (source-excerpts
+        '(("activity"
+            ("app/pool.eta" "%pump!" "%settle!" "pool-poll!")
+            ("app/activity.eta" "actors-widget")))))
+
+    (defun actors-widget ()
+      (let* ((st (pool-stats))
+             (workers (hash-map-ref st 'workers))
+             (actors? (eq? (hash-map-ref st 'mode) 'actors))
+             (names
+               (map* (lambda (w) (string-append "actor " (number->string (+ 1 (car w))))) workers))
+             (history (hash-map-ref st 'history))
+             (n (length history)))
+        (ui:panel
+          'info
+          (help "source/actors")
+          'source
+          (hash-map-ref activity-source "activity" #f)
+          'title
+          (if actors? "Actors at work" "Jobs (inline)")
+          (ui:text
+            (string-append
+              (number->string (hash-map-ref st 'queued))
+              " queued - "
+              (number->string (hash-map-ref st 'in-flight))
+              " running - "
+              (number->string (hash-map-ref st 'received))
+              " done"
+              (if (> (hash-map-ref st 'retried) 0)
+                (string-append " - " (number->string (hash-map-ref st 'retried)) " retried")
+                ""))
+            'muted
+            #t)
+          ;; one dot per actor: filled while it has work
+          (ui:text (apply string-append (map* (lambda (w) (if (> (cadr w) 0) "● " "○ ")) workers)))
+          (chart:plot
+            'height
+            110
+            'x
+            (chart:axis "Jobs done" 'format "int" 'min 0)
+            (chart:bars names (map* caddr workers) 'label "Jobs done"))
+          (chart:plot
+            'height
+            70
+            'x
+            (chart:axis "Ticks" 'format "int" 'min 0 'max (max 1 (- n 1)))
+            'y
+            (chart:axis "Results" 'format "int" 'min 0)
+            (if (> n 1)
+              (chart:area (iota n) history 'label "Results per tick" 'key "throughput")
+              #f)))))))

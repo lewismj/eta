@@ -25,7 +25,8 @@
     model.scm
     model.discovery
     model.jobs
-    app.pool)
+    app.pool
+    app.activity)
   (export discovery-state discovery-view discovery-tick! current-pc)
   (begin
 
@@ -539,7 +540,7 @@
     (defun discovery-view (s)
       (let ((pc (current-pc s)))
         (ui:row
-          (ui:column 'width 310 (controls-panel s pc) (orientation-panel s pc))
+          (ui:column 'width 310 (controls-panel s pc) (orientation-panel s pc) (actors-widget))
           (if pc
             (ui:column
               (ui:row 'flex 1.3 (truth-graph s) (learned-graph s pc))

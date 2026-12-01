@@ -32,10 +32,13 @@
     task-error
     task-elapsed-ms
     task-running?
-    progress-detail)
+    progress-detail
+    pool-stats)
   (begin
 
     (define max-outstanding 2)
+    (define max-retries 2)
+    (define history-length 60)
 
     (define pool
       (vector
@@ -55,7 +58,20 @@
           'jobs
           (hash-map)
           'tasks
-          (hash-map))))
+          (hash-map)
+          ;; counters for the activity widget
+          'sent
+          0
+          'received
+          0
+          'failed
+          0
+          'retried
+          0
+          'stale
+          0
+          'history
+          '())))
 
     (defun %get (k) (hash-map-ref (vector-ref pool 0) k))
     (defun %put! (k v) (vector-set! pool 0 (hash-map-assoc (vector-ref pool 0) k v)))
@@ -147,7 +163,10 @@
           (lambda (job i)
             (%put!
               'jobs
-              (hash-map-assoc (%get 'jobs) (+ first-id i) (list name gen i (car job) (cadr job) #f))))
+              (hash-map-assoc
+                (%get 'jobs)
+                (+ first-id i)
+                (list name gen i (car job) (cadr job) #f 0))))
           jobs
           (iota n))
         (%put! 'queue (append (%get 'queue) (iota n first-id)))
@@ -163,8 +182,7 @@
     (defun task-done? (name)
       (let ((t1 (%task name))) (and t1 (= (hash-map-ref t1 'done) (hash-map-ref t1 'total)))))
 
-    (defun task-running? (name)
-      (let ((t1 (%task name))) (and t1 (not (task-done? name)) (not (task-error name)))))
+    (defun task-running? (name) (let ((t1 (%task name))) (and t1 (not (task-done? name)))))
 
     (defun task-elapsed-ms (name)
       (let ((t1 (%task name)))
@@ -222,32 +240,87 @@
               (let* ((id (car queue)) (j (hash-map-ref (%get 'jobs) id)))
                 (%put! 'queue (cdr queue))
                 (vector-set! (%get 'busy) w (+ 1 (vector-ref (%get 'busy) w)))
-                (%put! 'jobs (hash-map-assoc (%get 'jobs) id (append (take 5 j) (list w))))
+                (%put!
+                  'jobs
+                  (hash-map-assoc (%get 'jobs) id (append (take 5 j) (list w (list-ref j 6)))))
+                (%put! 'sent (+ 1 (%get 'sent)))
                 (send
                   (vector-ref (%get 'workers) w)
                   (list 'job id (self) (list-ref j 3) (list-ref j 4)))
                 (loop)))))))
 
-    ;; File one result (or failure) for job `id` from worker `w`.
+    ;; File one result (or failure) for job `id` from worker `w`. A failed
+    ;; job is queued again (up to max-retries); after that its task records
+    ;; the error and counts the job, so its progress ends (in red) rather
+    ;; than waiting for ever.
     (defun %settle! (id w ok value)
       (let ((j (hash-map-ref (%get 'jobs) id #f)))
+        (%put! 'received (+ 1 (%get 'received)))
         (when (and (integer? w) (< w (vector-length (%get 'busy))))
           (vector-set! (%get 'busy) w (max 0 (- (vector-ref (%get 'busy) w) 1)))
           (vector-set! (%get 'completed) w (+ 1 (vector-ref (%get 'completed) w))))
         (when j
-          (%put! 'jobs (hash-map-dissoc (%get 'jobs) id))
-          (let* ((name (car j)) (t1 (%task name)))
-            (when (and t1 (= (cadr j) (hash-map-ref t1 'gen)))
-              (if ok
-                (begin
-                  (vector-set! (hash-map-ref t1 'results) (caddr j) value)
-                  (let* ((done (+ 1 (hash-map-ref t1 'done))) (t2 (hash-map-assoc t1 'done done)))
-                    (%put-task!
-                      name
-                      (if (= done (hash-map-ref t1 'total))
-                        (hash-map-assoc t2 'finished (time:monotonic-ms))
-                        t2))))
-                (%put-task! name (hash-map-assoc t1 'error value))))))))
+          (let* ((name (car j))
+                 (t1 (%task name))
+                 (current (and t1 (= (cadr j) (hash-map-ref t1 'gen)))))
+            (cond ((not current)
+                   (%put! 'jobs (hash-map-dissoc (%get 'jobs) id))
+                   (%put! 'stale (+ 1 (%get 'stale))))
+              (ok
+                (%put! 'jobs (hash-map-dissoc (%get 'jobs) id))
+                (vector-set! (hash-map-ref t1 'results) (caddr j) value)
+                (%count-done! name))
+              ((< (list-ref j 6) max-retries)
+               (%put! 'failed (+ 1 (%get 'failed)))
+               (%put! 'retried (+ 1 (%get 'retried)))
+               (%put!
+                 'jobs
+                 (hash-map-assoc (%get 'jobs) id (append (take 5 j) (list #f (+ 1 (list-ref j 6))))))
+               (%put! 'queue (cons id (%get 'queue))))
+              (else
+                (%put! 'failed (+ 1 (%get 'failed)))
+                (%put! 'jobs (hash-map-dissoc (%get 'jobs) id))
+                (%put-task! name (hash-map-assoc (%task name) 'error value))
+                (%count-done! name)))))))
+
+    (defun %count-done! (name)
+      (let* ((t1 (%task name))
+             (done (+ 1 (hash-map-ref t1 'done)))
+             (t2 (hash-map-assoc t1 'done done)))
+        (%put-task!
+          name
+          (if (= done (hash-map-ref t1 'total))
+            (hash-map-assoc t2 'finished (time:monotonic-ms))
+            t2))))
+
+    ;; For the activity widget: counters, what is waiting and running now,
+    ;; per-worker load, and results per tick over the last minute or so.
+    (defun pool-stats ()
+      (hash-map
+        'mode
+        (%get 'mode)
+        'workers
+        (pool-workers)
+        'queued
+        (length (%get 'queue))
+        'in-flight
+        (foldl + 0 (vector->list (%get 'busy)))
+        'sent
+        (%get 'sent)
+        'received
+        (%get 'received)
+        'failed
+        (%get 'failed)
+        'retried
+        (%get 'retried)
+        'stale
+        (%get 'stale)
+        'history
+        (reverse (%get 'history))))
+
+    (defun %record! (n)
+      (let ((h (cons n (%get 'history))))
+        (%put! 'history (if (> (length h) history-length) (take history-length h) h))))
 
     ;; Call every tick: collect what the workers finished, keep them busy.
     ;; Inline mode runs one queued job instead. Returns how many results
@@ -268,12 +341,14 @@
                     (eq? (car msg) 'done)
                     (list-ref msg 3)))
                 (loop (+ n 1)))
-              (begin (%pump!) n))))
+              (begin (%pump!) (%record! n) n))))
         (let ((queue (%get 'queue)))
           (if (null? queue)
-            0
+            (begin (%record! 0) 0)
             (let* ((id (car queue)) (j (hash-map-ref (%get 'jobs) id)))
               (%put! 'queue (cdr queue))
+              (%put! 'sent (+ 1 (%get 'sent)))
+              (%record! 1)
               (let ((r (catch (cons '%ok (run-job (list-ref j 3) (list-ref j 4))))))
                 (if (and (pair? r) (eq? (car r) '%ok))
                   (%settle! id 0 #t (cdr r))

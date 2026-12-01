@@ -130,7 +130,8 @@
 
     ;; The sub-matrix on the given row and column indices (lists).
     (defun mat-sub (a rows cols)
-      (list->vector (map (lambda (i) (list->vector (map (lambda (j) (mat-ref a i j)) cols))) rows)))
+      (list->vector
+        (map* (lambda (i) (list->vector (map* (lambda (j) (mat-ref a i j)) cols))) rows)))
 
     ;; Regression of variable `y` on the variables `xs` (indices) from their
     ;; covariance matrix `s`: the coefficients, in the order of `xs`, as a
@@ -139,7 +140,7 @@
     (defun ols-from-cov (s y xs)
       (if (null? xs)
         (vector)
-        (mat-solve (mat-sub s xs xs) (list->vector (map (lambda (i) (mat-ref s i y)) xs)))))
+        (mat-solve (mat-sub s xs xs) (list->vector (map* (lambda (i) (mat-ref s i y)) xs)))))
 
     ;; Partial correlation of i and j given the indices `given`, from a
     ;; covariance or correlation matrix: -P_ij / sqrt(P_ii P_jj) with P the

@@ -2,7 +2,7 @@
 
 (module app.format
   (import std.core std.collections)
-  (export fixed signed pct join-strings)
+  (export fixed signed pct join-strings list-min list-max)
   (begin
 
     ;; Fixed-point text for a number with `d` decimals: (fixed 0.0512 3) => "0.051".
@@ -19,6 +19,11 @@
 
     ;; Like fixed, with an explicit sign: "+0.051", "-0.120".
     (defun signed (x d) (if (>= x 0) (string-append "+" (fixed x d)) (fixed x d)))
+
+    ;; Smallest and largest of a non-empty list. (apply min xs) fails on a
+    ;; one-element list: min and max take at least two arguments.
+    (defun list-min (xs) (foldl (lambda (a x) (if (< x a) x a)) (car xs) (cdr xs)))
+    (defun list-max (xs) (foldl (lambda (a x) (if (> x a) x a)) (car xs) (cdr xs)))
 
     (defun pct (x d) (string-append (fixed (* 100.0 x) d) "%"))
 

@@ -485,8 +485,22 @@ std::expected<LispVal, RuntimeError> VM::call_value(LispVal proc, std::vector<Li
         }
     }
 
+    /**
+     * A yield the caller already owes (its reduction budget ran out just
+     * before this builtin called back into Eta) belongs to the outer loop.
+     * Hide it from the nested run, which would otherwise return it at once
+     * and be reported as "yielded during nested VM execution", and hand it
+     * back afterwards so the actor yields once the builtin has returned.
+     */
+    const auto outer_pending_status = pending_run_loop_status_;
+    pending_run_loop_status_.reset();
+
     /// Run until current_func_ becomes null (our return-to-null frame popped).
     auto run_res = run_loop();
+
+    if (outer_pending_status.has_value() && !pending_run_loop_status_.has_value()) {
+        pending_run_loop_status_ = outer_pending_status;
+    }
 
     if (!run_res) {
         restore();

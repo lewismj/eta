@@ -10,7 +10,15 @@
 ;;; shows the pool doing the lab's work across every tab.
 
 (module tabs.source
-  (import std.core std.collections std.fs std.ui std.chart app.format app.resources app.pool)
+  (import std.core
+    std.collections
+    std.fs
+    std.ui
+    std.chart
+    app.format
+    app.resources
+    app.pool
+    app.activity)
   (export source-state source-view)
   (begin
 
@@ -364,4 +372,7 @@
 
     (defun source-view (s)
       (ensure-index! s)
-      (ui:row (ui:column 'width 300 (modules-panel s) (actors-panel)) (defs-table s) (code-panel s)))))
+      (ui:row
+        (ui:column 'width 300 (modules-panel s) (actors-widget) (actors-panel))
+        (defs-table s)
+        (code-panel s)))))

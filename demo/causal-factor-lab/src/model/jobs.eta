@@ -36,13 +36,13 @@
     ;; A graph as lists: ((id noise) ...) and ((from to w) ...).
     (defun graph->wire (g)
       (list
-        (map (lambda (n) (list (hash-map-ref n 'id) (hash-map-ref n 'noise 1.0))) (graph-nodes g))
-        (map (lambda (e) (list (edge-from e) (edge-to e) (edge-w e))) (graph-edges g))))
+        (map* (lambda (n) (list (hash-map-ref n 'id) (hash-map-ref n 'noise 1.0))) (graph-nodes g))
+        (map* (lambda (e) (list (edge-from e) (edge-to e) (edge-w e))) (graph-edges g))))
 
     (defun wire->graph (w)
       (make-graph
-        (map (lambda (n) (make-node (car n) (car n) 0.0 0.0 (cadr n))) (car w))
-        (map (lambda (e) (make-edge (car e) (cadr e) (caddr e))) (cadr w))))
+        (map* (lambda (n) (make-node (car n) (car n) 0.0 0.0 (cadr n))) (car w))
+        (map* (lambda (e) (make-edge (car e) (cadr e) (caddr e))) (cadr w))))
 
     ;; (graph x mult seed start count stocks shift-at) -> (start covs)
     (defun %months (args)
@@ -56,7 +56,7 @@
              (rng (rng-new (+ (list-ref args 3) (* 7919 start)))))
         (list
           start
-          (map
+          (map*
             (lambda (m) (sample-cov! rng (if (< m shift-at) g shifted) stocks))
             (iota count start)))))
 
@@ -64,11 +64,11 @@
     ;;   -> ((spec-id n mean sd t sharpe sr-monthly skew kurt) ...)
     (defun %specs (args)
       (let ((covs (list-ref args 0)) (yi (list-ref args 1)))
-        (map
+        (map*
           (lambda (spec)
             (let* ((xs (cdr spec))
                    (series
-                     (map
+                     (map*
                        (lambda (s) (let ((b (ols-from-cov s yi xs))) (if b (vector-ref b 0) 0.0)))
                        covs))
                    (st (series-stats series))
@@ -89,9 +89,9 @@
     ;; (seed count months sd) -> ((sr-monthly skew kurt) ...)
     (defun %trials (args)
       (let ((rng (rng-new (list-ref args 0))) (months (list-ref args 2)) (sd (list-ref args 3)))
-        (map
+        (map*
           (lambda (_)
-            (let* ((xs (map (lambda (_m) (* sd (rng-normal! rng))) (iota months)))
+            (let* ((xs (map* (lambda (_m) (* sd (rng-normal! rng))) (iota months)))
                    (mo (moments xs))
                    (s (hash-map-ref mo 'sd)))
               (list

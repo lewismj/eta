@@ -36,7 +36,7 @@
     ;; A = (I - B)^-1.
     (defun %total-effects (g)
       (let* ((index (scm-index g)) (n (length index)) (m (mat-identity n)))
-        (for-each
+        (map*
           (lambda (e)
             (let ((i (%ix index (edge-to e))) (j (%ix index (edge-from e))))
               (vector-set! (vector-ref m i) j (- (mat-ref m i j) (edge-w e)))))
@@ -49,11 +49,11 @@
     (defun implied-cov (g)
       (let* ((a (%total-effects g))
              (ids (node-ids g))
-             (s2 (list->vector (map (lambda (id) (let ((s (%noise-sd g id))) (* s s))) ids)))
+             (s2 (list->vector (map* (lambda (id) (let ((s (%noise-sd g id))) (* s s))) ids)))
              (as (mat-copy a)))
-        (for-each
+        (map*
           (lambda (j)
-            (for-each
+            (map*
               (lambda (i) (vector-set! (vector-ref as i) j (* (mat-ref a i j) (vector-ref s2 j))))
               (iota (length ids))))
           (iota (length ids)))
@@ -68,7 +68,8 @@
     (defun population-coef (g x y controls)
       (let* ((index (scm-index g))
              (s (implied-cov g))
-             (b (ols-from-cov s (%ix index y) (map (lambda (id) (%ix index id)) (cons x controls)))))
+             (b
+               (ols-from-cov s (%ix index y) (map* (lambda (id) (%ix index id)) (cons x controls)))))
         (and b (vector-ref b 0))))
 
     ;; A regime change in how x is formed: every coefficient into x is
@@ -77,7 +78,7 @@
     (defun shift-mechanism (g x m)
       (make-graph
         (graph-nodes g)
-        (map
+        (map*
           (lambda (e) (if (equal? (edge-to e) x) (make-edge (edge-from e) x (* m (edge-w e))) e))
           (graph-edges g))))
 
@@ -85,19 +86,19 @@
     ;; (node-ids g), drawn in causal order.
     (defun %plan (g)
       (let ((index (scm-index g)))
-        (map
+        (map*
           (lambda (id)
             (list
               (%ix index id)
               (%noise-sd g id)
-              (map
+              (map*
                 (lambda (e) (cons (%ix index (edge-from e)) (edge-w e)))
                 (filter (lambda (e) (equal? (edge-to e) id)) (graph-edges g)))))
           (topo-order g))))
 
     (defun %draw! (rng plan n)
       (let ((v (make-vector n 0.0)))
-        (for-each
+        (map*
           (lambda (step)
             (vector-set!
               v

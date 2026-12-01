@@ -32,7 +32,8 @@
     model.identify
     model.panel
     model.jobs
-    app.pool)
+    app.pool
+    app.activity)
   (export graph-state graph-view graph-tick! current-panel)
   (begin
 
@@ -655,8 +656,8 @@
              (truth (hash-map-ref a 'truth))
              (cums (map (lambda (sr) (%cumsum (cadr sr))) series))
              (all (apply append (cons (map (lambda (t1) (* truth 12.0 t1)) ts) cums)))
-             (lo (if (null? all) -1.0 (min 0.0 (apply min all))))
-             (hi (if (null? all) 1.0 (max 0.0 (apply max all)))))
+             (lo (if (null? all) -1.0 (min 0.0 (list-min all))))
+             (hi (if (null? all) 1.0 (max 0.0 (list-max all)))))
         (chart:plot
           'info
           (info "backtest")
@@ -781,7 +782,8 @@
             (scenario-panel s)
             (regression-panel s a)
             (edge-panel s)
-            (backtest-panel s a))
+            (backtest-panel s a)
+            (actors-widget))
           (ui:column
             (ui:row 'flex 1.25 (causal-graph s a))
             (ui:row 'flex 1 (ui:column 'flex 1.1 (paths-table s a)) (backtest-plot s a)))

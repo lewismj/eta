@@ -113,7 +113,7 @@
 
     ;; The complete months' covariance matrices, in order.
     (defun panel-covs (p)
-      (map (lambda (m) (vector-ref (hash-map-ref p 'covs) m)) (iota (hash-map-ref p 'done))))
+      (map* (lambda (m) (vector-ref (hash-map-ref p 'covs) m)) (iota (hash-map-ref p 'done))))
 
     ;; Monthly factor premia (the slope on x) of the regression of y on x
     ;; and `controls`, for every simulated month so far. A month whose
@@ -122,9 +122,9 @@
       (let* ((index (hash-map-ref p 'index))
              (ix (lambda (v) (cdr (assoc v index))))
              (yi (ix y))
-             (xs (map ix (cons x controls)))
+             (xs (map* ix (cons x controls)))
              (covs (hash-map-ref p 'covs)))
-        (map
+        (map*
           (lambda (m)
             (let ((b (ols-from-cov (vector-ref covs m) yi xs))) (if b (vector-ref b 0) 0.0)))
           (iota (hash-map-ref p 'done)))))
