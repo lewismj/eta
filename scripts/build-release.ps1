@@ -750,7 +750,7 @@ try {
 
 
 # -- 5. Copy helpers + docs ----------------------------------------------------
-Write-Host "> [5/6] Copying install script, docs, and cookbook..."
+Write-Host "> [5/6] Copying install script, docs, cookbook and demos..."
 $helpers = @(
     (Join-Path $ProjectRoot "scripts\install.ps1"),
     (Join-Path $ProjectRoot "scripts\install.cmd"),
@@ -785,12 +785,33 @@ if (Test-Path $CookbookSrc) {
     $global:LASTEXITCODE = 0
 }
 
+# Copy demo/
+# Showcase apps are plain Eta packages (eta.toml + src/ + docs/ + tests/),
+# run with `eta run` in their folder; nothing in them is built. Ship the
+# sources, help pages, manifests and data, never the per-package .eta\
+# build cache.
+$DemoSrc  = Join-Path $ProjectRoot "demo"
+$DemoDest = Join-Path $Prefix "demo"
+if (Test-Path $DemoSrc) {
+    Write-Host "  Copying demos (*.eta, *.md, *.toml, *.lock, *.csv)..."
+    if (-not (Test-Path $DemoDest)) {
+        New-Item -ItemType Directory -Path $DemoDest | Out-Null
+    }
+    & robocopy $DemoSrc $DemoDest *.eta *.md *.toml *.lock *.csv `
+        /E /NFL /NDL /NJH /NJS /NP `
+        /XD .eta __pycache__ .ipynb_checkpoints | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        throw "robocopy failed copying demos (exit $LASTEXITCODE)"
+    }
+    $global:LASTEXITCODE = 0
+}
+
 # -- 5b. Prune to minimal Windows layout ---------------------------------------
 # On Windows everything runtime-related lives in bin\ (executables + DLLs
 # copied next to them).  Drop any include/, lib/, share/ trees that
 # third-party dependencies may have installed despite EXCLUDE_FROM_ALL.
 Write-Host "  Pruning non-essential install directories..."
-$keepNames = @('bin','editors','stdlib','packages','cookbook')
+$keepNames = @('bin','editors','stdlib','packages','cookbook','demo')
 Get-ChildItem -LiteralPath $Prefix -Directory | Where-Object { $keepNames -notcontains $_.Name } | ForEach-Object {
     Write-Host "    - removing $($_.Name)\"
     Remove-Item -LiteralPath $_.FullName -Recurse -Force

@@ -573,6 +573,46 @@ BOOST_AUTO_TEST_CASE(actor_spawned_closure_resumes_across_budget_slices) {
     BOOST_TEST(harness.as_int(result) == 80000);
 }
 
+/**
+ * Regression: when an actor's budget ran out just before a builtin that
+ * calls back into Eta (for-each, map), the pending yield leaked into the
+ * nested execution and failed it with "call_value: yielded during nested
+ * VM execution". A tiny budget makes that boundary certain to be hit.
+ */
+BOOST_AUTO_TEST_CASE(actor_budget_exhausted_before_builtin_callback_does_not_fail) {
+    ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+    ScopedEnvVar reduction_budget("ETA_ACTOR_REDUCTION_BUDGET", "50");
+
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.spawn.budget.callback
+  (import std.actor)
+
+  (defun step ()
+    (let ((acc (vector 0)))
+      (for-each (lambda (x) (vector-set! acc 0 (+ (vector-ref acc 0) x))) (list 1 2 3))
+      (vector-ref acc 0)))
+
+  (defun run-steps (count)
+    (let loop ((i 0) (total 0))
+      (if (= i count)
+          total
+          (loop (+ i 1) (+ total (step))))))
+
+  (define me (self))
+  (spawn
+    (lambda ()
+      (let ((r (catch (cons 'ok (run-steps 2000)))))
+        (send me (if (and (pair? r) (eq? (car r) 'ok)) (cdr r) -1)))))
+  (define result (receive-after 10000)))
+)eta");
+
+    BOOST_REQUIRE_MESSAGE(
+        result != eta::runtime::nanbox::False,
+        "timed out waiting for the actor running builtin callbacks under a tiny budget");
+    BOOST_TEST(harness.as_int(result) == 12000);
+}
+
 BOOST_AUTO_TEST_CASE(actor_spawned_closure_blackjack_like_round_kernel_runs_across_schedulers) {
     constexpr std::array<std::string_view, 3> kSchedulerModes{
         "thread-per-actor",

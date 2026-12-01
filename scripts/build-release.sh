@@ -192,7 +192,7 @@ mkdir -p "$EDITORS_DIR"
 )
 
 # ── 5. Copy helpers + docs ───────────────────────────────────────────
-echo "▸ [5/6] Copying install script, docs, and cookbook..."
+echo "▸ [5/6] Copying install script, docs, cookbook and demos..."
 [ -f "$PROJECT_ROOT/scripts/install.sh" ]  && cp "$PROJECT_ROOT/scripts/install.sh" "$PREFIX/" && chmod +x "$PREFIX/install.sh"
 [ -f "$PROJECT_ROOT/docs/quickstart.md" ]  && cp "$PROJECT_ROOT/docs/quickstart.md" "$PREFIX/"
 
@@ -219,11 +219,32 @@ if [ -d "$PROJECT_ROOT/cookbook" ]; then
     done
 fi
 
+# Copy demo/
+# Showcase apps are plain Eta packages (eta.toml + src/ + docs/ + tests/),
+# run with `eta run` in their folder; nothing in them is built. Ship the
+# sources, help pages, manifests and data, never the per-package .eta/
+# build cache.
+if [ -d "$PROJECT_ROOT/demo" ]; then
+    echo "  Copying demos (*.eta, *.md, *.toml, *.lock, *.csv)..."
+    mkdir -p "$PREFIX/demo"
+    (
+        cd "$PROJECT_ROOT/demo"
+        find . \
+            \( -name .eta -o -name __pycache__ -o -name .ipynb_checkpoints \) -prune -o \
+            -type f \( -name '*.eta' -o -name '*.md' -o -name '*.toml' -o -name '*.lock' -o -name '*.csv' \) -print
+    ) | while IFS= read -r rel; do
+        rel="${rel#./}"
+        dest_dir="$PREFIX/demo/$(dirname "$rel")"
+        mkdir -p "$dest_dir"
+        cp "$PROJECT_ROOT/demo/$rel" "$dest_dir/"
+    done
+fi
+
 # Make binaries executable
 chmod +x "$PREFIX/bin/"* 2>/dev/null || true
 
 # ── 5b. Prune to minimal Linux/macOS layout ──────────────────────────
-# Keep only:  bin/  editors/  stdlib/  packages/  cookbook/  lib/  (lib/ holds libtorch .so's
+# Keep only:  bin/  editors/  stdlib/  packages/  cookbook/  demo/  lib/  (lib/ holds libtorch .so's
 # when torch is enabled — RPATH is set to $ORIGIN/../lib).  Within lib/
 # we further drop CMake config packages and pkgconfig files which are
 # build-time artifacts not needed at runtime.
@@ -231,7 +252,7 @@ echo "  Pruning non-essential install directories..."
 for d in "$PREFIX"/*/; do
     name="$(basename "$d")"
     case "$name" in
-        bin|editors|stdlib|packages|cookbook|lib) ;;
+        bin|editors|stdlib|packages|cookbook|demo|lib) ;;
         *) echo "    - removing ${name}/"; rm -rf "$d" ;;
     esac
 done
