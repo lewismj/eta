@@ -165,4 +165,60 @@ BOOST_AUTO_TEST_CASE(vm_execution_snapshot_stack_is_lifo) {
     BOOST_TEST(vm.saved_executions().empty());
 }
 
+/**
+ * A catch body is never in tail position: PopCatch must run after it. When the
+ * body was compiled as a tail call, the catch frame outlived its function, and
+ * a later raise (or uncaught error) unwound into that dead frame: the outer
+ * catch saw the wrong value and an uncaught error ended the run silently.
+ */
+BOOST_AUTO_TEST_CASE(catch_in_tail_position_does_not_leave_a_stale_handler) {
+    EvalHarness harness;
+    auto result = harness.run_module(R"eta(
+(module eval.cpp.tail-catch
+  (define g (lambda (x) (car (list x))))
+  (define f (lambda (x) (catch (g x))))
+  (define first (f 5))
+  (define result (catch 'outer (begin (f 6) (raise 'outer (+ first 37))))))
+)eta");
+    BOOST_TEST(harness.as_int(result) == 42);
+}
+
+BOOST_AUTO_TEST_CASE(catch_in_tail_position_still_catches_its_body) {
+    EvalHarness harness;
+    auto result = harness.run_module(R"eta(
+(module eval.cpp.tail-catch-raise
+  (define h (lambda () (raise 'inner 7)))
+  (define f (lambda () (catch 'inner (h))))
+  (define ok (lambda () (catch (+ 1 2))))
+  (define result (+ (f) (ok) (f))))
+)eta");
+    BOOST_TEST(harness.as_int(result) == 17);
+}
+
+BOOST_AUTO_TEST_CASE(uncaught_error_after_tail_catch_in_callback_fails_the_run) {
+    EvalHarness harness;
+    eta::runtime::nanbox::LispVal result{eta::runtime::nanbox::Nil};
+    const bool ok = harness.driver.run_source(R"eta(
+(module eval.cpp.tail-catch-callback
+  (define g (lambda (x) (car (list x))))
+  (for-each (lambda (x) (catch (g x))) (list 1 2 3))
+  (define result (car 1)))
+)eta", &result, "result");
+    BOOST_TEST(!ok);
+    BOOST_TEST(harness.diagnostics_string().find("car") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(uncaught_error_after_tail_catch_in_function_fails_the_run) {
+    EvalHarness harness;
+    eta::runtime::nanbox::LispVal result{eta::runtime::nanbox::Nil};
+    const bool ok = harness.driver.run_source(R"eta(
+(module eval.cpp.tail-catch-defun
+  (define g (lambda (x) (car (list x))))
+  (define f (lambda (x) (catch (g x))))
+  (f 1)
+  (define result (error "boom")))
+)eta", &result, "result");
+    BOOST_TEST(!ok);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

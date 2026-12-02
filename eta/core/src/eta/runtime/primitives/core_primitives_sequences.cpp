@@ -14,6 +14,7 @@
 
 #include "eta/runtime/core_primitives_internal.h"
 #include "eta/runtime/factory.h"
+#include "eta/runtime/hash_table_ops.h"
 #include "eta/runtime/numeric_value.h"
 #include "eta/runtime/string_view.h"
 #include "eta/runtime/util/siphash.h"
@@ -561,13 +562,6 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
     auto& intern_table = this->intern_table;
     auto* vm = this->vm;
 
-    auto splitmix64 = [](std::uint64_t x) -> std::uint64_t {
-        x += 0x9e3779b97f4a7c15ULL;
-        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-        return x ^ (x >> 31);
-    };
-
     static const std::array<std::uint64_t, 2> hash_seed = []() {
         std::random_device rd;
         const std::uint64_t s0 =
@@ -580,208 +574,31 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
 
     auto hash_key_equal = std::make_shared<std::function<bool(LispVal, LispVal)>>();
 
-    auto map_find_linear = [](const types::HashMap& map,
-                              const LispVal key,
-                              const std::function<bool(LispVal, LispVal)>& eq) -> std::optional<std::size_t> {
-        for (std::size_t i = 0; i < map.state.size(); ++i) {
-            if (map.state[i] != static_cast<std::uint8_t>(types::HashSlotState::Occupied)) continue;
-            if (eq(map.keys[i], key)) return i;
-        }
-        return std::nullopt;
-    };
-
-    *hash_key_equal = [&, hash_key_equal, map_find_linear](LispVal a, LispVal b) -> bool {
-        if (a == b) return true;
-        if (!ops::is_boxed(a) || !ops::is_boxed(b)) return false;
-
-        if (ops::tag(a) == Tag::String && ops::tag(b) == Tag::String) {
-            auto sa = StringView::try_from(a, intern_table);
-            auto sb = StringView::try_from(b, intern_table);
-            return sa && sb && sa->view() == sb->view();
-        }
-
-        auto na = classify_numeric(a, heap);
-        auto nb = classify_numeric(b, heap);
-        if (na.is_valid() && nb.is_valid()) {
-            if (na.is_fixnum() != nb.is_fixnum()) return false;
-            if (na.is_flonum()) return na.float_val == nb.float_val;
-            return na.int_val == nb.int_val;
-        }
-
-        if (ops::tag(a) != Tag::HeapObject || ops::tag(b) != Tag::HeapObject) return false;
-
-        auto* ca = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(a));
-        auto* cb = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(b));
-        if (ca && cb) return (*hash_key_equal)(ca->car, cb->car) && (*hash_key_equal)(ca->cdr, cb->cdr);
-
-        auto* va = heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(a));
-        auto* vb = heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(b));
-        if (va && vb) {
-            if (va->elements.size() != vb->elements.size()) return false;
-            for (std::size_t i = 0; i < va->elements.size(); ++i) {
-                if (!(*hash_key_equal)(va->elements[i], vb->elements[i])) return false;
-            }
-            return true;
-        }
-
-        auto* bva = heap.try_get_as<ObjectKind::ByteVector, types::ByteVector>(ops::payload(a));
-        auto* bvb = heap.try_get_as<ObjectKind::ByteVector, types::ByteVector>(ops::payload(b));
-        if (bva && bvb) return bva->data == bvb->data;
-
-        auto* hma = heap.try_get_as<ObjectKind::HashMap, types::HashMap>(ops::payload(a));
-        auto* hmb = heap.try_get_as<ObjectKind::HashMap, types::HashMap>(ops::payload(b));
-        if (hma && hmb) {
-            if (hma->size != hmb->size) return false;
-            for (std::size_t i = 0; i < hma->state.size(); ++i) {
-                if (hma->state[i] != static_cast<std::uint8_t>(types::HashSlotState::Occupied)) continue;
-                auto hit = map_find_linear(*hmb, hma->keys[i], *hash_key_equal);
-                if (!hit) return false;
-                if (!(*hash_key_equal)(hma->values[i], hmb->values[*hit])) return false;
-            }
-            return true;
-        }
-
-        auto* hsa = heap.try_get_as<ObjectKind::HashSet, types::HashSet>(ops::payload(a));
-        auto* hsb = heap.try_get_as<ObjectKind::HashSet, types::HashSet>(ops::payload(b));
-        if (hsa && hsb) {
-            if (hsa->table.size != hsb->table.size) return false;
-            for (std::size_t i = 0; i < hsa->table.state.size(); ++i) {
-                if (hsa->table.state[i] != static_cast<std::uint8_t>(types::HashSlotState::Occupied)) continue;
-                if (!map_find_linear(hsb->table, hsa->table.keys[i], *hash_key_equal)) return false;
-            }
-            return true;
-        }
-
-        auto* ra = heap.try_get_as<ObjectKind::Regex, types::Regex>(ops::payload(a));
-        auto* rb = heap.try_get_as<ObjectKind::Regex, types::Regex>(ops::payload(b));
-        if (ra && rb) return ra->pattern == rb->pattern && ra->flags == rb->flags;
-
-        return false;
+    /// Key equality and hashing live in hash_table_ops.h, shared with the
+    /// binary wire decoder, which rebuilds tables received from other VMs.
+    *hash_key_equal = [&heap, &intern_table](LispVal a, LispVal b) -> bool {
+        return hash_table::keys_equal(heap, intern_table, a, b);
     };
 
     auto hash_value_impl =
         std::make_shared<std::function<std::expected<std::uint64_t, RuntimeError>(
             LispVal, int, std::uint64_t, const char*)>>();
     *hash_value_impl =
-        [&heap, &intern_table, &splitmix64, hash_value_impl](
+        [&heap, &intern_table](
             const LispVal value,
             const int depth,
             const std::uint64_t seed,
             const char* op_name) -> std::expected<std::uint64_t, RuntimeError> {
-            if (depth <= 0) {
-                return splitmix64(static_cast<std::uint64_t>(value));
-            }
-
-            if (value == Nil) return splitmix64(0x4E494CULL);
-            if (value == True) return splitmix64(0x54525545ULL);
-            if (value == False) return splitmix64(0x46414C5345ULL);
-
-            if (!ops::is_boxed(value)) {
-                return splitmix64(std::bit_cast<std::uint64_t>(value));
-            }
-
-            const Tag t = ops::tag(value);
-            if (t == Tag::Fixnum) {
-                return splitmix64(static_cast<std::uint64_t>(ops::sign_extend_fixnum(ops::payload(value))));
-            }
-            if (t == Tag::Char) {
-                auto ch = ops::decode<char32_t>(value).value_or(U'\0');
-                return splitmix64(static_cast<std::uint64_t>(ch));
-            }
-            if (t == Tag::Symbol) {
-                return splitmix64(static_cast<std::uint64_t>(ops::payload(value)));
-            }
-            if (t == Tag::String) {
-                auto sv = intern_table.get_string(ops::payload(value));
-                if (!sv) {
-                    return std::unexpected(RuntimeError{VMError{
-                        RuntimeErrorCode::TypeError,
-                        std::string(op_name) + ": invalid string value"}});
-                }
-                const auto* bytes = reinterpret_cast<const std::uint8_t*>(sv->data());
-                return util::siphash24(bytes, sv->size(), seed, splitmix64(seed ^ 0xA5A5A5A5A5A5A5A5ULL));
-            }
-            if (t == Tag::Nan) {
-                return splitmix64(0x7FF8000000000000ULL);
-            }
-            if (t != Tag::HeapObject) {
-                return std::unexpected(RuntimeError{VMError{
-                    RuntimeErrorCode::TypeError,
-                    std::string(op_name) + ": unhashable value"}});
-            }
-
-            const auto id = ops::payload(value);
-            const auto n = classify_numeric(value, heap);
-            if (n.is_fixnum()) return splitmix64(static_cast<std::uint64_t>(n.int_val));
-            if (n.is_flonum()) return splitmix64(std::bit_cast<std::uint64_t>(n.float_val));
-
-            if (auto* bv = heap.try_get_as<ObjectKind::ByteVector, types::ByteVector>(id)) {
-                return util::siphash24(bv->data.data(), bv->data.size(), seed, splitmix64(seed ^ 0x5A5A5A5A5A5A5A5AULL));
-            }
-            if (auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(id)) {
-                auto car_hash = (*hash_value_impl)(cons->car, depth - 1, seed, op_name);
-                if (!car_hash) return std::unexpected(car_hash.error());
-                auto cdr_hash = (*hash_value_impl)(cons->cdr, depth - 1, seed, op_name);
-                if (!cdr_hash) return std::unexpected(cdr_hash.error());
-                return splitmix64(*car_hash ^ std::rotl(*cdr_hash, 7) ^ 0xC0DEC0DEULL);
-            }
-            if (auto* vec = heap.try_get_as<ObjectKind::Vector, types::Vector>(id)) {
-                std::uint64_t acc = splitmix64(0x766563ULL ^ static_cast<std::uint64_t>(vec->elements.size()));
-                for (auto elem : vec->elements) {
-                    auto elem_hash = (*hash_value_impl)(elem, depth - 1, seed, op_name);
-                    if (!elem_hash) return std::unexpected(elem_hash.error());
-                    acc = splitmix64(acc ^ *elem_hash);
-                }
-                return acc;
-            }
-            if (auto* hm = heap.try_get_as<ObjectKind::HashMap, types::HashMap>(id)) {
-                std::uint64_t acc = splitmix64(0x6d6170ULL ^ static_cast<std::uint64_t>(hm->size));
-                for (std::size_t i = 0; i < hm->state.size(); ++i) {
-                    if (hm->state[i] != static_cast<std::uint8_t>(types::HashSlotState::Occupied)) continue;
-                    auto kh = (*hash_value_impl)(hm->keys[i], depth - 1, seed, op_name);
-                    if (!kh) return std::unexpected(kh.error());
-                    auto vh = (*hash_value_impl)(hm->values[i], depth - 1, seed, op_name);
-                    if (!vh) return std::unexpected(vh.error());
-                    acc ^= splitmix64(*kh ^ std::rotl(*vh, 13));
-                }
-                return acc;
-            }
-            if (auto* hs = heap.try_get_as<ObjectKind::HashSet, types::HashSet>(id)) {
-                std::uint64_t acc = splitmix64(0x736574ULL ^ static_cast<std::uint64_t>(hs->table.size));
-                for (std::size_t i = 0; i < hs->table.state.size(); ++i) {
-                    if (hs->table.state[i] != static_cast<std::uint8_t>(types::HashSlotState::Occupied)) continue;
-                    auto kh = (*hash_value_impl)(hs->table.keys[i], depth - 1, seed, op_name);
-                    if (!kh) return std::unexpected(kh.error());
-                    acc ^= splitmix64(*kh);
-                }
-                return acc;
-            }
-            if (auto* ct = heap.try_get_as<ObjectKind::CompoundTerm, types::CompoundTerm>(id)) {
-                auto functor_hash = (*hash_value_impl)(ct->functor, depth - 1, seed, op_name);
-                if (!functor_hash) return std::unexpected(functor_hash.error());
-                std::uint64_t acc = splitmix64(*functor_hash ^ static_cast<std::uint64_t>(ct->args.size()));
-                for (auto arg : ct->args) {
-                    auto ah = (*hash_value_impl)(arg, depth - 1, seed, op_name);
-                    if (!ah) return std::unexpected(ah.error());
-                    acc = splitmix64(acc ^ *ah);
-                }
-                return acc;
-            }
-
-            return std::unexpected(RuntimeError{VMError{
-                RuntimeErrorCode::TypeError,
-                std::string(op_name) + ": unhashable value"}});
+            return hash_table::hash_value(heap, intern_table, value, depth, seed, op_name);
         };
 
     auto hash_key = [hash_value_impl](const LispVal key, const std::uint64_t seed, const char* op_name)
         -> std::expected<std::uint64_t, RuntimeError> {
-        return (*hash_value_impl)(key, 8, seed, op_name);
+        return (*hash_value_impl)(key, hash_table::kKeyHashDepth, seed, op_name);
     };
 
     auto map_capacity_for_size = [](const std::size_t count) -> std::size_t {
-        std::size_t cap = 8;
-        while (count * 10 > cap * 7) cap <<= 1;
-        return cap;
+        return hash_table::capacity_for_size(count);
     };
 
     auto map_find_index_by_hash = [hash_key_equal](const types::HashMap& map,
@@ -802,46 +619,11 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return std::nullopt;
     };
 
-    auto map_insert_no_grow = [hash_key_equal](types::HashMap& map,
-                                                const LispVal key,
-                                                const LispVal value,
-                                                const std::uint64_t key_hash) {
-        const auto cap = map.state.size();
-        std::size_t idx = static_cast<std::size_t>(key_hash & (cap - 1));
-        std::optional<std::size_t> first_tombstone;
-
-        for (std::size_t probe = 0; probe < cap; ++probe) {
-            const auto slot = map.state[idx];
-            if (slot == static_cast<std::uint8_t>(types::HashSlotState::Empty)) {
-                const auto target = first_tombstone.value_or(idx);
-                if (map.state[target] == static_cast<std::uint8_t>(types::HashSlotState::Tombstone)) {
-                    --map.tombstones;
-                }
-                map.state[target] = static_cast<std::uint8_t>(types::HashSlotState::Occupied);
-                map.keys[target] = key;
-                map.values[target] = value;
-                ++map.size;
-                return;
-            }
-
-            if (slot == static_cast<std::uint8_t>(types::HashSlotState::Tombstone)) {
-                if (!first_tombstone) first_tombstone = idx;
-            } else if ((*hash_key_equal)(map.keys[idx], key)) {
-                map.values[idx] = value;
-                return;
-            }
-
-            idx = (idx + 1) & (cap - 1);
-        }
-
-        if (first_tombstone) {
-            const auto target = *first_tombstone;
-            map.state[target] = static_cast<std::uint8_t>(types::HashSlotState::Occupied);
-            map.keys[target] = key;
-            map.values[target] = value;
-            --map.tombstones;
-            ++map.size;
-        }
+    auto map_insert_no_grow = [&heap, &intern_table](types::HashMap& map,
+                                                      const LispVal key,
+                                                      const LispVal value,
+                                                      const std::uint64_t key_hash) {
+        hash_table::insert_no_grow(heap, intern_table, map, key, value, key_hash);
     };
 
     auto map_collect_entries = [](const types::HashMap& map) -> std::vector<std::pair<LispVal, LispVal>> {

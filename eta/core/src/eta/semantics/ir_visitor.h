@@ -68,7 +68,9 @@ struct IRVisitor {
             } else if constexpr (std::is_same_v<T, core::Raise>) {
                 val.value = derived->visit(val.value, false);
             } else if constexpr (std::is_same_v<T, core::Guard>) {
-                val.body = derived->visit(val.body, context);
+                /// Never a tail position: PopCatch runs after the body, and a
+                /// tail call there would leave the catch frame installed.
+                val.body = derived->visit(val.body, false);
             } else if constexpr (std::is_same_v<T, core::Unify>) {
                 val.a = derived->visit(val.a, false);
                 val.b = derived->visit(val.b, false);

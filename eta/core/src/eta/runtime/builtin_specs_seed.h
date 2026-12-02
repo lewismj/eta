@@ -402,6 +402,8 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%actor-node-connect",   1, true);
     r("%actor-nodes",          0, false);
     r("%actor-disconnect-node", 1, false);
+    r("%actor-whereis-on",     2, true);
+    r("%actor-node-endpoints", 0, false);
     r("eval",                  1, false);
 
     /**

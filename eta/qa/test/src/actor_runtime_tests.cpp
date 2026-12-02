@@ -115,10 +115,10 @@ private:
     }
 };
 
-[[nodiscard]] std::string unique_inproc_endpoint() {
-    const auto stamp =
-        std::chrono::steady_clock::now().time_since_epoch().count();
-    return "inproc://eta_actor_distribution_" + std::to_string(stamp);
+/// Nodes run over byte streams (tcp, ipc); port 0 picks a free port, and
+/// node_listen reports the real endpoint to dial.
+[[nodiscard]] std::string loopback_endpoint() {
+    return "tcp://127.0.0.1:0";
 }
 
 template <typename Predicate>
@@ -219,8 +219,9 @@ void establish_distribution_link(
     std::string error;
     BOOST_REQUIRE(server.configure_node(server_name, cookie, &error));
     BOOST_REQUIRE(client.configure_node(client_name, cookie, &error));
-    BOOST_REQUIRE(server.node_listen(endpoint, &error));
-    BOOST_REQUIRE(client.node_connect(endpoint, &error));
+    std::string bound;
+    BOOST_REQUIRE_MESSAGE(server.node_listen(endpoint, &error, &bound), error);
+    BOOST_REQUIRE_MESSAGE(client.node_connect(bound, &error), error);
 
     const bool handshake_complete = wait_until([&]() {
         return server.connected_nodes().size() == 1u
@@ -248,7 +249,7 @@ void run_remote_monitor_exit_case(
         "eta@server",
         "eta@client",
         "cookie-remote-monitor",
-        unique_inproc_endpoint());
+        loopback_endpoint());
 
     auto worker = server.spawn([&server, crash](const eta::runtime::types::Pid& pid) {
         (void)server.receive(pid, std::nullopt);
@@ -1187,9 +1188,9 @@ BOOST_AUTO_TEST_CASE(actor_distribution_transport_handshake_and_remote_send_roun
     BOOST_REQUIRE(server.configure_node("eta@server", "cookie-123", &error));
     BOOST_REQUIRE(client.configure_node("eta@client", "cookie-123", &error));
 
-    const auto endpoint = unique_inproc_endpoint();
-    BOOST_REQUIRE(server.node_listen(endpoint, &error));
-    BOOST_REQUIRE(client.node_connect(endpoint, &error));
+    std::string endpoint;
+    BOOST_REQUIRE_MESSAGE(server.node_listen(loopback_endpoint(), &error, &endpoint), error);
+    BOOST_REQUIRE_MESSAGE(client.node_connect(endpoint, &error), error);
 
     const bool handshake_complete = wait_until([&]() {
         return server.connected_nodes().size() == 1u
@@ -1271,8 +1272,8 @@ BOOST_AUTO_TEST_CASE(actor_distribution_transport_rejects_bad_cookie) {
     BOOST_REQUIRE(server.configure_node("eta@server", "cookie-good", &error));
     BOOST_REQUIRE(client.configure_node("eta@client", "cookie-bad", &error));
 
-    const auto endpoint = unique_inproc_endpoint();
-    BOOST_REQUIRE(server.node_listen(endpoint, &error));
+    std::string endpoint;
+    BOOST_REQUIRE_MESSAGE(server.node_listen(loopback_endpoint(), &error, &endpoint), error);
     const bool connected = client.node_connect(endpoint, &error);
     BOOST_TEST(!connected);
 
@@ -1302,7 +1303,7 @@ BOOST_AUTO_TEST_CASE(actor_distribution_node_monitor_reports_nodeup_and_disconne
         "eta@server",
         "eta@client",
         "cookie-node-monitor",
-        unique_inproc_endpoint());
+        loopback_endpoint());
 
     auto node_up = server.receive(*server_pid, std::chrono::milliseconds(1000));
     BOOST_REQUIRE(node_up.has_value());
@@ -1350,8 +1351,8 @@ BOOST_AUTO_TEST_CASE(actor_distribution_node_monitor_reports_bad_cookie_reconnec
     BOOST_REQUIRE(server.configure_node("eta@server", "cookie-good", &error));
     BOOST_REQUIRE(bad_client.configure_node("eta@client", "cookie-bad", &error));
 
-    const auto endpoint = unique_inproc_endpoint();
-    BOOST_REQUIRE(server.node_listen(endpoint, &error));
+    std::string endpoint;
+    BOOST_REQUIRE_MESSAGE(server.node_listen(loopback_endpoint(), &error, &endpoint), error);
     const bool connected = bad_client.node_connect(endpoint, &error);
     BOOST_TEST(!connected);
 
@@ -1396,7 +1397,7 @@ BOOST_AUTO_TEST_CASE(actor_distribution_remote_monitor_down_on_node_loss) {
         "eta@server",
         "eta@client",
         "cookie-node-loss",
-        unique_inproc_endpoint());
+        loopback_endpoint());
 
     auto worker = server.spawn([&server](const eta::runtime::types::Pid& pid) {
         (void)server.receive(pid, std::nullopt);
@@ -1442,7 +1443,7 @@ BOOST_AUTO_TEST_CASE(actor_distribution_remote_demonitor_flush_suppresses_stale_
         "eta@server",
         "eta@client",
         "cookie-demonitor",
-        unique_inproc_endpoint());
+        loopback_endpoint());
 
     auto worker = server.spawn([&server](const eta::runtime::types::Pid& pid) {
         (void)server.receive(pid, std::nullopt);

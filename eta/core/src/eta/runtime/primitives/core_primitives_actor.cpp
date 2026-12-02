@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "eta/runtime/actor/actor_system.h"
@@ -52,6 +53,33 @@ std::optional<types::Pid> try_decode_pid(
     auto* pid = heap.try_get_as<ObjectKind::Pid, types::Pid>(ops::payload(value));
     if (!pid) return std::nullopt;
     return *pid;
+}
+
+/**
+ * @brief A remote registered-name target: (name . node), name a symbol or
+ *        string, node a string or symbol.
+ */
+std::optional<std::pair<std::string, std::string>> try_decode_named_target(
+    Heap& heap,
+    InternTable& intern_table,
+    LispVal value) {
+    if (!ops::is_boxed(value) || ops::tag(value) != Tag::HeapObject) return std::nullopt;
+    auto* cell = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(value));
+    if (!cell) return std::nullopt;
+
+    auto text_of = [&intern_table](LispVal v) -> std::optional<std::string> {
+        if (!ops::is_boxed(v)) return std::nullopt;
+        const auto tag = ops::tag(v);
+        if (tag != Tag::Symbol && tag != Tag::String) return std::nullopt;
+        auto text = intern_table.get_string(ops::payload(v));
+        if (!text.has_value()) return std::nullopt;
+        return std::string(*text);
+    };
+
+    auto name = text_of(cell->car);
+    auto node = text_of(cell->cdr);
+    if (!name || !node) return std::nullopt;
+    return std::make_pair(std::move(*name), std::move(*node));
 }
 
 std::expected<types::Pid, RuntimeError> expect_current_pid(
@@ -140,9 +168,45 @@ std::expected<std::string, RuntimeError> decode_text_value(
 struct NodeOptions {
     std::optional<std::string> node_name{};
     std::optional<std::string> cookie{};
+    actor::NodeTransport::Settings settings{};
 };
 
+std::expected<bool, RuntimeError> decode_bool_option(
+    LispVal value,
+    std::string_view op_name,
+    std::string_view key) {
+    if (value == nanbox::True) return true;
+    if (value == nanbox::False) return false;
+    return std::unexpected(RuntimeError{VMError{
+        RuntimeErrorCode::TypeError,
+        std::string(op_name) + ": option '" + std::string(key) + "' expects #t or #f"}});
+}
+
+std::expected<std::int64_t, RuntimeError> decode_positive_int_option(
+    Heap& heap,
+    LispVal value,
+    std::string_view op_name,
+    std::string_view key) {
+    auto numeric = classify_numeric(value, heap);
+    if (!numeric.is_valid() || !numeric.is_fixnum() || numeric.int_val <= 0) {
+        return std::unexpected(RuntimeError{VMError{
+            RuntimeErrorCode::TypeError,
+            std::string(op_name) + ": option '" + std::string(key) + "' expects a positive integer"}});
+    }
+    return numeric.int_val;
+}
+
+/**
+ * Options of node-listen / node-connect:
+ *   'name (or 'node-name) and 'cookie  node identity (given together)
+ *   'fingerprint string                must equal the peer's (e.g. a lock hash)
+ *   'tick-ms n                         liveness tick; silent for 4 ticks = down
+ *   'insecure #t                       allow plain tcp to non-loopback hosts
+ *   'allow-version-mismatch #t         accept peers of another runtime release
+ *   'max-frame-bytes n                 largest frame accepted from a peer
+ */
 std::expected<NodeOptions, RuntimeError> decode_node_options(
+    Heap& heap,
     InternTable& intern_table,
     std::span<const LispVal> args,
     std::size_t start_index,
@@ -159,9 +223,32 @@ std::expected<NodeOptions, RuntimeError> decode_node_options(
     for (std::size_t index = start_index; index < args.size(); index += 2u) {
         auto key = decode_registry_name(intern_table, args[index], op_name);
         if (!key.has_value()) return std::unexpected(key.error());
+        const LispVal raw_value = args[index + 1u];
+
+        if (*key == "insecure" || *key == "allow-version-mismatch") {
+            auto flag = decode_bool_option(raw_value, op_name, *key);
+            if (!flag.has_value()) return std::unexpected(flag.error());
+            if (*key == "insecure") {
+                options.settings.allow_insecure_remote = *flag;
+            } else {
+                options.settings.allow_version_mismatch = *flag;
+            }
+            continue;
+        }
+        if (*key == "tick-ms" || *key == "max-frame-bytes") {
+            auto number = decode_positive_int_option(heap, raw_value, op_name, *key);
+            if (!number.has_value()) return std::unexpected(number.error());
+            if (*key == "tick-ms") {
+                options.settings.tick_interval = std::chrono::milliseconds(*number);
+            } else {
+                options.settings.max_frame_bytes = static_cast<std::size_t>(*number);
+            }
+            continue;
+        }
+
         auto value = decode_text_value(
             intern_table,
-            args[index + 1u],
+            raw_value,
             op_name,
             "option value");
         if (!value.has_value()) return std::unexpected(value.error());
@@ -172,6 +259,10 @@ std::expected<NodeOptions, RuntimeError> decode_node_options(
         }
         if (*key == "cookie") {
             options.cookie = std::move(*value);
+            continue;
+        }
+        if (*key == "fingerprint") {
+            options.settings.fingerprint = std::move(*value);
             continue;
         }
 
@@ -648,8 +739,11 @@ void PrimReg::register_actor_bridge() {
                     "%actor-send: actor system is not available"}});
             }
 
+            auto named = try_decode_named_target(heap, intern_table, args[0]);
             types::Pid target_pid{};
-            if (auto pid = try_decode_pid(heap, args[0]); pid.has_value()) {
+            if (named.has_value()) {
+                // Resolved on the destination node, below.
+            } else if (auto pid = try_decode_pid(heap, args[0]); pid.has_value()) {
                 target_pid = *pid;
             } else {
                 auto name = decode_registry_name(intern_table, args[0], "%actor-send");
@@ -666,6 +760,12 @@ void PrimReg::register_actor_bridge() {
                     "%actor-send: payload is not serializable: " + payload.error()}});
             }
 
+            if (named.has_value()) {
+                const auto status = vm->actor_system()->send_named(
+                    named->second, named->first, std::move(*payload));
+                return status == actor::ActorSystem::SendStatus::Delivered ? args[1] : nanbox::False;
+            }
+
             const bool sent = vm->actor_system()->send(target_pid, std::move(*payload));
             return sent ? args[1] : nanbox::False;
         });
@@ -676,6 +776,21 @@ void PrimReg::register_actor_bridge() {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
                     "%actor-send-checked: actor system is not available"}});
+            }
+
+            auto named = try_decode_named_target(heap, intern_table, args[0]);
+            if (named.has_value()) {
+                auto payload = eta::nng::serialize_binary_strict(args[1], heap, intern_table);
+                if (!payload.has_value()) {
+                    return std::unexpected(RuntimeError{VMError{
+                        RuntimeErrorCode::TypeError,
+                        "%actor-send-checked: payload is not serializable: " + payload.error()}});
+                }
+                const auto status = vm->actor_system()->send_named(
+                    named->second, named->first, std::move(*payload));
+                auto encoded = encode_send_status(status, intern_table);
+                if (!encoded.has_value()) return std::unexpected(encoded.error());
+                return *encoded;
             }
 
             types::Pid target_pid{};
@@ -1014,7 +1129,7 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-node-listen", 1, true,
-        [&intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1029,11 +1144,13 @@ void PrimReg::register_actor_bridge() {
             if (!endpoint.has_value()) return std::unexpected(endpoint.error());
 
             auto options = decode_node_options(
+                heap,
                 intern_table,
                 args,
                 1u,
                 "%actor-node-listen");
             if (!options.has_value()) return std::unexpected(options.error());
+            vm->actor_system()->apply_node_settings(options->settings);
 
             if (options->node_name.has_value()) {
                 std::string configure_error;
@@ -1046,14 +1163,18 @@ void PrimReg::register_actor_bridge() {
             }
 
             std::string error_message;
+            std::string bound_endpoint;
             const bool ok = vm->actor_system()->node_listen(
                 *endpoint,
-                &error_message);
-            return ok ? nanbox::True : nanbox::False;
+                &error_message,
+                &bound_endpoint);
+            if (!ok) return nanbox::False;
+            // The endpoint peers should dial (with the real port for port 0).
+            return memory::factory::make_string(heap, intern_table, bound_endpoint);
         });
 
     env.register_builtin("%actor-node-connect", 1, true,
-        [&intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1068,11 +1189,13 @@ void PrimReg::register_actor_bridge() {
             if (!endpoint.has_value()) return std::unexpected(endpoint.error());
 
             auto options = decode_node_options(
+                heap,
                 intern_table,
                 args,
                 1u,
                 "%actor-node-connect");
             if (!options.has_value()) return std::unexpected(options.error());
+            vm->actor_system()->apply_node_settings(options->settings);
 
             if (options->node_name.has_value()) {
                 std::string configure_error;
@@ -1153,6 +1276,70 @@ void PrimReg::register_actor_bridge() {
             return vm->actor_system()->disconnect_node(*node_name)
                 ? nanbox::True
                 : nanbox::False;
+        });
+
+    /**
+     * (%actor-whereis-on node name [timeout-ms])
+     *   pid               registered there
+     *   #f                nothing registered under that name there
+     *   (error "why")     the node could not be asked (not connected, timeout)
+     */
+    env.register_builtin("%actor-whereis-on", 2, true,
+        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-whereis-on: actor system is not available"}});
+            }
+            if (args.size() > 3) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::TypeError,
+                    "%actor-whereis-on: expected node name [timeout-ms]"}});
+            }
+
+            auto node_name = decode_text_value(intern_table, args[0], "%actor-whereis-on", "node name");
+            if (!node_name.has_value()) return std::unexpected(node_name.error());
+            auto name = decode_registry_name(intern_table, args[1], "%actor-whereis-on");
+            if (!name.has_value()) return std::unexpected(name.error());
+
+            std::chrono::milliseconds timeout(5000);
+            if (args.size() == 3) {
+                auto ms = decode_positive_int_option(heap, args[2], "%actor-whereis-on", "timeout-ms");
+                if (!ms.has_value()) return std::unexpected(ms.error());
+                timeout = std::chrono::milliseconds(*ms);
+            }
+
+            auto result = vm->actor_system()->whereis_on(*node_name, *name, timeout);
+            if (!result.has_value()) {
+                auto sym_error = memory::factory::make_symbol(intern_table, "error");
+                if (!sym_error.has_value()) return std::unexpected(sym_error.error());
+                auto message = memory::factory::make_string(heap, intern_table, result.error());
+                if (!message.has_value()) return std::unexpected(message.error());
+                std::array<LispVal, 2> values{*sym_error, *message};
+                return make_list(heap, values);
+            }
+            if (!result->has_value()) return nanbox::False;
+            return memory::factory::make_pid(heap, **result);
+        });
+
+    env.register_builtin("%actor-node-endpoints", 0, false,
+        [&heap, &intern_table, vm](Args) -> std::expected<LispVal, RuntimeError> {
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-node-endpoints: actor system is not available"}});
+            }
+            const auto endpoints = vm->actor_system()->node_listen_endpoints();
+            auto roots = heap.make_external_root_frame();
+            std::vector<LispVal> values;
+            values.reserve(endpoints.size());
+            for (const auto& endpoint : endpoints) {
+                auto value = memory::factory::make_string(heap, intern_table, endpoint);
+                if (!value.has_value()) return std::unexpected(value.error());
+                roots.push(*value);
+                values.push_back(*value);
+            }
+            return make_list(heap, std::span<const LispVal>(values));
         });
 }
 

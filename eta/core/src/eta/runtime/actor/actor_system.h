@@ -94,6 +94,14 @@ public:
     };
 
     ActorSystem();
+    /**
+     * @brief Construct with a chosen node id. For tests of node-id handling
+     *        only; normal construction picks a random id.
+     */
+    struct NodeIdForTesting {
+        std::uint64_t value{0};
+    };
+    explicit ActorSystem(NodeIdForTesting node_id);
     ~ActorSystem();
 
     ActorSystem(const ActorSystem&) = delete;
@@ -121,6 +129,8 @@ public:
      * @brief Current thread PID for this actor system.
      */
     [[nodiscard]] std::optional<types::Pid> current_pid() const;
+    /// The calling thread runs an actor that has exited (killed, say) but is still executing.
+    [[nodiscard]] bool current_actor_exited() const;
 
     /**
      * @brief Send a binary payload to one actor mailbox.
@@ -151,18 +161,50 @@ public:
         std::string* error_message = nullptr);
 
     /**
-     * @brief Start listening for one remote node on @p endpoint.
+     * @brief Transport settings beyond identity (fingerprint, tick interval,
+     *        insecure remote tcp, version tolerance, frame limit).
+     */
+    void apply_node_settings(const NodeTransport::Settings& settings);
+
+    /**
+     * @brief Accept remote node connections on @p endpoint (any number of peers).
+     * @param bound_endpoint Receives the endpoint peers should dial, with the
+     *        real port when @p endpoint asked for port 0.
      */
     [[nodiscard]] bool node_listen(
         std::string endpoint,
-        std::string* error_message = nullptr);
+        std::string* error_message = nullptr,
+        std::string* bound_endpoint = nullptr);
+
+    /// Endpoints this node listens on, as peers should dial them.
+    [[nodiscard]] std::vector<std::string> node_listen_endpoints() const;
 
     /**
-     * @brief Connect to one remote node endpoint.
+     * @brief Connect to one remote node endpoint; returns once the handshake
+     *        has completed or failed.
      */
     [[nodiscard]] bool node_connect(
         std::string endpoint,
         std::string* error_message = nullptr);
+
+    /**
+     * @brief Send to the process registered as @p name on node @p node_name
+     *        (the local node when it names this node).
+     */
+    [[nodiscard]] SendStatus send_named(
+        std::string_view node_name,
+        std::string_view name,
+        BinaryMessage message);
+
+    /**
+     * @brief Look up a registered name on another node (or this one).
+     * @return The PID, std::nullopt when the name is not registered there, or
+     *         an error when the node cannot be asked.
+     */
+    [[nodiscard]] std::expected<std::optional<types::Pid>, std::string> whereis_on(
+        std::string_view node_name,
+        std::string_view name,
+        std::chrono::milliseconds timeout);
 
     /**
      * @brief Disconnect one node by name.
@@ -325,7 +367,9 @@ private:
         Message message,
         std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox);
     [[nodiscard]] bool deliver_remote_payload(const types::Pid& pid, BinaryMessage payload);
+    [[nodiscard]] bool deliver_named_payload(const std::string& name, BinaryMessage payload);
     [[nodiscard]] static std::uint64_t allocate_local_node_id();
+    void init_node_transport();
     void erase_monitor_unsafe(MonitorRef ref);
     void flush_monitor_messages_unsafe(
         const std::shared_ptr<Mailbox>& mailbox,

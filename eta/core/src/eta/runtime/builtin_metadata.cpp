@@ -167,6 +167,8 @@ namespace {
     if (name == "%actor-node-connect") return "(%actor-node-connect endpoint [key value] ...)";
     if (name == "%actor-nodes") return "(%actor-nodes)";
     if (name == "%actor-disconnect-node") return "(%actor-disconnect-node node-name)";
+    if (name == "%actor-whereis-on") return "(%actor-whereis-on node-name name [timeout-ms])";
+    if (name == "%actor-node-endpoints") return "(%actor-node-endpoints)";
     return {};
 }
 
@@ -200,10 +202,12 @@ namespace {
     if (name == "%actor-registered") return "List locally registered actor names.";
     if (name == "%actor-node-name") return "Return local distributed actor node name.";
     if (name == "%actor-monitor-node") return "Monitor a remote node and receive nodeup/nodedown.";
-    if (name == "%actor-node-listen") return "Listen for distributed actor node connections.";
+    if (name == "%actor-node-listen") return "Listen for distributed actor node connections; returns the bound endpoint or #f.";
     if (name == "%actor-node-connect") return "Connect to a remote distributed actor node.";
     if (name == "%actor-nodes") return "List currently connected distributed nodes.";
     if (name == "%actor-disconnect-node") return "Disconnect one remote distributed actor node.";
+    if (name == "%actor-whereis-on") return "Resolve a name registered on another node to a PID, #f, or (error why).";
+    if (name == "%actor-node-endpoints") return "List the endpoints this node listens on, as peers should dial them.";
     if (is_actor_builtin(name)) return "Local actor runtime primitive.";
     if (is_nng_builtin(name)) return "NNG/message-passing primitive.";
     if (is_ui_builtin(name)) return "Visual environment (std.ui) primitive.";

@@ -1,0 +1,72 @@
+;;; cookbook/concurrency/distributed-pool.eta - A worker pool across processes
+;;;
+;;; Run from the repository root:
+;;;   etai cookbook/concurrency/distributed-pool.eta                 ; local workers
+;;;   etai cookbook/concurrency/distributed-pool.eta -- processes    ; + 3 processes
+;;;
+;;; Monte Carlo estimates of pi, spread over a std.actor.pool. With
+;;; `processes`, the coordinator listens on a free loopback port and the pool
+;;; launches three agent processes that run this same file (they are started
+;;; with --name ... arguments, so they serve instead of coordinating). Set
+;;; ETA_ETAI if etai is not on PATH.
+;;;
+;;; Workers on other machines are started the same way by hand, e.g.
+;;;   etai distributed-pool.eta -- --name eta@w7 --listen tcp://0.0.0.0:9100 \
+;;;        --cookie-file cookie --insecure
+;;; then joined with (node-connect "tcp://w7:9100" ...) and
+;;; (pool:add-node! p "eta@w7" 4). Plain tcp is not encrypted: keep it on a
+;;; trusted network.
+
+(module distributed-pool
+  (import std.core std.collections std.actor std.actor.node std.actor.agent std.actor.pool std.io std.time)
+  (begin
+    (define script "cookbook/concurrency/distributed-pool.eta")
+    (define cookie "eta-cookbook-cookie")
+    (define job-count 16)
+    (define samples-per-job 5000)
+
+    (defun %lcg (x) (modulo (+ (* 1103515245 x) 12345) 2147483648))
+
+    ;; One job: (seed samples) -> how many random points fell inside the
+    ;; quarter circle. Deterministic, so a retried job gives the same answer.
+    (defun hits (job)
+      (let loop ((i 0) (x (car job)) (n 0))
+        (if (= i (car (cdr job)))
+          n
+          (let* ((x1 (%lcg x))
+                 (x2 (%lcg x1))
+                 (u (/ x1 2147483648.0))
+                 (v (/ x2 2147483648.0)))
+            (loop (+ i 1) x2 (if (<= (+ (* u u) (* v v)) 1.0) (+ n 1) n))))))
+
+    (defun start-pool (with-processes)
+      (if with-processes
+        (let ((endpoint (node-listen "tcp://127.0.0.1:0" 'name "eta@coordinator" 'cookie cookie)))
+          (println (string-append "coordinator listening on " endpoint))
+          (pool:start 'handler hits 'local 2 'processes 3 'script script 'cookie cookie))
+        (pool:start 'handler hits 'local 4)))
+
+    (defun coordinator (with-processes)
+      (begin
+        (let* ((p (start-pool with-processes))
+               (jobs (map (lambda (k) (list (+ 1 k) samples-per-job)) (iota job-count)))
+               (started (time:monotonic-ms))
+               (total (foldl + 0 (pool:map p jobs 120000)))
+               (estimate (* 4.0 (/ total (* job-count samples-per-job)))))
+          (println (string-append "workers: " (number->string (pool:size p))))
+          (display "pi ~ ") (display estimate) (newline)
+          (display "jobs completed: ") (display (hash-map-ref (pool:stats p) 'completed)) (newline)
+          ;; Timings and node names change from run to run; show them only
+          ;; for the multi-process run (the default run's output is fixed).
+          (when with-processes
+            (display "nodes: ") (display (map car (nodes))) (newline)
+            (display "elapsed ms: ") (display (- (time:monotonic-ms) started)) (newline)
+            (display "per worker (node outstanding completed): ")
+            (display (hash-map-ref (pool:stats p) 'workers))
+            (newline))
+          (pool:stop p))))
+
+    (define args (command-line-arguments))
+    (cond ((and (pair? args) (equal? (car args) "--name"))
+           (agent:main (list (cons 'pool-worker (pool:worker-entry hits))) args))
+          (else (coordinator (and (pair? args) (equal? (car args) "processes")))))))

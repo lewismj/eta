@@ -25,6 +25,17 @@
                   (assert-equal 'shutdown (car (cdr (cdr (cdr (cdr msg))))))
                   (assert-equal #f (alive? child))))))
           (make-test
+            "an actor that kills itself sends nothing more"
+            (lambda ()
+              (let* ((me (self))
+                     (child (spawn (lambda () (kill (self)) (send me 'after-kill) (send (cons 'nobody "nowhere") 'x))))
+                     (ref (monitor child)))
+                (let ((msg (receive-after 2000)))
+                  (assert-true (pair? msg))
+                  (assert-equal 'DOWN (car msg))
+                  (assert-equal ref (car (cdr msg))))
+                (assert-equal #f (receive-after 300)))))
+          (make-test
             "send and receive preserve fifo order"
             (lambda ()
               (let ((me (self)))

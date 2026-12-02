@@ -204,16 +204,23 @@ synchronous calls, asynchronous casts, and controlled stop/terminate handling.
 
 ## Distributed actor nodes
 
-`std.actor.node` uses NNG as the node-to-node transport bridge. It manages
-node identity, cookie handshakes, connected-node listing, node monitors,
-remote actor routing, and netsplit-style monitor notifications.
+A node is one Eta process with a name and a cookie. `std.actor.node`
+connects nodes over byte streams (`tcp://`, `ipc://`): a node may listen on
+several endpoints and connect to several peers. PIDs carry their node, so
+`send` and `monitor` work across nodes unchanged.
 
 ```scheme
-(import std.actor.node)
+(import std.actor std.actor.node)
 
-(node-listen "tcp://127.0.0.1:7010" 'node-name 'alpha 'cookie 'secret)
-(node-connect "tcp://127.0.0.1:7010" 'node-name 'beta 'cookie 'secret)
-(nodes)
+;; process 1
+(node-listen "tcp://127.0.0.1:7010" 'name "alpha" 'cookie-file "cookie")
+(register 'svc (self))
+
+;; process 2
+(node-connect "tcp://127.0.0.1:7010" 'name "beta" 'cookie-file "cookie")
+(send (cons 'svc "alpha") 'hello)     ; send to a name on another node
+(whereis-on "alpha" 'svc)             ; => #<pid ...>
+(nodes)                               ; => (("alpha" id endpoint))
 ```
 
 Node monitor messages use these shapes:
@@ -223,9 +230,20 @@ Node monitor messages use these shapes:
 '(nodedown ref node-name reason)
 ```
 
-Remote process monitors use the same `DOWN` shape as local monitors. Node
-loss reports remote process `DOWN` with reason `'noconnection`; rejected
-cookie handshakes report node monitor `nodedown` with reason `'bad-cookie`.
+Remote process monitors use the same `DOWN` shape as local monitors. A node
+that closes, crashes or stays silent for four liveness ticks is lost: its
+processes report `DOWN` with reason `'noconnection`, and rejected cookie
+handshakes report node monitor `nodedown` with reason `'bad-cookie`.
+
+Peers must share the cookie, runtime release and (optional) fingerprint;
+plain tcp beyond loopback needs `'insecure #t` because nothing is encrypted
+yet. Details: [`std.actor.node`](../stdlib/actor-node.md) and the
+[node protocol](node-protocol.md).
+
+To run code on another node, start an agent there and use `spawn-on`
+([`std.actor.agent`](../stdlib/actor-agent.md)). To spread jobs over local
+and remote workers, including processes it launches itself, use
+[`std.actor.pool`](../stdlib/actor-pool.md).
 
 ## Runtime scheduler controls
 
@@ -255,5 +273,8 @@ Do not use `std.net` as the primary local actor API. For actor code, prefer
 - [`std.actor.supervisor`](../stdlib/actor-supervisor.md)
 - [`std.actor.gen_server`](../stdlib/actor-gen-server.md)
 - [`std.actor.node`](../stdlib/actor-node.md)
+- [`std.actor.agent`](../stdlib/actor-agent.md)
+- [`std.actor.pool`](../stdlib/actor-pool.md)
+- [Node protocol](node-protocol.md)
 - [`std.net`](../stdlib/net.md)
 - [Concurrency cookbook](../../cookbook/concurrency.md)

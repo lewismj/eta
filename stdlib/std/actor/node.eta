@@ -1,15 +1,100 @@
 ;;; std/actor/node.eta - Distributed actor node transport helpers.
+;;;
+;;; A node listens on any number of endpoints and connects to any number of
+;;; peers. Endpoints are tcp://host:port or ipc://name; plain tcp beyond
+;;; loopback is refused unless 'insecure #t is given (nothing is encrypted).
+;;;
+;;; Options of node-listen / node-connect (key value pairs):
+;;;   'name n 'cookie c      node identity; give both, before the first peer
+;;;   'cookie-file path      read the cookie from the first line of a file
+;;;   'fingerprint s         peers must present the same string (e.g. a lock hash)
+;;;   'tick-ms n             liveness tick; a peer silent for 4 ticks is down
+;;;   'insecure #t           allow plain tcp to non-loopback hosts
+;;;   'allow-version-mismatch #t   accept peers of another runtime release
+;;;   'max-frame-bytes n     largest frame accepted from a peer
 
 (module std.actor.node
-  (export node-name monitor-node node-listen node-connect nodes disconnect-node)
+  (export node-name
+    monitor-node
+    node-listen
+    node-connect
+    node-endpoints
+    nodes
+    disconnect-node
+    whereis-on
+    read-cookie-file)
   (begin
 
     (define node-name %actor-node-name)
     (define monitor-node %actor-monitor-node)
     (define nodes %actor-nodes)
+    (define node-endpoints %actor-node-endpoints)
+    (define disconnect-node %actor-disconnect-node)
 
-    (defun node-listen (endpoint . opts) (apply %actor-node-listen endpoint opts))
+    (defun %whitespace? (ch)
+      (or (eq? ch #\space) (eq? ch #\tab) (eq? ch #\newline) (eq? ch #\return)))
 
-    (defun node-connect (endpoint . opts) (apply %actor-node-connect endpoint opts))
+    (defun %trim (s)
+      (let* ((n (string-length s))
+             (start
+               (let loop ((i 0)) (if (and (< i n) (%whitespace? (string-ref s i))) (loop (+ i 1)) i)))
+             (end
+               (let loop ((i n))
+                 (if (and (> i start) (%whitespace? (string-ref s (- i 1)))) (loop (- i 1)) i))))
+        (substring s start end)))
 
-    (define disconnect-node %actor-disconnect-node)))
+    ;;@doc (read-cookie-file path)
+    ;;@category Actor
+    ;;@module std.actor.node
+    ;; The cookie stored in the first line of `path`, trimmed. Keeps the
+    ;; cookie out of command lines and source files.
+    ;;@example
+    ;; (read-cookie-file "/run/secrets/eta-cookie")
+    (defun read-cookie-file (path)
+      (let* ((port (open-input-file path)) (out (open-output-string)))
+        (let loop ()
+          (let ((ch (read-char port)))
+            (when (and ch (not (eq? ch #\newline)))
+              (display ch out)
+              (loop))))
+        (close-port port)
+        (let ((cookie (%trim (get-output-string out))))
+          (if (= (string-length cookie) 0)
+            (error "read-cookie-file: empty cookie file" path)
+            cookie))))
+
+    ;; Replace 'cookie-file path with 'cookie <contents>.
+    (defun %expand-options (opts)
+      (cond ((null? opts) '())
+        ((and (pair? (cdr opts)) (or (eq? (car opts) 'cookie-file) (equal? (car opts) "cookie-file")))
+         (cons 'cookie (cons (read-cookie-file (car (cdr opts))) (%expand-options (cdr (cdr opts))))))
+        ((pair? (cdr opts)) (cons (car opts) (cons (car (cdr opts)) (%expand-options (cdr (cdr opts))))))
+        (else opts)))
+
+    ;;@doc (node-listen endpoint . opts)
+    ;;@category Actor
+    ;;@module std.actor.node
+    ;; Accept peer connections on `endpoint`. Returns the endpoint peers
+    ;; should dial (with the real port when `endpoint` asked for port 0),
+    ;; or #f on failure.
+    ;;@example
+    ;; (node-listen "tcp://127.0.0.1:0" 'name "worker-1" 'cookie "secret")
+    (defun node-listen (endpoint . opts) (apply %actor-node-listen endpoint (%expand-options opts)))
+
+    ;;@doc (node-connect endpoint . opts)
+    ;;@category Actor
+    ;;@module std.actor.node
+    ;; Connect to the node listening on `endpoint`; #t once the handshake
+    ;; has succeeded, #f otherwise.
+    ;;@example
+    ;; (node-connect "tcp://127.0.0.1:9100" 'name "main" 'cookie "secret")
+    (defun node-connect (endpoint . opts) (apply %actor-node-connect endpoint (%expand-options opts)))
+
+    ;;@doc (whereis-on node name [timeout-ms])
+    ;;@category Actor
+    ;;@module std.actor.node
+    ;; The PID registered as `name` on node `node`, #f when nothing is
+    ;; registered there, or (error "why") when the node cannot be asked.
+    ;;@example
+    ;; (whereis-on "worker-1" 'eta_node_agent 2000)
+    (defun whereis-on (node name . rest) (apply %actor-whereis-on node name rest))))

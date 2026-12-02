@@ -58,8 +58,10 @@ add_test(
         --path "${ETA_STDLIB_SOURCE_DIR}"
         "${ETA_STDLIB_SOURCE_DIR}/tests"
 )
+# ETA_ETAI lets the distributed-actor tests launch agent processes;
+# they skip themselves when it is not set.
 set_tests_properties(eta_stdlib_tests PROPERTIES
-    ENVIRONMENT "ETA_MODULE_PATH=")
+    ENVIRONMENT "ETA_MODULE_PATH=;ETA_ETAI=$<TARGET_FILE:etai>")
 
 install(TARGETS eta_test RUNTIME DESTINATION bin)
 

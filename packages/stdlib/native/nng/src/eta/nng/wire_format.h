@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "eta/runtime/datum_reader.h"
+#include "eta/runtime/hash_table_ops.h"
 #include "eta/runtime/value_formatter.h"
 #include "eta/runtime/types/types.h"
 
@@ -114,6 +115,8 @@ enum BinaryTag : uint8_t {
     BT_False    = 12,
     BT_ByteVec  = 13,   ///< u32 len + raw bytes
     BT_Pid      = 14,   ///< node_id u64 + actor_id u64 + incarnation u32
+    BT_HashMap  = 15,   ///< u32 entry count + key, value, key, value, ... (recursive)
+    BT_HashSet  = 16,   ///< u32 element count + elements (recursive)
 };
 
 /// Internal: buffered binary writer
@@ -219,6 +222,31 @@ struct BinaryWriter {
             write_u64(pid->node_id);
             write_u64(pid->actor_id);
             write_u32(pid->incarnation);
+            return true;
+        }
+        /**
+         * Hash map: entries only. Hashes depend on the VM (symbols hash by
+         * intern id), so the receiver rebuilds the table.
+         */
+        if (auto* map = heap.try_get_as<ObjectKind::HashMap, types::HashMap>(id)) {
+            write_u8(BT_HashMap);
+            write_u32(static_cast<uint32_t>(map->size));
+            // Preserve key, value order with LIFO stack.
+            for (std::size_t i = map->state.size(); i > 0; --i) {
+                if (map->state[i - 1] != static_cast<std::uint8_t>(types::HashSlotState::Occupied)) continue;
+                pending.push_back(map->values[i - 1]);
+                pending.push_back(map->keys[i - 1]);
+            }
+            return true;
+        }
+        /// Hash set: elements only, rebuilt by the receiver.
+        if (auto* set = heap.try_get_as<ObjectKind::HashSet, types::HashSet>(id)) {
+            write_u8(BT_HashSet);
+            write_u32(static_cast<uint32_t>(set->table.size));
+            for (std::size_t i = set->table.state.size(); i > 0; --i) {
+                if (set->table.state[i - 1] != static_cast<std::uint8_t>(types::HashSlotState::Occupied)) continue;
+                pending.push_back(set->table.keys[i - 1]);
+            }
             return true;
         }
         if (!fail_non_serializable(v)) return false;
@@ -357,12 +385,42 @@ struct BinaryReader {
         return true;
     }
 
+    /// Build a vector, hash map or hash set from its decoded elements.
+    std::expected<LispVal, RuntimeError> finish_collection(
+        int kind_index,
+        std::vector<LispVal> elems) {
+        using namespace memory::factory;
+        // 0 Cons (unused here), 1 Vector, 2 HashMap, 3 HashSet
+        if (kind_index == 1) return make_vector(heap, std::move(elems));
+
+        std::vector<std::pair<LispVal, LispVal>> entries;
+        if (kind_index == 2) {
+            entries.reserve(elems.size() / 2);
+            for (std::size_t i = 0; i + 1 < elems.size(); i += 2) {
+                entries.emplace_back(elems[i], elems[i + 1]);
+            }
+        } else {
+            entries.reserve(elems.size());
+            for (auto v : elems) entries.emplace_back(v, Nil);
+        }
+        auto table = hash_table::build_from_entries(
+            heap, intern, entries, hash_table::process_seed(), "binary wire format");
+        if (!table) return std::unexpected(table.error());
+        if (kind_index == 2) return make_hash_map(heap, std::move(*table));
+        return make_hash_set(heap, types::HashSet{.table = std::move(*table)});
+    }
+
+    template <typename KindT>
+    std::expected<LispVal, RuntimeError> finish_collection(KindT kind, std::vector<LispVal> elems) {
+        return finish_collection(static_cast<int>(kind), std::move(elems));
+    }
+
     std::expected<LispVal, RuntimeError> read_value() {
         uint8_t tag_byte;
         using namespace memory::factory;
 
         struct PendingFrame {
-            enum class Kind { Cons, Vector };
+            enum class Kind { Cons, Vector, HashMap, HashSet };
             Kind kind{Kind::Cons};
             bool have_car{false};
             LispVal car{Nil};
@@ -402,10 +460,10 @@ struct BinaryReader {
 
                 frame.elems.push_back(produced);
                 if (frame.elems.size() == frame.expected_len) {
-                    auto vec = make_vector(heap, std::move(frame.elems));
-                    if (!vec) return std::unexpected(vec.error());
+                    auto built = finish_collection(frame.kind, std::move(frame.elems));
+                    if (!built) return std::unexpected(built.error());
                     frames.pop_back();
-                    current = *vec;
+                    current = *built;
                 }
                 continue;
             }
@@ -513,6 +571,31 @@ struct BinaryReader {
                     current = *res;
                     continue;
                 }
+                case BT_HashMap:
+                case BT_HashSet: {
+                    const bool is_map = static_cast<BinaryTag>(tag_byte) == BT_HashMap;
+                    uint32_t count;
+                    if (!read_u32(count)) return err("truncated hash table length");
+                    const std::uint64_t elems = is_map
+                        ? static_cast<std::uint64_t>(count) * 2u
+                        : static_cast<std::uint64_t>(count);
+                    if (elems == 0) {
+                        auto empty = finish_collection(
+                            is_map ? PendingFrame::Kind::HashMap : PendingFrame::Kind::HashSet,
+                            {});
+                        if (!empty) return std::unexpected(empty.error());
+                        current = *empty;
+                        continue;
+                    }
+                    /// Every element needs at least its tag byte.
+                    if (elems > data.size() - pos) return err("hash table length exceeds remaining payload");
+                    PendingFrame frame;
+                    frame.kind = is_map ? PendingFrame::Kind::HashMap : PendingFrame::Kind::HashSet;
+                    frame.expected_len = static_cast<std::uint32_t>(elems);
+                    frame.elems.reserve(std::min<std::size_t>(elems, MAX_WIRE_VECTOR_RESERVE));
+                    frames.push_back(std::move(frame));
+                    continue;
+                }
                 default:
                     return err("unknown binary tag");
             }
@@ -543,7 +626,7 @@ inline bool is_binary_format(std::span<const uint8_t> data) {
  * auto-detect and choose the correct deserializer.
  *
  * Supported types: nil, bool, fixnum (any size), flonum, char, string,
- * symbol, cons/list, vector, bytevector (recursive).
+ * symbol, cons/list, vector, bytevector, pid, hash map, hash set (recursive).
  *
  * Non-serializable values (closures, continuations, ports, tensors) are
  * silently encoded as nil. Use this only for runtime-built messages whose

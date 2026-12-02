@@ -16,11 +16,11 @@
 > socket-mailbox compatibility workflows that remain useful for endpoint-level
 > transport patterns.
 
-> [!WARNING]
-> This design note covers the current socket mailbox model. The actor
-> roadmap moves local actor identity and receive semantics to VM mailboxes
-> addressed by PID values, while keeping NNG as the distribution transport
-> layer.
+> [!NOTE]
+> Local actors now use VM mailboxes addressed by PIDs, with a name
+> registry. Distributed actor nodes (`std.actor.node`) connect over nng byte
+> streams with their own framing; see the [node protocol](node-protocol.md).
+> The socket mailbox model below remains for explicit transport patterns.
 
 ## Quick Links
 

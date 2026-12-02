@@ -64,6 +64,7 @@ set(SOURCES
         src/nng_tests.cpp
         src/nng_session_runtime_tests.cpp
         src/actor_runtime_tests.cpp
+        src/actor_distribution_tests.cpp
         src/actor_scheduler_tests.cpp
         src/actor_scheduler_scale_tests.cpp
         src/actor_monte_carlo_perf_tests.cpp

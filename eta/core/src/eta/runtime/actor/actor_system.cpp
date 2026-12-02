@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <deque>
 #include <limits>
+#include <random>
+#include <sstream>
 #include <utility>
 
 #include "eta/runtime/actor/node_transport.h"
@@ -68,12 +70,31 @@ void apply_outbox_messages(
 
 ActorSystem::ActorSystem()
     : local_node_id_(allocate_local_node_id()) {
-    node_name_ = "eta@node-" + std::to_string(local_node_id_);
+    init_node_transport();
+}
+
+ActorSystem::ActorSystem(NodeIdForTesting node_id)
+    : local_node_id_(node_id.value != 0 ? node_id.value : allocate_local_node_id()) {
+    init_node_transport();
+}
+
+void ActorSystem::init_node_transport() {
+    {
+        std::ostringstream name;
+        name << "eta@node-" << std::hex << local_node_id_;
+        node_name_ = name.str();
+    }
     node_transport_ = std::make_unique<NodeTransport>(
         local_node_id_,
         NodeTransport::Callbacks{
             .deliver_message = [this](const types::Pid& pid, BinaryMessage payload) {
                 return deliver_remote_payload(pid, std::move(payload));
+            },
+            .deliver_named = [this](const std::string& name, BinaryMessage payload) {
+                return deliver_named_payload(name, std::move(payload));
+            },
+            .lookup_name = [this](const std::string& name) {
+                return whereis(name);
             },
             .remote_monitor = [this](
                                   const types::Pid& watcher,
@@ -232,7 +253,26 @@ bool ActorSystem::send(const types::Pid& pid, BinaryMessage message) {
     return send_checked(pid, std::move(message)) == SendStatus::Delivered;
 }
 
+/**
+ * True when the calling thread runs an actor that has already exited, e.g.
+ * one that was killed (or killed itself) and has not reached a point where
+ * its code stops. Such an actor must not be observed doing anything more:
+ * its monitors already have DOWN, so a message from it after that would
+ * contradict the DOWN (a worker pool would see a result from a worker it
+ * had written off).
+ */
+bool ActorSystem::current_actor_exited() const {
+    const auto pid = current_pid();
+    if (!pid.has_value()) return false;
+    std::lock_guard lock(mutex_);
+    auto process = lookup_process_unsafe(*pid);
+    return process && !process->alive.load(std::memory_order_acquire);
+}
+
 ActorSystem::SendStatus ActorSystem::send_checked(const types::Pid& pid, BinaryMessage message) {
+    // A send from an exited actor is dropped; as for any send, the sender is not told.
+    if (current_actor_exited()) return SendStatus::Delivered;
+
     if (pid.node_id == local_node_id_) {
         std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
         SendStatus status = SendStatus::NoSuchPid;
@@ -311,14 +351,67 @@ bool ActorSystem::configure_node(
     return true;
 }
 
+void ActorSystem::apply_node_settings(const NodeTransport::Settings& settings) {
+    if (node_transport_) node_transport_->apply_settings(settings);
+}
+
 bool ActorSystem::node_listen(
     std::string endpoint,
-    std::string* error_message) {
+    std::string* error_message,
+    std::string* bound_endpoint) {
     if (!node_transport_) {
         if (error_message) *error_message = "node transport is unavailable";
         return false;
     }
-    return node_transport_->listen(std::move(endpoint), error_message);
+    return node_transport_->listen(std::move(endpoint), error_message, bound_endpoint);
+}
+
+std::vector<std::string> ActorSystem::node_listen_endpoints() const {
+    if (!node_transport_) return {};
+    return node_transport_->listen_endpoints();
+}
+
+ActorSystem::SendStatus ActorSystem::send_named(
+    std::string_view node_name,
+    std::string_view name,
+    BinaryMessage message) {
+    if (current_actor_exited()) return SendStatus::Delivered;
+    if (node_name == this->node_name()) {
+        auto pid = whereis(name);
+        if (!pid.has_value()) return SendStatus::NoSuchPid;
+        return send_checked(*pid, std::move(message));
+    }
+    if (!node_transport_) return SendStatus::NoRoute;
+
+    const types::Pid from = current_pid().value_or(types::Pid{
+        .node_id = local_node_id_,
+        .actor_id = 0,
+        .incarnation = 0});
+    auto result = node_transport_->send_named(from, node_name, name, std::move(message));
+    switch (result.code) {
+        case NodeTransport::SendResultCode::Delivered:
+            return SendStatus::Delivered;
+        case NodeTransport::SendResultCode::NoRoute:
+            return SendStatus::NoRoute;
+        case NodeTransport::SendResultCode::TransportError:
+            return SendStatus::TransportError;
+    }
+    return SendStatus::TransportError;
+}
+
+std::expected<std::optional<types::Pid>, std::string> ActorSystem::whereis_on(
+    std::string_view node_name,
+    std::string_view name,
+    std::chrono::milliseconds timeout) {
+    if (node_name == this->node_name()) return whereis(name);
+    if (!node_transport_) return std::unexpected("node transport is unavailable");
+    return node_transport_->whereis_remote(node_name, name, timeout);
+}
+
+bool ActorSystem::deliver_named_payload(const std::string& name, BinaryMessage payload) {
+    auto pid = whereis(name);
+    if (!pid.has_value()) return false;
+    return deliver_remote_payload(*pid, std::move(payload));
 }
 
 bool ActorSystem::node_connect(
@@ -1604,15 +1697,37 @@ ActorSystem::ExitReason ActorSystem::map_node_down_reason(
         case NodeTransport::NodeDownReason::Incompatible:
             reason.kind = ExitReason::Kind::Error;
             break;
+        case NodeTransport::NodeDownReason::Timeout:
+            reason.kind = ExitReason::Kind::NoConnection;
+            break;
     }
     return reason;
 }
 
+/**
+ * Node ids are carried in every PID, so they must differ between processes,
+ * not just within one: a PID from another node with our id would be taken as
+ * local. The id is random (entropy source, clock and a per-process counter
+ * mixed through splitmix64), kept to 46 bits so Eta code sees it as an
+ * ordinary non-negative fixnum; two of 100 nodes collide with probability
+ * about 1e-10, and the handshake refuses a peer whose id equals ours.
+ */
 std::uint64_t ActorSystem::allocate_local_node_id() {
-    auto node_id = g_next_node_id.fetch_add(1, std::memory_order_relaxed);
-    if (node_id == 0) {
-        node_id = g_next_node_id.fetch_add(1, std::memory_order_relaxed);
-    }
+    auto mix = [](std::uint64_t x) {
+        x += 0x9e3779b97f4a7c15ULL;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        return x ^ (x >> 31);
+    };
+    std::random_device rd;
+    const std::uint64_t entropy =
+        (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+    const auto clock = static_cast<std::uint64_t>(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    const auto counter = g_next_node_id.fetch_add(1, std::memory_order_relaxed);
+    constexpr std::uint64_t kNodeIdMask = (std::uint64_t{1} << 46) - 1;
+    std::uint64_t node_id = mix(entropy ^ mix(clock ^ mix(counter))) & kNodeIdMask;
+    if (node_id == 0) node_id = (mix(counter + 1) & kNodeIdMask) | 1u;
     return node_id;
 }
 

@@ -1,0 +1,161 @@
+;;; stdlib/tests/actor_agent.test.eta - Unit tests for std.actor.agent.
+;;;
+;;; The cross-process tests launch an agent with etai; they run when
+;;; ETA_ETAI names the interpreter (ctest sets it) and pass trivially
+;;; otherwise.
+
+(module actor_agent.tests
+  (import std.test std.actor std.actor.node std.actor.agent std.process std.time)
+  (begin
+
+    (defun %ok? (r) (and (pair? r) (eq? (car r) '%ok)))
+
+    (defun echo (to x) (send to (list 'echo-result x)))
+
+    (define entries (list (cons 'echo echo)))
+
+    (defun %tagged? (tag) (lambda (m) (and (pair? m) (eq? (car m) tag))))
+
+    (defun %wait-for (pred timeout-ms)
+      (let ((deadline (+ (time:monotonic-ms) timeout-ms)))
+        (let loop ()
+          (cond ((pred) #t)
+            ((> (time:monotonic-ms) deadline) #f)
+            (else (time:sleep-ms 10) (loop))))))
+
+    (defun %write-file (path text)
+      (let ((port (open-output-file path))) (write-string text port) (close-port port)))
+
+    (defun %read-line (path)
+      (and (file-exists? path)
+           (let* ((port (open-input-file path)) (out (open-output-string)))
+             (let loop ()
+               (let ((ch (read-char port)))
+                 (cond ((not ch) (close-port port) #f)
+                   ((eq? ch #\newline) (close-port port) (get-output-string out))
+                   (else (display ch out) (loop))))))))
+
+    ;; A fresh path ending in `suffix` (temp-file creates its file; drop it).
+    (defun %temp-path (suffix)
+      (let ((base (temp-file))) (delete-file base) (string-append base suffix)))
+
+    (define child-script
+      (string-append
+        "(module agent_child\n"
+        "  (import std.actor std.actor.node std.actor.agent)\n"
+        "  (begin\n"
+        "    (defun echo (to x) (send to (list 'echo-result x (node-name))))\n"
+        "    (defun main (args) (agent:main (list (cons 'echo echo)) args))))\n"))
+
+    (define local-tests
+        (list
+          (make-test
+            "agent:parse-arguments reads flags"
+            (lambda ()
+              (let ((o (agent:parse-arguments
+                         '("--name" "w1" "--listen" "tcp://127.0.0.1:0" "--cookie-file" "c.txt"
+                           "--tick-ms" "250" "--insecure" "--parent" "main"))))
+                (assert-equal "w1" (cdr (assq 'name o)))
+                (assert-equal "tcp://127.0.0.1:0" (cdr (assq 'listen o)))
+                (assert-equal "c.txt" (cdr (assq 'cookie-file o)))
+                (assert-equal 250 (cdr (assq 'tick-ms o)))
+                (assert-equal #t (cdr (assq 'insecure o)))
+                (assert-equal "main" (cdr (assq 'parent o))))))
+          (make-test
+            "agent:parse-arguments rejects unknown flags"
+            (lambda ()
+              (assert-false (%ok? (catch (cons '%ok (agent:parse-arguments '("--bogus" "x"))))))
+              (assert-false (%ok? (catch (cons '%ok (agent:parse-arguments '("--name"))))))))
+          (make-test
+            "agent:handle spawns an entry and replies spawned"
+            (lambda ()
+              (assert-equal 'handled
+                (agent:handle entries (list 'spawn-request (self) 7 'echo (list (self) 42))))
+              (let ((spawned (receive-match (%tagged? 'spawned) 2000))
+                    (result (receive-match (%tagged? 'echo-result) 2000)))
+                (assert-true spawned)
+                (assert-equal 7 (car (cdr spawned)))
+                (assert-true (pid? (car (cdr (cdr spawned)))))
+                (assert-equal '(echo-result 42) result))))
+          (make-test
+            "agent:handle reports an unknown entry"
+            (lambda ()
+              (agent:handle entries (list 'spawn-request (self) 8 'missing '()))
+              (let ((reply (receive-match (%tagged? 'spawn-error) 2000)))
+                (assert-true reply)
+                (assert-equal 8 (car (cdr reply)))
+                (assert-true (string? (car (cdr (cdr reply))))))))
+          (make-test
+            "agent:handle answers ping and stop, ignores the rest"
+            (lambda ()
+              (agent:handle entries (list 'ping (self) 9))
+              (let ((pong (receive-match (%tagged? 'pong) 2000)))
+                (assert-equal 9 (car (cdr pong)))
+                (assert-equal '(echo) (list-ref pong 3)))
+              (assert-equal 'stop (agent:handle entries '(stop)))
+              (assert-false (agent:handle entries '(something else)))))
+          (make-test
+            "spawn-on this node goes through a local agent"
+            (lambda ()
+              (spawn (lambda () (agent:serve entries)))
+              (assert-true (%wait-for (lambda () (whereis agent:name)) 2000))
+              (let ((pid (spawn-on (node-name) 'echo (list (self) 5))))
+                (assert-true (pid? pid))
+                (assert-equal '(echo-result 5) (receive-match (%tagged? 'echo-result) 2000)))
+              (assert-equal '(echo) (agent:ping (node-name)))
+              (assert-false (%ok? (catch (cons '%ok (spawn-on (node-name) 'missing '())))))
+              (send (cons agent:name (node-name)) '(stop))
+              (assert-true (%wait-for (lambda () (not (whereis agent:name))) 2000))))
+          (make-test
+            "spawn-on fails without an agent"
+            (lambda ()
+              (assert-false (%ok? (catch (cons '%ok (spawn-on (node-name) 'echo '() 200)))))
+              (assert-false (%ok? (catch (cons '%ok (spawn-on "eta@nowhere" 'echo '() 200)))))
+              (assert-false (agent:ping "eta@nowhere" 200))))))
+
+    (define etai (getenv "ETA_ETAI"))
+
+    (define remote-tests
+        (if (not (and etai (> (string-length etai) 0)))
+          (list (make-test "skipped: ETA_ETAI is not set" (lambda () (assert-true #t))))
+          (list
+            (make-test
+              "an agent process listens, spawns entries and stops"
+              (lambda ()
+                (let* ((script (%temp-path ".eta"))
+                       (ready (%temp-path ".ready"))
+                       (cookie "agent-test-cookie")
+                       (handle (begin
+                                 (%write-file script child-script)
+                                 (process:spawn etai
+                                 (list script "--"
+                                   "--name" "eta@agent-child"
+                                   "--listen" "tcp://127.0.0.1:0"
+                                   "--cookie" cookie
+                                   "--tick-ms" "200"
+                                   "--ready-file" ready)
+                                 '((stdout . null) (stderr . inherit))))))
+                  (assert-true
+                    (%wait-for (lambda () (or (%read-line ready) (not (process:alive? handle)))) 30000))
+                  (let ((endpoint (%read-line ready)))
+                    (assert-true (string? endpoint))
+                    (node-listen "tcp://127.0.0.1:0" 'name "eta@agent-test" 'cookie cookie 'tick-ms 200)
+                    (assert-true (node-connect endpoint))
+                    (assert-true (pair? (nodes)))
+                    (assert-equal '(echo) (agent:ping "eta@agent-child"))
+                    (assert-true (pid? (whereis-on "eta@agent-child" agent:name)))
+                    (let ((pid (spawn-on "eta@agent-child" 'echo (list (self) 9))))
+                      (assert-true (pid? pid))
+                      (assert-equal '(echo-result 9 "eta@agent-child")
+                        (receive-match (%tagged? 'echo-result) 5000)))
+                    (assert-false (%ok? (catch (cons '%ok (spawn-on "eta@agent-child" 'missing '())))))
+                    (send (cons agent:name "eta@agent-child") '(stop))
+                    (assert-true (number? (process:wait handle 10000)))
+                    (assert-true (%wait-for (lambda () (null? (nodes))) 5000)))
+                  (when (process:alive? handle) (process:kill handle))
+                  (delete-file script)
+                  (when (file-exists? ready) (delete-file ready))))))))
+
+    (define suite (make-group "std.actor.agent" (append local-tests remote-tests)))
+
+    (print-tap (run suite))))

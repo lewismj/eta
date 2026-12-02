@@ -147,6 +147,25 @@ if(DEFINED ETA_STDLIB_NATIVE_NNG_SRC_DIR)
     )
 endif()
 
+# Runtime version announced in the distributed-node handshake: nodes of
+# different releases refuse each other. Same rule as the CLI's --version.
+set(ETA_RUNTIME_VERSION_STRING "${CMAKE_PROJECT_VERSION}")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_SOURCE_DIR}" describe --tags --dirty
+        RESULT_VARIABLE ETA_RUNTIME_GIT_DESCRIBE_RESULT
+        OUTPUT_VARIABLE ETA_RUNTIME_GIT_DESCRIBE
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if(ETA_RUNTIME_GIT_DESCRIBE_RESULT EQUAL 0 AND NOT ETA_RUNTIME_GIT_DESCRIBE STREQUAL "")
+        set(ETA_RUNTIME_VERSION_STRING "${ETA_RUNTIME_GIT_DESCRIBE}")
+    endif()
+endif()
+set_source_files_properties(src/eta/runtime/actor/node_transport.cpp
+    PROPERTIES COMPILE_DEFINITIONS "ETA_RUNTIME_VERSION=\"${ETA_RUNTIME_VERSION_STRING}\"")
+
 # Convex QP support is part of the required core runtime surface.
 target_compile_definitions(${PROJECT_NAME} PRIVATE ETA_CLP_QP_BACKEND=1)
 

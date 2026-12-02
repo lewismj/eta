@@ -2,377 +2,316 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <nng/nng.h>
-#include <nng/protocol/pair0/pair.h>
+
+#include "eta/runtime/actor/node_protocol.h"
+
+#ifndef ETA_RUNTIME_VERSION
+#define ETA_RUNTIME_VERSION "0.0.0-unknown"
+#endif
 
 namespace eta::runtime::actor {
 
 namespace {
 
-constexpr std::uint8_t kEnvelopeVersion = 1;
-constexpr std::uint32_t kFeatureRemoteSend = 1u << 0;
-constexpr std::uint32_t kFeatureRemoteMonitor = 1u << 1;
-constexpr std::uint32_t kHandshakeFeatureFlags = kFeatureRemoteSend | kFeatureRemoteMonitor;
-constexpr int kSocketReceiveTimeoutMs = 100;
+namespace proto = protocol;
+
 constexpr auto kHandshakeTimeout = std::chrono::seconds(3);
+constexpr auto kDefaultTick = std::chrono::milliseconds(1000);
+constexpr auto kMinimumTick = std::chrono::milliseconds(10);
+constexpr std::size_t kDefaultMaxFrameBytes = 256u * 1024u * 1024u;
+constexpr int kSilenceTicks = 4;
 
-enum class FrameType : std::uint8_t {
-    Hello = 1,
-    HelloAck = 2,
-    ActorMessage = 3,
-    MonitorRequest = 4,
-    DemonitorRequest = 5,
-    DownSignal = 6,
-};
-
-enum class HandshakeStatus : std::uint8_t {
-    Ok = 0,
-    BadCookie = 1,
-    Incompatible = 2,
-};
-
-struct HelloPayload {
-    std::uint32_t feature_flags{0};
-    std::uint64_t node_id{0};
-    std::string node_name{};
-    std::string cookie{};
-};
-
-struct HelloAckPayload {
-    std::uint32_t feature_flags{0};
-    HandshakeStatus status{HandshakeStatus::Incompatible};
-    std::uint64_t node_id{0};
-    std::string node_name{};
-};
-
-struct ActorEnvelope {
-    std::uint32_t feature_flags{0};
-    types::Pid from{};
-    types::Pid to{};
-    std::vector<std::uint8_t> payload{};
-};
-
-struct MonitorControlEnvelope {
-    std::uint32_t feature_flags{0};
-    std::uint64_t monitor_ref{0};
-    types::Pid watcher{};
-    types::Pid target{};
-};
-
-struct DownEnvelope {
-    std::uint32_t feature_flags{0};
-    std::uint64_t monitor_ref{0};
-    types::Pid watcher{};
-    types::Pid target{};
-    NodeTransport::RemoteDownReasonKind reason_kind{
-        NodeTransport::RemoteDownReasonKind::Error};
-    std::vector<std::uint8_t> reason_payload{};
-};
-
-void write_u8(std::vector<std::uint8_t>& out, std::uint8_t value) {
-    out.push_back(value);
+[[nodiscard]] bool env_flag(const char* name) {
+    const char* value = std::getenv(name);
+    if (!value) return false;
+    const std::string_view v(value);
+    return v == "1" || v == "true" || v == "TRUE" || v == "yes" || v == "on";
 }
 
-void write_u32(std::vector<std::uint8_t>& out, std::uint32_t value) {
-    out.push_back(static_cast<std::uint8_t>(value & 0xffu));
-    out.push_back(static_cast<std::uint8_t>((value >> 8u) & 0xffu));
-    out.push_back(static_cast<std::uint8_t>((value >> 16u) & 0xffu));
-    out.push_back(static_cast<std::uint8_t>((value >> 24u) & 0xffu));
+[[nodiscard]] std::optional<long long> env_integer(const char* name) {
+    const char* value = std::getenv(name);
+    if (!value || value[0] == '\0') return std::nullopt;
+    char* end = nullptr;
+    const long long parsed = std::strtoll(value, &end, 10);
+    if (end == value || (end && *end != '\0')) return std::nullopt;
+    return parsed;
 }
 
-void write_u64(std::vector<std::uint8_t>& out, std::uint64_t value) {
-    for (int i = 0; i < 8; ++i) {
-        out.push_back(static_cast<std::uint8_t>(value & 0xffu));
-        value >>= 8u;
+[[nodiscard]] std::string lower(std::string_view s) {
+    std::string out(s);
+    for (auto& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+struct ParsedEndpoint {
+    std::string scheme{};  ///< "tcp", "tcp4", "tcp6", "ipc"
+    std::string host{};    ///< tcp only, brackets removed
+    std::string port{};    ///< tcp only
+};
+
+/**
+ * @brief Split an endpoint into scheme, host and port, accepting only the
+ *        transports the node layer supports.
+ */
+[[nodiscard]] std::expected<ParsedEndpoint, std::string> parse_endpoint(std::string_view endpoint) {
+    const auto sep = endpoint.find("://");
+    if (sep == std::string_view::npos) {
+        return std::unexpected("endpoint must look like tcp://host:port or ipc://name");
     }
-}
+    ParsedEndpoint out;
+    out.scheme = lower(endpoint.substr(0, sep));
+    const auto rest = endpoint.substr(sep + 3);
 
-bool read_u8(std::span<const std::uint8_t> data, std::size_t& cursor, std::uint8_t& out) {
-    if (cursor >= data.size()) return false;
-    out = data[cursor++];
-    return true;
-}
-
-bool read_u32(std::span<const std::uint8_t> data, std::size_t& cursor, std::uint32_t& out) {
-    if (cursor + 4 > data.size()) return false;
-    out = static_cast<std::uint32_t>(data[cursor])
-        | (static_cast<std::uint32_t>(data[cursor + 1]) << 8u)
-        | (static_cast<std::uint32_t>(data[cursor + 2]) << 16u)
-        | (static_cast<std::uint32_t>(data[cursor + 3]) << 24u);
-    cursor += 4;
-    return true;
-}
-
-bool read_u64(std::span<const std::uint8_t> data, std::size_t& cursor, std::uint64_t& out) {
-    if (cursor + 8 > data.size()) return false;
-    out = 0;
-    for (int i = 0; i < 8; ++i) {
-        out |= (static_cast<std::uint64_t>(data[cursor + static_cast<std::size_t>(i)]) << (8u * i));
+    if (out.scheme == "ipc") {
+        if (rest.empty()) return std::unexpected("ipc endpoint needs a name");
+        return out;
     }
-    cursor += 8;
-    return true;
+    if (out.scheme == "tls+tcp" || out.scheme == "tls+tcp4" || out.scheme == "tls+tcp6") {
+        return std::unexpected("TLS transport is not available in this build");
+    }
+    if (out.scheme == "inproc") {
+        return std::unexpected("inproc:// is not supported for nodes; use tcp://127.0.0.1:0 or ipc://");
+    }
+    if (out.scheme != "tcp" && out.scheme != "tcp4" && out.scheme != "tcp6") {
+        return std::unexpected("unsupported endpoint scheme '" + out.scheme + "'");
+    }
+
+    if (!rest.empty() && rest.front() == '[') {
+        const auto close = rest.find(']');
+        if (close == std::string_view::npos) return std::unexpected("unterminated [ in tcp host");
+        out.host = std::string(rest.substr(1, close - 1));
+        const auto after = rest.substr(close + 1);
+        if (after.size() < 2 || after.front() != ':') return std::unexpected("tcp endpoint needs :port");
+        out.port = std::string(after.substr(1));
+    } else {
+        const auto colon = rest.rfind(':');
+        if (colon == std::string_view::npos) return std::unexpected("tcp endpoint needs :port");
+        out.host = std::string(rest.substr(0, colon));
+        out.port = std::string(rest.substr(colon + 1));
+    }
+    if (out.port.empty()) return std::unexpected("tcp endpoint needs :port");
+    return out;
 }
 
-void write_string(std::vector<std::uint8_t>& out, std::string_view value) {
-    write_u32(out, static_cast<std::uint32_t>(value.size()));
-    out.insert(out.end(), value.begin(), value.end());
+[[nodiscard]] bool is_loopback_host(std::string_view host) {
+    const auto h = lower(host);
+    if (h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1") return true;
+    return h.rfind("127.", 0) == 0;
 }
 
-bool read_string(std::span<const std::uint8_t> data, std::size_t& cursor, std::string& out) {
-    std::uint32_t size = 0;
-    if (!read_u32(data, cursor, size)) return false;
-    if (cursor + size > data.size()) return false;
-    out.assign(reinterpret_cast<const char*>(data.data() + cursor), size);
-    cursor += size;
-    return true;
+/**
+ * @brief Refuse plain TCP beyond this machine unless explicitly allowed:
+ *        the cookie would travel in clear and nothing is encrypted.
+ */
+[[nodiscard]] std::optional<std::string> check_endpoint_policy(
+    const ParsedEndpoint& endpoint,
+    bool allow_insecure_remote) {
+    if (endpoint.scheme == "ipc") return std::nullopt;
+    if (is_loopback_host(endpoint.host)) return std::nullopt;
+    if (allow_insecure_remote || env_flag("ETA_NODE_INSECURE")) return std::nullopt;
+    return "plain tcp to non-loopback host '" + endpoint.host
+        + "' is refused: nothing is encrypted in this build. Use a loopback address, "
+          "ipc://, or allow it explicitly with 'insecure #t or ETA_NODE_INSECURE=1 on a trusted network";
 }
 
-void write_pid(std::vector<std::uint8_t>& out, const types::Pid& pid) {
-    write_u64(out, pid.node_id);
-    write_u64(out, pid.actor_id);
-    write_u32(out, pid.incarnation);
+[[nodiscard]] std::string nng_error(int rv) {
+    return std::string(nng_strerror(rv));
 }
 
-bool read_pid(std::span<const std::uint8_t> data, std::size_t& cursor, types::Pid& out) {
-    std::uint64_t node_id = 0;
-    std::uint64_t actor_id = 0;
-    std::uint32_t incarnation = 0;
-    if (!read_u64(data, cursor, node_id)) return false;
-    if (!read_u64(data, cursor, actor_id)) return false;
-    if (!read_u32(data, cursor, incarnation)) return false;
-    out.node_id = node_id;
-    out.actor_id = actor_id;
-    out.incarnation = incarnation;
-    return true;
+/// Owning wrapper for an nng aio.
+struct Aio {
+    nng_aio* aio{nullptr};
+
+    Aio() = default;
+    Aio(const Aio&) = delete;
+    Aio& operator=(const Aio&) = delete;
+    ~Aio() {
+        if (aio) nng_aio_free(aio);
+    }
+
+    [[nodiscard]] bool init() {
+        return nng_aio_alloc(&aio, nullptr, nullptr) == 0;
+    }
+};
+
+/**
+ * @brief Read exactly @p size bytes, or fail.
+ * @return 0, or an nng error (NNG_ETIMEDOUT when @p timeout_ms passed with
+ *         the bytes incomplete, NNG_ECLOSED when the peer closed).
+ */
+int stream_read_exact(
+    nng_stream* stream,
+    nng_aio* aio,
+    std::uint8_t* buffer,
+    std::size_t size,
+    nng_duration timeout_ms) {
+    std::size_t received = 0;
+    while (received < size) {
+        nng_iov iov{};
+        iov.iov_buf = buffer + received;
+        iov.iov_len = size - received;
+        if (int rv = nng_aio_set_iov(aio, 1, &iov); rv != 0) return rv;
+        nng_aio_set_timeout(aio, timeout_ms);
+        nng_stream_recv(stream, aio);
+        nng_aio_wait(aio);
+        if (int rv = nng_aio_result(aio); rv != 0) return rv;
+        const auto count = nng_aio_count(aio);
+        if (count == 0) return NNG_ECLOSED;
+        received += count;
+    }
+    return 0;
 }
 
-std::vector<std::uint8_t> encode_hello_frame(const HelloPayload& payload) {
+int stream_write_all(
+    nng_stream* stream,
+    nng_aio* aio,
+    const std::uint8_t* buffer,
+    std::size_t size,
+    nng_duration timeout_ms) {
+    std::size_t sent = 0;
+    while (sent < size) {
+        nng_iov iov{};
+        iov.iov_buf = const_cast<std::uint8_t*>(buffer + sent);
+        iov.iov_len = size - sent;
+        if (int rv = nng_aio_set_iov(aio, 1, &iov); rv != 0) return rv;
+        nng_aio_set_timeout(aio, timeout_ms);
+        nng_stream_send(stream, aio);
+        nng_aio_wait(aio);
+        if (int rv = nng_aio_result(aio); rv != 0) return rv;
+        const auto count = nng_aio_count(aio);
+        if (count == 0) return NNG_ECLOSED;
+        sent += count;
+    }
+    return 0;
+}
+
+/// Read one length-prefixed frame.
+int stream_read_frame(
+    nng_stream* stream,
+    nng_aio* aio,
+    std::vector<std::uint8_t>& frame,
+    std::size_t max_frame_bytes,
+    nng_duration timeout_ms) {
+    std::uint8_t prefix[4];
+    if (int rv = stream_read_exact(stream, aio, prefix, sizeof(prefix), timeout_ms); rv != 0) {
+        return rv;
+    }
+    const std::uint32_t size = static_cast<std::uint32_t>(prefix[0])
+        | (static_cast<std::uint32_t>(prefix[1]) << 8u)
+        | (static_cast<std::uint32_t>(prefix[2]) << 16u)
+        | (static_cast<std::uint32_t>(prefix[3]) << 24u);
+    if (size == 0 || size > max_frame_bytes) return NNG_EMSGSIZE;
+    frame.resize(size);
+    return stream_read_exact(stream, aio, frame.data(), size, timeout_ms);
+}
+
+[[nodiscard]] std::vector<std::uint8_t> with_length_prefix(const std::vector<std::uint8_t>& frame) {
     std::vector<std::uint8_t> out;
-    out.reserve(64 + payload.node_name.size() + payload.cookie.size());
-    write_u8(out, kEnvelopeVersion);
-    write_u8(out, static_cast<std::uint8_t>(FrameType::Hello));
-    write_u32(out, payload.feature_flags);
-    write_u64(out, payload.node_id);
-    write_string(out, payload.node_name);
-    write_string(out, payload.cookie);
+    out.reserve(frame.size() + 4);
+    const auto size = static_cast<std::uint32_t>(frame.size());
+    out.push_back(static_cast<std::uint8_t>(size & 0xffu));
+    out.push_back(static_cast<std::uint8_t>((size >> 8u) & 0xffu));
+    out.push_back(static_cast<std::uint8_t>((size >> 16u) & 0xffu));
+    out.push_back(static_cast<std::uint8_t>((size >> 24u) & 0xffu));
+    out.insert(out.end(), frame.begin(), frame.end());
     return out;
 }
 
-std::optional<HelloPayload> decode_hello_frame(std::span<const std::uint8_t> frame) {
-    std::size_t cursor = 0;
-    std::uint8_t version = 0;
-    std::uint8_t type = 0;
-    std::uint32_t feature_flags = 0;
-    if (!read_u8(frame, cursor, version)) return std::nullopt;
-    if (!read_u8(frame, cursor, type)) return std::nullopt;
-    if (!read_u32(frame, cursor, feature_flags)) return std::nullopt;
-    if (version != kEnvelopeVersion) return std::nullopt;
-    if (type != static_cast<std::uint8_t>(FrameType::Hello)) return std::nullopt;
-
-    HelloPayload payload;
-    payload.feature_flags = feature_flags;
-    if (!read_u64(frame, cursor, payload.node_id)) return std::nullopt;
-    if (!read_string(frame, cursor, payload.node_name)) return std::nullopt;
-    if (!read_string(frame, cursor, payload.cookie)) return std::nullopt;
-    if (cursor != frame.size()) return std::nullopt;
-    return payload;
+void tune_stream(nng_stream* stream) {
+    // Not every transport has these options (ipc does not); failures are fine.
+    (void)nng_stream_set_bool(stream, NNG_OPT_TCP_NODELAY, true);
+    (void)nng_stream_set_bool(stream, NNG_OPT_TCP_KEEPALIVE, true);
 }
 
-std::vector<std::uint8_t> encode_hello_ack_frame(const HelloAckPayload& payload) {
-    std::vector<std::uint8_t> out;
-    out.reserve(64 + payload.node_name.size());
-    write_u8(out, kEnvelopeVersion);
-    write_u8(out, static_cast<std::uint8_t>(FrameType::HelloAck));
-    write_u32(out, payload.feature_flags);
-    write_u8(out, static_cast<std::uint8_t>(payload.status));
-    write_u64(out, payload.node_id);
-    write_string(out, payload.node_name);
-    return out;
-}
-
-std::optional<HelloAckPayload> decode_hello_ack_frame(std::span<const std::uint8_t> frame) {
-    std::size_t cursor = 0;
-    std::uint8_t version = 0;
-    std::uint8_t type = 0;
-    std::uint32_t feature_flags = 0;
-    std::uint8_t status = 0;
-    if (!read_u8(frame, cursor, version)) return std::nullopt;
-    if (!read_u8(frame, cursor, type)) return std::nullopt;
-    if (!read_u32(frame, cursor, feature_flags)) return std::nullopt;
-    if (version != kEnvelopeVersion) return std::nullopt;
-    if (type != static_cast<std::uint8_t>(FrameType::HelloAck)) return std::nullopt;
-    if (!read_u8(frame, cursor, status)) return std::nullopt;
-
-    HelloAckPayload payload;
-    payload.feature_flags = feature_flags;
-    payload.status = static_cast<HandshakeStatus>(status);
-    if (!read_u64(frame, cursor, payload.node_id)) return std::nullopt;
-    if (!read_string(frame, cursor, payload.node_name)) return std::nullopt;
-    if (cursor != frame.size()) return std::nullopt;
-    return payload;
-}
-
-std::vector<std::uint8_t> encode_actor_frame(const ActorEnvelope& envelope) {
-    std::vector<std::uint8_t> out;
-    out.reserve(64 + envelope.payload.size());
-    write_u8(out, kEnvelopeVersion);
-    write_u8(out, static_cast<std::uint8_t>(FrameType::ActorMessage));
-    write_u32(out, envelope.feature_flags);
-    write_pid(out, envelope.from);
-    write_pid(out, envelope.to);
-    write_u32(out, static_cast<std::uint32_t>(envelope.payload.size()));
-    out.insert(out.end(), envelope.payload.begin(), envelope.payload.end());
-    return out;
-}
-
-std::optional<ActorEnvelope> decode_actor_frame(std::span<const std::uint8_t> frame) {
-    std::size_t cursor = 0;
-    std::uint8_t version = 0;
-    std::uint8_t type = 0;
-    std::uint32_t feature_flags = 0;
-    if (!read_u8(frame, cursor, version)) return std::nullopt;
-    if (!read_u8(frame, cursor, type)) return std::nullopt;
-    if (!read_u32(frame, cursor, feature_flags)) return std::nullopt;
-    if (version != kEnvelopeVersion) return std::nullopt;
-    if (type != static_cast<std::uint8_t>(FrameType::ActorMessage)) return std::nullopt;
-
-    ActorEnvelope out;
-    out.feature_flags = feature_flags;
-    if (!read_pid(frame, cursor, out.from)) return std::nullopt;
-    if (!read_pid(frame, cursor, out.to)) return std::nullopt;
-
-    std::uint32_t payload_size = 0;
-    if (!read_u32(frame, cursor, payload_size)) return std::nullopt;
-    if (cursor + payload_size != frame.size()) return std::nullopt;
-    out.payload.assign(frame.begin() + static_cast<std::ptrdiff_t>(cursor), frame.end());
-    return out;
-}
-
-std::vector<std::uint8_t> encode_monitor_control_frame(
-    FrameType type,
-    const MonitorControlEnvelope& envelope) {
-    std::vector<std::uint8_t> out;
-    out.reserve(80);
-    write_u8(out, kEnvelopeVersion);
-    write_u8(out, static_cast<std::uint8_t>(type));
-    write_u32(out, envelope.feature_flags);
-    write_u64(out, envelope.monitor_ref);
-    write_pid(out, envelope.watcher);
-    write_pid(out, envelope.target);
-    return out;
-}
-
-std::optional<MonitorControlEnvelope> decode_monitor_control_frame(
-    std::span<const std::uint8_t> frame,
-    FrameType expected_type) {
-    std::size_t cursor = 0;
-    std::uint8_t version = 0;
-    std::uint8_t type = 0;
-    std::uint32_t feature_flags = 0;
-    if (!read_u8(frame, cursor, version)) return std::nullopt;
-    if (!read_u8(frame, cursor, type)) return std::nullopt;
-    if (!read_u32(frame, cursor, feature_flags)) return std::nullopt;
-    if (version != kEnvelopeVersion) return std::nullopt;
-    if (type != static_cast<std::uint8_t>(expected_type)) return std::nullopt;
-
-    MonitorControlEnvelope out;
-    out.feature_flags = feature_flags;
-    if (!read_u64(frame, cursor, out.monitor_ref)) return std::nullopt;
-    if (!read_pid(frame, cursor, out.watcher)) return std::nullopt;
-    if (!read_pid(frame, cursor, out.target)) return std::nullopt;
-    if (cursor != frame.size()) return std::nullopt;
-    return out;
-}
-
-std::vector<std::uint8_t> encode_down_frame(const DownEnvelope& envelope) {
-    std::vector<std::uint8_t> out;
-    out.reserve(96 + envelope.reason_payload.size());
-    write_u8(out, kEnvelopeVersion);
-    write_u8(out, static_cast<std::uint8_t>(FrameType::DownSignal));
-    write_u32(out, envelope.feature_flags);
-    write_u64(out, envelope.monitor_ref);
-    write_pid(out, envelope.watcher);
-    write_pid(out, envelope.target);
-    write_u8(out, static_cast<std::uint8_t>(envelope.reason_kind));
-    write_u32(out, static_cast<std::uint32_t>(envelope.reason_payload.size()));
-    out.insert(out.end(), envelope.reason_payload.begin(), envelope.reason_payload.end());
-    return out;
-}
-
-std::optional<DownEnvelope> decode_down_frame(std::span<const std::uint8_t> frame) {
-    std::size_t cursor = 0;
-    std::uint8_t version = 0;
-    std::uint8_t type = 0;
-    std::uint32_t feature_flags = 0;
-    if (!read_u8(frame, cursor, version)) return std::nullopt;
-    if (!read_u8(frame, cursor, type)) return std::nullopt;
-    if (!read_u32(frame, cursor, feature_flags)) return std::nullopt;
-    if (version != kEnvelopeVersion) return std::nullopt;
-    if (type != static_cast<std::uint8_t>(FrameType::DownSignal)) return std::nullopt;
-
-    DownEnvelope out;
-    out.feature_flags = feature_flags;
-    if (!read_u64(frame, cursor, out.monitor_ref)) return std::nullopt;
-    if (!read_pid(frame, cursor, out.watcher)) return std::nullopt;
-    if (!read_pid(frame, cursor, out.target)) return std::nullopt;
-
-    std::uint8_t reason_kind = 0;
-    if (!read_u8(frame, cursor, reason_kind)) return std::nullopt;
-    out.reason_kind = static_cast<NodeTransport::RemoteDownReasonKind>(reason_kind);
-
-    std::uint32_t payload_size = 0;
-    if (!read_u32(frame, cursor, payload_size)) return std::nullopt;
-    if (cursor + payload_size != frame.size()) return std::nullopt;
-    out.reason_payload.assign(
-        frame.begin() + static_cast<std::ptrdiff_t>(cursor),
-        frame.end());
-    return out;
-}
-
-[[nodiscard]] std::string decode_ack_error(HandshakeStatus status) {
+[[nodiscard]] std::string describe_status(proto::HandshakeStatus status, const std::string& detail) {
+    std::string base;
     switch (status) {
-        case HandshakeStatus::Ok:
-            return {};
-        case HandshakeStatus::BadCookie:
-            return "remote node rejected cookie";
-        case HandshakeStatus::Incompatible:
-            return "remote node rejected protocol version or feature flags";
+        case proto::HandshakeStatus::Ok: return {};
+        case proto::HandshakeStatus::BadCookie: base = "remote node rejected cookie"; break;
+        case proto::HandshakeStatus::Incompatible: base = "remote node rejected protocol version or feature flags"; break;
+        case proto::HandshakeStatus::DuplicateNode: base = "remote node rejected duplicate node id or name"; break;
+        case proto::HandshakeStatus::VersionMismatch: base = "remote node rejected runtime version or fingerprint"; break;
     }
-    return "remote node rejected handshake";
+    if (!detail.empty()) base += ": " + detail;
+    return base;
 }
 
 } // namespace
 
 class NodeTransport::Impl {
 public:
-    struct ConnectionState {
-        nng_socket socket{};
-        bool socket_open{false};
-        bool listener_side{false};
-        bool handshake_complete{false};
-        std::uint32_t remote_feature_flags{0};
-        std::atomic<bool> stop{false};
-        std::thread reader{};
+    struct Connection {
+        nng_stream* stream{nullptr};
+        Aio recv_aio{};
+        Aio send_aio{};
         std::mutex send_mutex{};
+        std::atomic<bool> closed{false};
+        /// Set by whoever unregisters the peer first, so node-down fires once.
+        std::atomic<bool> unregistered{false};
+        bool registered{false};
         std::string endpoint{};
-        std::string remote_node_name{};
         std::uint64_t remote_node_id{0};
+        std::string remote_node_name{};
+        std::uint32_t remote_feature_flags{0};
+        /// The peer's tick interval from its handshake; 0 if it sent none.
+        std::atomic<std::uint32_t> remote_tick_ms{0};
+
+        ~Connection() {
+            if (recv_aio.aio) nng_aio_stop(recv_aio.aio);
+            if (send_aio.aio) nng_aio_stop(send_aio.aio);
+            if (stream) nng_stream_free(stream);
+        }
+    };
+
+    struct Listener {
+        nng_stream_listener* listener{nullptr};
+        Aio accept_aio{};
+        std::thread thread{};
+        std::string bound_endpoint{};
+
+        ~Listener() {
+            if (listener) nng_stream_listener_free(listener);
+        }
+    };
+
+    struct PendingWhereis {
+        std::uint64_t node_id{0};
+        bool done{false};
+        bool failed{false};
+        std::optional<types::Pid> pid{};
     };
 
     Impl(std::uint64_t local_node_id, NodeTransport::Callbacks callbacks)
         : local_node_id_(local_node_id),
-          callbacks_(std::move(callbacks)) {}
+          callbacks_(std::move(callbacks)) {
+        if (auto tick = env_integer("ETA_NODE_TICK_MS"); tick.has_value() && *tick > 0) {
+            tick_interval_ = std::max(kMinimumTick, std::chrono::milliseconds(*tick));
+        }
+        if (auto max_frame = env_integer("ETA_NODE_MAX_FRAME_BYTES"); max_frame.has_value() && *max_frame > 64) {
+            max_frame_bytes_ = static_cast<std::size_t>(*max_frame);
+        }
+        allow_version_mismatch_ = env_flag("ETA_NODE_ALLOW_VERSION_MISMATCH");
+        ticker_ = std::thread([this] { ticker_loop(); });
+    }
 
     ~Impl() {
         shutdown();
@@ -388,7 +327,9 @@ public:
         }
 
         std::lock_guard lock(mutex_);
-        if (connection_) {
+        // The same identity again (e.g. a second node-listen) is not a change.
+        if (node_name == node_name_ && cookie == cookie_) return true;
+        if (!nodes_by_id_.empty()) {
             if (error_message) *error_message = "cannot reconfigure while connected";
             return false;
         }
@@ -396,6 +337,21 @@ public:
         node_name_ = std::move(node_name);
         cookie_ = std::move(cookie);
         return true;
+    }
+
+    void apply_settings(const Settings& settings) {
+        std::lock_guard lock(mutex_);
+        if (settings.fingerprint.has_value()) fingerprint_ = *settings.fingerprint;
+        if (settings.tick_interval.has_value()) {
+            tick_interval_ = std::max(kMinimumTick, *settings.tick_interval);
+        }
+        if (settings.allow_insecure_remote.has_value()) allow_insecure_remote_ = *settings.allow_insecure_remote;
+        if (settings.allow_version_mismatch.has_value()) allow_version_mismatch_ = *settings.allow_version_mismatch;
+        if (settings.max_frame_bytes.has_value() && *settings.max_frame_bytes > 64) {
+            max_frame_bytes_ = *settings.max_frame_bytes;
+        }
+        ++settings_generation_;
+        ticker_cv_.notify_all();
     }
 
     [[nodiscard]] std::string node_name() const {
@@ -407,210 +363,204 @@ public:
         return local_node_id_;
     }
 
-    [[nodiscard]] bool listen(std::string endpoint, std::string* error_message) {
-        if (endpoint.empty()) {
-            if (error_message) *error_message = "node-listen: endpoint must be non-empty";
+    [[nodiscard]] bool listen(
+        std::string endpoint,
+        std::string* error_message,
+        std::string* bound_endpoint) {
+        const auto fail = [error_message](std::string message) {
+            if (error_message) *error_message = "node-listen: " + std::move(message);
             return false;
+        };
+
+        auto parsed = parse_endpoint(endpoint);
+        if (!parsed) return fail(parsed.error());
+        {
+            std::lock_guard lock(mutex_);
+            if (shutting_down_) return fail("transport is shut down");
+            if (node_name_.empty()) return fail("node is not configured");
+            if (auto refused = check_endpoint_policy(*parsed, allow_insecure_remote_)) {
+                return fail(*refused);
+            }
+        }
+
+        auto listener = std::make_shared<Listener>();
+        if (int rv = nng_stream_listener_alloc(&listener->listener, endpoint.c_str()); rv != 0) {
+            listener->listener = nullptr;
+            return fail(nng_error(rv));
+        }
+        if (int rv = nng_stream_listener_listen(listener->listener); rv != 0) {
+            return fail(nng_error(rv));
+        }
+        if (!listener->accept_aio.init()) return fail("out of memory");
+
+        listener->bound_endpoint = endpoint;
+        if (parsed->scheme != "ipc") {
+            int port = 0;
+            if (nng_stream_listener_get_int(listener->listener, NNG_OPT_TCP_BOUND_PORT, &port) == 0
+                && port > 0) {
+                const bool v6 = parsed->host.find(':') != std::string::npos;
+                listener->bound_endpoint = parsed->scheme + "://"
+                    + (v6 ? "[" + parsed->host + "]" : parsed->host)
+                    + ":" + std::to_string(port);
+            }
         }
 
         {
             std::lock_guard lock(mutex_);
-            if (node_name_.empty()) {
-                if (error_message) *error_message = "node-listen: node is not configured";
-                return false;
+            if (shutting_down_) {
+                nng_stream_listener_close(listener->listener);
+                return fail("transport is shut down");
             }
-            if (connection_) {
-                if (error_message) *error_message = "node-listen: transport is already active";
-                return false;
-            }
+            listeners_.push_back(listener);
         }
 
-        nng_socket socket{};
-        int rv = nng_pair0_open(&socket);
-        if (rv != 0) {
-            if (error_message) *error_message = "node-listen: " + std::string(nng_strerror(rv));
-            return false;
-        }
-
-        rv = nng_socket_set_ms(socket, NNG_OPT_RECVTIMEO, kSocketReceiveTimeoutMs);
-        if (rv != 0) {
-            (void)nng_close(socket);
-            if (error_message) *error_message = "node-listen: " + std::string(nng_strerror(rv));
-            return false;
-        }
-
-        rv = nng_listen(socket, endpoint.c_str(), nullptr, 0);
-        if (rv != 0) {
-            (void)nng_close(socket);
-            if (error_message) *error_message = "node-listen: " + std::string(nng_strerror(rv));
-            return false;
-        }
-
-        auto connection = std::make_shared<ConnectionState>();
-        connection->socket = socket;
-        connection->socket_open = true;
-        connection->listener_side = true;
-        connection->endpoint = std::move(endpoint);
-
-        {
-            std::lock_guard lock(mutex_);
-            connection_ = connection;
-        }
-
-        connection->reader = std::thread([this, connection] {
-            reader_loop(connection);
-        });
+        listener->thread = std::thread([this, listener] { accept_loop(listener); });
+        if (bound_endpoint) *bound_endpoint = listener->bound_endpoint;
         return true;
     }
 
-    [[nodiscard]] bool connect(std::string endpoint, std::string* error_message) {
-        if (endpoint.empty()) {
-            if (error_message) *error_message = "node-connect: endpoint must be non-empty";
-            return false;
-        }
+    [[nodiscard]] std::vector<std::string> listen_endpoints() const {
+        std::lock_guard lock(mutex_);
+        std::vector<std::string> out;
+        out.reserve(listeners_.size());
+        for (const auto& listener : listeners_) out.push_back(listener->bound_endpoint);
+        return out;
+    }
 
-        std::string node_name;
-        std::string cookie;
+    [[nodiscard]] bool connect(std::string endpoint, std::string* error_message) {
+        const auto fail = [error_message](std::string message) {
+            if (error_message) *error_message = "node-connect: " + std::move(message);
+            return false;
+        };
+
+        auto parsed = parse_endpoint(endpoint);
+        if (!parsed) return fail(parsed.error());
+
+        proto::Hello hello;
+        std::size_t max_frame = 0;
+        bool allow_mismatch = false;
         {
             std::lock_guard lock(mutex_);
-            if (node_name_.empty()) {
-                if (error_message) *error_message = "node-connect: node is not configured";
-                return false;
+            if (shutting_down_) return fail("transport is shut down");
+            if (node_name_.empty()) return fail("node is not configured");
+            if (auto refused = check_endpoint_policy(*parsed, allow_insecure_remote_)) {
+                return fail(*refused);
             }
-            if (connection_) {
-                if (error_message) *error_message = "node-connect: transport is already active";
-                return false;
-            }
-            node_name = node_name_;
-            cookie = cookie_;
+            hello.feature_flags = proto::kFeaturesSupported;
+            hello.node_id = local_node_id_;
+            hello.tick_ms = static_cast<std::uint32_t>(tick_interval_.count());
+            hello.node_name = node_name_;
+            hello.cookie = cookie_;
+            hello.runtime_version = NodeTransport::runtime_version();
+            hello.fingerprint = fingerprint_;
+            max_frame = max_frame_bytes_;
+            allow_mismatch = allow_version_mismatch_;
         }
 
-        nng_socket socket{};
-        int rv = nng_pair0_open(&socket);
-        if (rv != 0) {
-            if (error_message) *error_message = "node-connect: " + std::string(nng_strerror(rv));
-            return false;
+        nng_stream_dialer* dialer = nullptr;
+        if (int rv = nng_stream_dialer_alloc(&dialer, endpoint.c_str()); rv != 0) {
+            return fail(nng_error(rv));
+        }
+        Aio dial_aio;
+        if (!dial_aio.init()) {
+            nng_stream_dialer_free(dialer);
+            return fail("out of memory");
+        }
+        nng_aio_set_timeout(dial_aio.aio, static_cast<nng_duration>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(kHandshakeTimeout).count()));
+        nng_stream_dialer_dial(dialer, dial_aio.aio);
+        nng_aio_wait(dial_aio.aio);
+        if (int rv = nng_aio_result(dial_aio.aio); rv != 0) {
+            nng_stream_dialer_free(dialer);
+            return fail(nng_error(rv));
+        }
+        auto* stream = static_cast<nng_stream*>(nng_aio_get_output(dial_aio.aio, 0));
+        nng_stream_dialer_free(dialer);
+        if (!stream) return fail("dial produced no stream");
+        tune_stream(stream);
+
+        auto connection = std::make_shared<Connection>();
+        connection->stream = stream;
+        connection->endpoint = endpoint;
+        if (!connection->recv_aio.init() || !connection->send_aio.init()) {
+            return fail("out of memory");
         }
 
-        rv = nng_socket_set_ms(socket, NNG_OPT_RECVTIMEO, kSocketReceiveTimeoutMs);
-        if (rv != 0) {
-            (void)nng_close(socket);
-            if (error_message) *error_message = "node-connect: " + std::string(nng_strerror(rv));
-            return false;
+        const auto handshake_ms = static_cast<nng_duration>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(kHandshakeTimeout).count());
+        const auto hello_frame = with_length_prefix(proto::encode(hello));
+        if (int rv = stream_write_all(
+                stream, connection->send_aio.aio, hello_frame.data(), hello_frame.size(), handshake_ms);
+            rv != 0) {
+            return fail(nng_error(rv));
         }
 
-        rv = nng_dial(socket, endpoint.c_str(), nullptr, 0);
-        if (rv != 0) {
-            (void)nng_close(socket);
-            if (error_message) *error_message = "node-connect: " + std::string(nng_strerror(rv));
-            return false;
-        }
-
-        HelloPayload hello;
-        hello.feature_flags = kHandshakeFeatureFlags;
-        hello.node_id = local_node_id_;
-        hello.node_name = node_name;
-        hello.cookie = cookie;
-        auto hello_frame = encode_hello_frame(hello);
-        rv = nng_send(socket, hello_frame.data(), hello_frame.size(), 0);
-        if (rv != 0) {
-            (void)nng_close(socket);
-            if (error_message) *error_message = "node-connect: " + std::string(nng_strerror(rv));
-            return false;
-        }
-
-        HelloAckPayload ack;
-        bool ack_received = false;
+        // The listener registers us before it acknowledges, so its ticker may
+        // get a Tick in first: skip those until the HelloAck arrives.
+        std::vector<std::uint8_t> frame;
         const auto deadline = std::chrono::steady_clock::now() + kHandshakeTimeout;
         for (;;) {
-            std::uint8_t* raw = nullptr;
-            std::size_t size = 0;
-            rv = nng_recv(socket, &raw, &size, NNG_FLAG_ALLOC);
-            if (rv == NNG_ETIMEDOUT) {
-                if (std::chrono::steady_clock::now() >= deadline) break;
-                continue;
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            if (left.count() <= 0) return fail("handshake timeout");
+            if (int rv = stream_read_frame(
+                    stream, connection->recv_aio.aio, frame, max_frame,
+                    static_cast<nng_duration>(left.count()));
+                rv != 0) {
+                return fail(rv == NNG_ETIMEDOUT ? std::string("handshake timeout") : nng_error(rv));
             }
-            if (rv != 0) break;
-
-            std::vector<std::uint8_t> frame(raw, raw + size);
-            nng_free(raw, size);
-            auto maybe_ack = decode_hello_ack_frame(frame);
-            if (!maybe_ack.has_value()) {
-                continue;
-            }
-            ack = std::move(*maybe_ack);
-            ack_received = true;
-            break;
+            if (proto::peek_frame_type(frame) != proto::FrameType::Tick) break;
+        }
+        auto ack = proto::decode_hello_ack(frame);
+        if (!ack.has_value()) {
+            return fail("remote node sent an unreadable handshake (different protocol version?)");
+        }
+        if (ack->status != proto::HandshakeStatus::Ok) {
+            return fail(describe_status(ack->status, ack->detail));
+        }
+        if ((ack->feature_flags & proto::kFeaturesSupported) != proto::kFeaturesSupported) {
+            return fail("remote node lacks required features");
+        }
+        // The listener checked us; check it too, so both sides agree.
+        if (auto mismatch = version_mismatch(ack->runtime_version, ack->fingerprint, allow_mismatch)) {
+            return fail(*mismatch);
         }
 
-        if (!ack_received) {
-            (void)nng_close(socket);
-            if (error_message) {
-                *error_message = (rv == NNG_ETIMEDOUT)
-                    ? "node-connect: handshake timeout"
-                    : "node-connect: " + std::string(nng_strerror(rv));
-            }
-            return false;
-        }
+        connection->remote_node_id = ack->node_id;
+        connection->remote_tick_ms.store(ack->tick_ms, std::memory_order_relaxed);
+        connection->remote_node_name = std::move(ack->node_name);
+        connection->remote_feature_flags = ack->feature_flags;
 
-        if (ack.status != HandshakeStatus::Ok) {
-            (void)nng_close(socket);
-            if (error_message) {
-                *error_message = "node-connect: " + decode_ack_error(ack.status);
-            }
-            return false;
-        }
-
-        if ((ack.feature_flags & kFeatureRemoteSend) == 0u) {
-            (void)nng_close(socket);
-            if (error_message) {
-                *error_message = "node-connect: remote node does not support remote actor send";
-            }
-            return false;
-        }
-
-        auto connection = std::make_shared<ConnectionState>();
-        connection->socket = socket;
-        connection->socket_open = true;
-        connection->listener_side = false;
-        connection->handshake_complete = true;
-        connection->remote_feature_flags = ack.feature_flags;
-        connection->endpoint = std::move(endpoint);
-        connection->remote_node_id = ack.node_id;
-        connection->remote_node_name = std::move(ack.node_name);
-
-        std::optional<ConnectedNode> node_up_event;
+        std::optional<ConnectedNode> node_up;
         {
             std::lock_guard lock(mutex_);
-            connection_ = connection;
-            node_up_event = register_connected_locked(*connection);
-        }
-        if (node_up_event.has_value() && callbacks_.node_up) {
-            callbacks_.node_up(*node_up_event);
+            if (shutting_down_) return fail("transport is shut down");
+            if (auto dup = duplicate_reason_locked(connection->remote_node_id, connection->remote_node_name)) {
+                return fail(*dup);
+            }
+            node_up = register_locked(connection);
+            all_connections_.push_back(connection);
+            ++active_connections_;
         }
 
-        connection->reader = std::thread([this, connection] {
-            reader_loop(connection);
-        });
+        start_reader(connection);
+        if (node_up.has_value() && callbacks_.node_up) callbacks_.node_up(*node_up);
         return true;
     }
 
     [[nodiscard]] bool disconnect_node(std::string_view node_name) {
-        std::shared_ptr<ConnectionState> connection;
-        std::optional<ConnectedNode> node_down_event;
+        std::shared_ptr<Connection> connection;
         {
             std::lock_guard lock(mutex_);
-            if (!connection_) return false;
-            if (connection_->remote_node_name != node_name) return false;
-            connection = connection_;
-            node_down_event = unregister_connected_locked(*connection);
-            connection_.reset();
+            auto by_name = ids_by_name_.find(std::string(node_name));
+            if (by_name == ids_by_name_.end()) return false;
+            auto by_id = connections_by_id_.find(by_name->second);
+            if (by_id == connections_by_id_.end()) return false;
+            connection = by_id->second;
         }
-        if (node_down_event.has_value() && callbacks_.node_down) {
-            callbacks_.node_down(*node_down_event, NodeDownReason::Disconnected);
-        }
-
-        close_connection(connection);
+        // Report the node down now, so callers see it gone when this returns.
+        unregister_and_notify(connection, NodeDownReason::Disconnected);
+        close_stream(*connection);
         return true;
     }
 
@@ -618,9 +568,7 @@ public:
         std::lock_guard lock(mutex_);
         std::vector<ConnectedNode> out;
         out.reserve(nodes_by_id_.size());
-        for (const auto& [_, node] : nodes_by_id_) {
-            out.push_back(node);
-        }
+        for (const auto& [_, node] : nodes_by_id_) out.push_back(node);
         std::sort(out.begin(), out.end(), [](const ConnectedNode& lhs, const ConnectedNode& rhs) {
             return lhs.node_name < rhs.node_name;
         });
@@ -631,359 +579,648 @@ public:
         const types::Pid& from,
         const types::Pid& to,
         BinaryMessage payload) {
-        auto lookup = route_to_node(to.node_id);
-        if (!lookup.has_value()) return lookup.error();
-        auto& connection = lookup->connection;
+        auto connection = route_by_id(to.node_id);
+        if (!connection) return no_route("no connection to destination node");
 
-        if ((connection->remote_feature_flags & kFeatureRemoteSend) == 0u) {
-            return SendResult{
-                .code = SendResultCode::NoRoute,
-                .detail = "remote node does not support remote actor send"};
+        proto::ActorMessage message;
+        message.feature_flags = proto::kFeatureRemoteSend;
+        message.from = from;
+        message.to = to;
+        message.payload = std::move(payload);
+        return send_frame(connection, proto::encode(message));
+    }
+
+    [[nodiscard]] SendResult send_named(
+        const types::Pid& from,
+        std::string_view node_name,
+        std::string_view name,
+        BinaryMessage payload) {
+        auto connection = route_by_name(node_name);
+        if (!connection) return no_route("not connected to node '" + std::string(node_name) + "'");
+
+        proto::NamedMessage message;
+        message.feature_flags = proto::kFeatureNamedSend;
+        message.from = from;
+        message.name = std::string(name);
+        message.payload = std::move(payload);
+        return send_frame(connection, proto::encode(message));
+    }
+
+    [[nodiscard]] std::expected<std::optional<types::Pid>, std::string> whereis_remote(
+        std::string_view node_name,
+        std::string_view name,
+        std::chrono::milliseconds timeout) {
+        auto connection = route_by_name(node_name);
+        if (!connection) {
+            return std::unexpected("not connected to node '" + std::string(node_name) + "'");
         }
 
-        ActorEnvelope envelope;
-        envelope.feature_flags = kFeatureRemoteSend;
-        envelope.from = from;
-        envelope.to = to;
-        envelope.payload = std::move(payload);
-        auto frame = encode_actor_frame(envelope);
+        const auto request_id = next_request_id_.fetch_add(1, std::memory_order_relaxed);
+        {
+            std::lock_guard lock(whereis_mutex_);
+            pending_whereis_[request_id] = PendingWhereis{.node_id = connection->remote_node_id};
+        }
 
-        return send_frame(*connection, std::move(frame));
+        proto::WhereisRequest request;
+        request.feature_flags = proto::kFeatureWhereis;
+        request.request_id = request_id;
+        request.name = std::string(name);
+        auto sent = send_frame(connection, proto::encode(request));
+        if (sent.code != SendResultCode::Delivered) {
+            std::lock_guard lock(whereis_mutex_);
+            pending_whereis_.erase(request_id);
+            return std::unexpected(sent.detail.empty() ? std::string("send failed") : sent.detail);
+        }
+
+        std::unique_lock lock(whereis_mutex_);
+        const bool answered = whereis_cv_.wait_for(lock, timeout, [&] {
+            auto it = pending_whereis_.find(request_id);
+            return it == pending_whereis_.end() || it->second.done;
+        });
+        auto it = pending_whereis_.find(request_id);
+        if (it == pending_whereis_.end()) return std::unexpected("whereis request was dropped");
+        const auto result = it->second;
+        pending_whereis_.erase(it);
+        if (!answered || !result.done) return std::unexpected("whereis timed out");
+        if (result.failed) return std::unexpected("connection to node lost");
+        return result.pid;
     }
 
     [[nodiscard]] SendResult send_remote_monitor(
         const types::Pid& watcher,
         const types::Pid& target,
         MonitorRef monitor_ref) {
-        auto lookup = route_to_node(target.node_id);
-        if (!lookup.has_value()) return lookup.error();
-        auto& connection = lookup->connection;
+        auto connection = route_by_id(target.node_id);
+        if (!connection) return no_route("no connection to target node");
 
-        if ((connection->remote_feature_flags & kFeatureRemoteMonitor) == 0u) {
-            return SendResult{
-                .code = SendResultCode::NoRoute,
-                .detail = "remote node does not support remote monitors"};
-        }
-
-        MonitorControlEnvelope envelope;
-        envelope.feature_flags = kFeatureRemoteMonitor;
-        envelope.monitor_ref = monitor_ref;
-        envelope.watcher = watcher;
-        envelope.target = target;
-        auto frame = encode_monitor_control_frame(FrameType::MonitorRequest, envelope);
-        return send_frame(*connection, std::move(frame));
+        proto::MonitorControl message;
+        message.feature_flags = proto::kFeatureRemoteMonitor;
+        message.monitor_ref = monitor_ref;
+        message.watcher = watcher;
+        message.target = target;
+        return send_frame(connection, proto::encode(proto::FrameType::MonitorRequest, message));
     }
 
     [[nodiscard]] SendResult send_remote_demonitor(
         const types::Pid& watcher,
         const types::Pid& target,
         MonitorRef monitor_ref) {
-        auto lookup = route_to_node(target.node_id);
-        if (!lookup.has_value()) return lookup.error();
-        auto& connection = lookup->connection;
+        auto connection = route_by_id(target.node_id);
+        if (!connection) return no_route("no connection to target node");
 
-        if ((connection->remote_feature_flags & kFeatureRemoteMonitor) == 0u) {
-            return SendResult{
-                .code = SendResultCode::NoRoute,
-                .detail = "remote node does not support remote monitors"};
-        }
-
-        MonitorControlEnvelope envelope;
-        envelope.feature_flags = kFeatureRemoteMonitor;
-        envelope.monitor_ref = monitor_ref;
-        envelope.watcher = watcher;
-        envelope.target = target;
-        auto frame = encode_monitor_control_frame(FrameType::DemonitorRequest, envelope);
-        return send_frame(*connection, std::move(frame));
+        proto::MonitorControl message;
+        message.feature_flags = proto::kFeatureRemoteMonitor;
+        message.monitor_ref = monitor_ref;
+        message.watcher = watcher;
+        message.target = target;
+        return send_frame(connection, proto::encode(proto::FrameType::DemonitorRequest, message));
     }
 
     [[nodiscard]] SendResult send_remote_down(RemoteDownSignal signal) {
-        auto lookup = route_to_node(signal.watcher.node_id);
-        if (!lookup.has_value()) return lookup.error();
-        auto& connection = lookup->connection;
+        auto connection = route_by_id(signal.watcher.node_id);
+        if (!connection) return no_route("no connection to watcher node");
 
-        if ((connection->remote_feature_flags & kFeatureRemoteMonitor) == 0u) {
-            return SendResult{
-                .code = SendResultCode::NoRoute,
-                .detail = "remote node does not support remote monitors"};
-        }
-
-        DownEnvelope envelope;
-        envelope.feature_flags = kFeatureRemoteMonitor;
-        envelope.monitor_ref = signal.monitor_ref;
-        envelope.watcher = signal.watcher;
-        envelope.target = signal.target;
-        envelope.reason_kind = signal.reason_kind;
-        envelope.reason_payload = std::move(signal.reason_payload);
-        auto frame = encode_down_frame(envelope);
-        return send_frame(*connection, std::move(frame));
+        proto::Down message;
+        message.feature_flags = proto::kFeatureRemoteMonitor;
+        message.monitor_ref = signal.monitor_ref;
+        message.watcher = signal.watcher;
+        message.target = signal.target;
+        message.reason_kind = static_cast<std::uint8_t>(signal.reason_kind);
+        message.reason_payload = std::move(signal.reason_payload);
+        return send_frame(connection, proto::encode(message));
     }
 
     void shutdown() {
-        std::shared_ptr<ConnectionState> connection;
-        std::optional<ConnectedNode> node_down_event;
+        std::vector<std::shared_ptr<Listener>> listeners;
+        std::vector<std::shared_ptr<Connection>> connections;
+        if (shutdown_called_.exchange(true, std::memory_order_acq_rel)) return;
         {
             std::lock_guard lock(mutex_);
-            connection = connection_;
-            if (connection_) {
-                node_down_event = unregister_connected_locked(*connection_);
-                connection_.reset();
-            }
-            nodes_by_id_.clear();
-            node_ids_by_name_.clear();
+            shutting_down_ = true;
+            listeners.swap(listeners_);
+            connections.assign(all_connections_.begin(), all_connections_.end());
         }
-        if (node_down_event.has_value() && callbacks_.node_down) {
-            callbacks_.node_down(*node_down_event, NodeDownReason::Disconnected);
+        ticker_cv_.notify_all();
+        if (ticker_.joinable() && ticker_.get_id() != std::this_thread::get_id()) ticker_.join();
+
+        for (auto& listener : listeners) {
+            nng_stream_listener_close(listener->listener);
+            if (listener->thread.joinable()) listener->thread.join();
         }
-        close_connection(connection);
+
+        for (auto& connection : connections) {
+            unregister_and_notify(connection, NodeDownReason::Disconnected);
+            close_stream(*connection);
+        }
+
+        // Reader threads are detached; wait until every one has finished with us.
+        std::unique_lock lock(mutex_);
+        threads_cv_.wait(lock, [this] { return active_connections_ == 0; });
+        all_connections_.clear();
     }
 
 private:
-    struct RouteLookup {
-        std::shared_ptr<ConnectionState> connection{};
-    };
+    [[nodiscard]] static SendResult no_route(std::string detail) {
+        return SendResult{.code = SendResultCode::NoRoute, .detail = std::move(detail)};
+    }
 
-    [[nodiscard]] std::expected<RouteLookup, SendResult> route_to_node(std::uint64_t node_id) const {
+    [[nodiscard]] std::shared_ptr<Connection> route_by_id(std::uint64_t node_id) const {
         std::lock_guard lock(mutex_);
-        if (!connection_) {
-            return std::unexpected(SendResult{
-                .code = SendResultCode::NoRoute,
-                .detail = "no active node transport connection"});
-        }
-        if (!connection_->handshake_complete) {
-            return std::unexpected(SendResult{
-                .code = SendResultCode::NoRoute,
-                .detail = "node handshake is not complete"});
-        }
-        if (connection_->remote_node_id != node_id) {
-            return std::unexpected(SendResult{
-                .code = SendResultCode::NoRoute,
-                .detail = "no route for destination node id"});
-        }
-        return RouteLookup{.connection = connection_};
+        auto it = connections_by_id_.find(node_id);
+        if (it == connections_by_id_.end()) return nullptr;
+        return it->second;
+    }
+
+    [[nodiscard]] std::shared_ptr<Connection> route_by_name(std::string_view node_name) const {
+        std::lock_guard lock(mutex_);
+        auto by_name = ids_by_name_.find(std::string(node_name));
+        if (by_name == ids_by_name_.end()) return nullptr;
+        auto it = connections_by_id_.find(by_name->second);
+        if (it == connections_by_id_.end()) return nullptr;
+        return it->second;
+    }
+
+    [[nodiscard]] std::chrono::milliseconds silence_timeout() const {
+        std::lock_guard lock(mutex_);
+        return tick_interval_ * kSilenceTicks;
+    }
+
+    /// How long `connection` may stay silent: four of the slower of our tick and the peer's.
+    [[nodiscard]] std::chrono::milliseconds silence_timeout(const Connection& connection) const {
+        const auto remote = std::chrono::milliseconds(connection.remote_tick_ms.load(std::memory_order_relaxed));
+        std::lock_guard lock(mutex_);
+        return std::max(tick_interval_, remote) * kSilenceTicks;
     }
 
     [[nodiscard]] SendResult send_frame(
-        ConnectionState& connection,
-        std::vector<std::uint8_t> frame) const {
+        const std::shared_ptr<Connection>& connection,
+        const std::vector<std::uint8_t>& frame) {
+        if (connection->closed.load(std::memory_order_acquire)) {
+            return no_route("connection is closed");
+        }
+        const auto bytes = with_length_prefix(frame);
+        const auto timeout = static_cast<nng_duration>(std::max<std::int64_t>(
+            silence_timeout().count(),
+            std::chrono::duration_cast<std::chrono::milliseconds>(kHandshakeTimeout).count()));
         int rv = 0;
         {
-            std::lock_guard send_lock(connection.send_mutex);
-            rv = nng_send(connection.socket, frame.data(), frame.size(), 0);
+            std::lock_guard send_lock(connection->send_mutex);
+            rv = stream_write_all(
+                connection->stream, connection->send_aio.aio, bytes.data(), bytes.size(), timeout);
         }
         if (rv != 0) {
+            close_stream(*connection);
             return SendResult{
                 .code = SendResultCode::TransportError,
-                .detail = std::string("nng-send failed: ") + nng_strerror(rv)};
+                .detail = "node send failed: " + nng_error(rv)};
         }
-        return SendResult{
-            .code = SendResultCode::Delivered,
-            .detail = {}};
+        return SendResult{.code = SendResultCode::Delivered, .detail = {}};
     }
 
-    void reader_loop(const std::shared_ptr<ConnectionState>& connection) {
-        for (;;) {
-            if (connection->stop.load(std::memory_order_acquire)) break;
-
-            std::uint8_t* raw = nullptr;
-            std::size_t size = 0;
-            const int rv = nng_recv(connection->socket, &raw, &size, NNG_FLAG_ALLOC);
-            if (rv == NNG_ETIMEDOUT) continue;
-            if (rv != 0) break;
-
-            std::vector<std::uint8_t> frame(raw, raw + size);
-            nng_free(raw, size);
-
-            if (!connection->handshake_complete) {
-                if (!connection->listener_side) continue;
-                auto hello = decode_hello_frame(frame);
-                if (!hello.has_value()) {
-                    send_handshake_ack(*connection, HandshakeStatus::Incompatible);
-                    break;
-                }
-                if ((hello->feature_flags & kFeatureRemoteSend) == 0u) {
-                    send_handshake_ack(*connection, HandshakeStatus::Incompatible);
-                    if (callbacks_.node_down) {
-                        ConnectedNode node;
-                        node.node_id = hello->node_id;
-                        node.node_name = hello->node_name;
-                        node.endpoint = connection->endpoint;
-                        callbacks_.node_down(node, NodeDownReason::Incompatible);
-                    }
-                    break;
-                }
-
-                std::string cookie;
-                {
-                    std::lock_guard lock(mutex_);
-                    cookie = cookie_;
-                }
-                if (hello->cookie != cookie) {
-                    send_handshake_ack(*connection, HandshakeStatus::BadCookie);
-                    if (callbacks_.node_down) {
-                        ConnectedNode node;
-                        node.node_id = hello->node_id;
-                        node.node_name = hello->node_name;
-                        node.endpoint = connection->endpoint;
-                        callbacks_.node_down(node, NodeDownReason::BadCookie);
-                    }
-                    break;
-                }
-
-                connection->remote_node_id = hello->node_id;
-                connection->remote_node_name = std::move(hello->node_name);
-                connection->handshake_complete = true;
-                connection->remote_feature_flags = hello->feature_flags;
-
-                std::optional<ConnectedNode> node_up_event;
-                {
-                    std::lock_guard lock(mutex_);
-                    node_up_event = register_connected_locked(*connection);
-                }
-                if (node_up_event.has_value() && callbacks_.node_up) {
-                    callbacks_.node_up(*node_up_event);
-                }
-
-                send_handshake_ack(*connection, HandshakeStatus::Ok);
-                continue;
-            }
-
-            auto monitor_request = decode_monitor_control_frame(frame, FrameType::MonitorRequest);
-            if (monitor_request.has_value()) {
-                if ((monitor_request->feature_flags & kFeatureRemoteMonitor) == 0u) continue;
-                if (monitor_request->target.node_id != local_node_id_) continue;
-                if (monitor_request->watcher.node_id != connection->remote_node_id) continue;
-                if (callbacks_.remote_monitor) {
-                    callbacks_.remote_monitor(
-                        monitor_request->watcher,
-                        monitor_request->target,
-                        monitor_request->monitor_ref);
-                }
-                continue;
-            }
-
-            auto demonitor_request = decode_monitor_control_frame(frame, FrameType::DemonitorRequest);
-            if (demonitor_request.has_value()) {
-                if ((demonitor_request->feature_flags & kFeatureRemoteMonitor) == 0u) continue;
-                if (demonitor_request->target.node_id != local_node_id_) continue;
-                if (demonitor_request->watcher.node_id != connection->remote_node_id) continue;
-                if (callbacks_.remote_demonitor) {
-                    callbacks_.remote_demonitor(
-                        demonitor_request->watcher,
-                        demonitor_request->target,
-                        demonitor_request->monitor_ref);
-                }
-                continue;
-            }
-
-            auto down_signal = decode_down_frame(frame);
-            if (down_signal.has_value()) {
-                if ((down_signal->feature_flags & kFeatureRemoteMonitor) == 0u) continue;
-                if (down_signal->watcher.node_id != local_node_id_) continue;
-                if (down_signal->target.node_id != connection->remote_node_id) continue;
-                if (callbacks_.remote_down) {
-                    RemoteDownSignal signal;
-                    signal.watcher = down_signal->watcher;
-                    signal.target = down_signal->target;
-                    signal.monitor_ref = down_signal->monitor_ref;
-                    signal.reason_kind = down_signal->reason_kind;
-                    signal.reason_payload = std::move(down_signal->reason_payload);
-                    callbacks_.remote_down(signal);
-                }
-                continue;
-            }
-
-            auto envelope = decode_actor_frame(frame);
-            if (!envelope.has_value()) continue;
-            if ((envelope->feature_flags & kFeatureRemoteSend) == 0u) continue;
-            if (!callbacks_.deliver_message) continue;
-            (void)callbacks_.deliver_message(envelope->to, std::move(envelope->payload));
-        }
-
-        std::optional<ConnectedNode> node_down_event;
+    /**
+     * @brief Send one Tick, unless the connection is already sending (that
+     *        traffic keeps the peer's silence timer reset anyway).
+     *
+     * The write is bounded by two tick intervals, so one peer that stops
+     * draining its socket cannot hold up the ticks of every other peer for
+     * long; such a peer is closed, as it would soon time out regardless.
+     */
+    void send_tick(const std::shared_ptr<Connection>& connection, const std::vector<std::uint8_t>& bytes) {
+        if (connection->closed.load(std::memory_order_acquire)) return;
+        std::unique_lock send_lock(connection->send_mutex, std::try_to_lock);
+        if (!send_lock.owns_lock()) return;
+        std::chrono::milliseconds interval;
         {
             std::lock_guard lock(mutex_);
-            node_down_event = unregister_connected_locked(*connection);
-            if (connection_ == connection) {
-                connection_.reset();
-            }
+            interval = tick_interval_;
         }
-        if (node_down_event.has_value() && callbacks_.node_down) {
-            callbacks_.node_down(*node_down_event, NodeDownReason::Disconnected);
-        }
-        close_socket_only(*connection);
-        if (connection.use_count() == 1
-            && connection->reader.joinable()
-            && connection->reader.get_id() == std::this_thread::get_id()) {
-            connection->reader.detach();
-        }
+        const int rv = stream_write_all(
+            connection->stream,
+            connection->send_aio.aio,
+            bytes.data(),
+            bytes.size(),
+            static_cast<nng_duration>(interval.count() * 2));
+        send_lock.unlock();
+        if (rv != 0) close_stream(*connection);
     }
 
-    void send_handshake_ack(ConnectionState& connection, HandshakeStatus status) {
-        std::string node_name;
+    void close_stream(Connection& connection) {
+        if (connection.closed.exchange(true, std::memory_order_acq_rel)) return;
+        // Aborts the reader's pending receive; the reader then cleans up.
+        nng_stream_close(connection.stream);
+    }
+
+    /**
+     * @brief Why a peer with this id and name cannot join, if it cannot.
+     */
+    [[nodiscard]] std::optional<std::string> duplicate_reason_locked(
+        std::uint64_t node_id,
+        const std::string& node_name) const {
+        if (node_id == 0) return "peer sent node id 0";
+        if (node_name.empty()) return "peer sent an empty node name";
+        if (node_id == local_node_id_) return "peer has the same node id as this node";
+        if (node_name == node_name_) return "peer has the same node name as this node ('" + node_name + "')";
+        if (nodes_by_id_.contains(node_id)) return "a node with id " + std::to_string(node_id) + " is already connected";
+        if (ids_by_name_.contains(node_name)) return "a node named '" + node_name + "' is already connected";
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<std::string> version_mismatch(
+        const std::string& remote_version,
+        const std::string& remote_fingerprint,
+        bool allow_version_mismatch) const {
+        std::string local_fingerprint;
         {
             std::lock_guard lock(mutex_);
-            node_name = node_name_;
+            local_fingerprint = fingerprint_;
         }
-
-        HelloAckPayload ack;
-        ack.feature_flags = kHandshakeFeatureFlags;
-        ack.status = status;
-        ack.node_id = local_node_id_;
-        ack.node_name = std::move(node_name);
-
-        auto frame = encode_hello_ack_frame(ack);
-        std::lock_guard send_lock(connection.send_mutex);
-        (void)nng_send(connection.socket, frame.data(), frame.size(), 0);
-    }
-
-    void close_connection(const std::shared_ptr<ConnectionState>& connection) {
-        if (!connection) return;
-        connection->stop.store(true, std::memory_order_release);
-        close_socket_only(*connection);
-        if (connection->reader.joinable()) {
-            if (connection->reader.get_id() == std::this_thread::get_id()) {
-                connection->reader.detach();
-            } else {
-                connection->reader.join();
+        if (!allow_version_mismatch) {
+            const auto local_release = proto::release_of(NodeTransport::runtime_version());
+            const auto remote_release = proto::release_of(remote_version);
+            if (local_release != remote_release) {
+                return "runtime release " + remote_release + " differs from ours (" + local_release + ")";
             }
         }
+        if (local_fingerprint != remote_fingerprint) {
+            return "application fingerprint '" + remote_fingerprint + "' differs from ours ('"
+                + local_fingerprint + "')";
+        }
+        return std::nullopt;
     }
 
-    void close_socket_only(ConnectionState& connection) {
-        if (!connection.socket_open) return;
-        connection.socket_open = false;
-        (void)nng_close(connection.socket);
-    }
-
-    [[nodiscard]] std::optional<ConnectedNode> register_connected_locked(
-        const ConnectionState& connection) {
-        if (connection.remote_node_id == 0 || connection.remote_node_name.empty()) return std::nullopt;
-        if (nodes_by_id_.contains(connection.remote_node_id)) return std::nullopt;
-        if (node_ids_by_name_.contains(connection.remote_node_name)) return std::nullopt;
+    [[nodiscard]] std::optional<ConnectedNode> register_locked(const std::shared_ptr<Connection>& connection) {
         ConnectedNode node;
-        node.node_id = connection.remote_node_id;
-        node.node_name = connection.remote_node_name;
-        node.endpoint = connection.endpoint;
+        node.node_id = connection->remote_node_id;
+        node.node_name = connection->remote_node_name;
+        node.endpoint = connection->endpoint;
         nodes_by_id_[node.node_id] = node;
-        node_ids_by_name_[node.node_name] = node.node_id;
+        ids_by_name_[node.node_name] = node.node_id;
+        connections_by_id_[node.node_id] = connection;
+        connection->registered = true;
         return node;
     }
 
-    [[nodiscard]] std::optional<ConnectedNode> unregister_connected_locked(
-        const ConnectionState& connection) {
+    /**
+     * @brief Remove a registered peer and report it down, exactly once.
+     */
+    void unregister_and_notify(const std::shared_ptr<Connection>& connection, NodeDownReason reason) {
+        if (connection->unregistered.exchange(true, std::memory_order_acq_rel)) return;
         std::optional<ConnectedNode> removed;
-        if (connection.remote_node_id != 0) {
-            auto it = nodes_by_id_.find(connection.remote_node_id);
-            if (it != nodes_by_id_.end()) {
-                removed = it->second;
-                nodes_by_id_.erase(it);
+        {
+            std::lock_guard lock(mutex_);
+            if (connection->registered) {
+                auto it = nodes_by_id_.find(connection->remote_node_id);
+                if (it != nodes_by_id_.end()) {
+                    removed = it->second;
+                    nodes_by_id_.erase(it);
+                }
+                auto name_it = ids_by_name_.find(connection->remote_node_name);
+                if (name_it != ids_by_name_.end() && name_it->second == connection->remote_node_id) {
+                    ids_by_name_.erase(name_it);
+                }
+                auto conn_it = connections_by_id_.find(connection->remote_node_id);
+                if (conn_it != connections_by_id_.end() && conn_it->second == connection) {
+                    connections_by_id_.erase(conn_it);
+                }
             }
         }
-        if (!connection.remote_node_name.empty()) {
-            node_ids_by_name_.erase(connection.remote_node_name);
+        fail_pending_whereis(connection->remote_node_id);
+        if (removed.has_value() && callbacks_.node_down) callbacks_.node_down(*removed, reason);
+    }
+
+    void fail_pending_whereis(std::uint64_t node_id) {
+        {
+            std::lock_guard lock(whereis_mutex_);
+            for (auto& [_, pending] : pending_whereis_) {
+                if (pending.node_id == node_id && !pending.done) {
+                    pending.done = true;
+                    pending.failed = true;
+                }
+            }
         }
-        return removed;
+        whereis_cv_.notify_all();
+    }
+
+    void start_reader(const std::shared_ptr<Connection>& connection) {
+        std::thread([this, connection] {
+            reader_loop(connection);
+            finish_connection_thread(connection);
+        }).detach();
+    }
+
+    void finish_connection_thread(const std::shared_ptr<Connection>& connection) {
+        std::lock_guard lock(mutex_);
+        all_connections_.erase(
+            std::remove(all_connections_.begin(), all_connections_.end(), connection),
+            all_connections_.end());
+        --active_connections_;
+        threads_cv_.notify_all();
+    }
+
+    void accept_loop(const std::shared_ptr<Listener>& listener) {
+        for (;;) {
+            nng_stream_listener_accept(listener->listener, listener->accept_aio.aio);
+            nng_aio_wait(listener->accept_aio.aio);
+            const int rv = nng_aio_result(listener->accept_aio.aio);
+            if (rv == NNG_ECLOSED || rv == NNG_ECANCELED) break;
+            {
+                std::lock_guard lock(mutex_);
+                if (shutting_down_) {
+                    if (rv == 0) {
+                        auto* stream = static_cast<nng_stream*>(nng_aio_get_output(listener->accept_aio.aio, 0));
+                        if (stream) nng_stream_free(stream);
+                    }
+                    break;
+                }
+            }
+            if (rv != 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            auto* stream = static_cast<nng_stream*>(nng_aio_get_output(listener->accept_aio.aio, 0));
+            if (!stream) continue;
+            tune_stream(stream);
+
+            auto connection = std::make_shared<Connection>();
+            connection->stream = stream;
+            connection->endpoint = listener->bound_endpoint;
+            if (!connection->recv_aio.init() || !connection->send_aio.init()) continue;
+
+            {
+                std::lock_guard lock(mutex_);
+                ++active_connections_;
+                all_connections_.push_back(connection);
+            }
+            std::thread([this, connection] {
+                if (accept_handshake(connection)) reader_loop(connection);
+                finish_connection_thread(connection);
+            }).detach();
+        }
+    }
+
+    void send_ack(
+        const std::shared_ptr<Connection>& connection,
+        proto::HandshakeStatus status,
+        std::string detail) {
+        proto::HelloAck ack;
+        ack.feature_flags = proto::kFeaturesSupported;
+        ack.status = status;
+        ack.node_id = local_node_id_;
+        ack.runtime_version = NodeTransport::runtime_version();
+        ack.detail = std::move(detail);
+        {
+            std::lock_guard lock(mutex_);
+            ack.node_name = node_name_;
+            ack.fingerprint = fingerprint_;
+            ack.tick_ms = static_cast<std::uint32_t>(tick_interval_.count());
+        }
+        const auto bytes = with_length_prefix(proto::encode(ack));
+        std::lock_guard send_lock(connection->send_mutex);
+        (void)stream_write_all(
+            connection->stream,
+            connection->send_aio.aio,
+            bytes.data(),
+            bytes.size(),
+            static_cast<nng_duration>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(kHandshakeTimeout).count()));
+    }
+
+    /**
+     * @brief Listener side of the handshake. On refusal the peer gets a
+     *        HelloAck saying why, and node-down monitors hear about it.
+     */
+    [[nodiscard]] bool accept_handshake(const std::shared_ptr<Connection>& connection) {
+        std::size_t max_frame = 0;
+        bool allow_mismatch = false;
+        std::string cookie;
+        {
+            std::lock_guard lock(mutex_);
+            max_frame = max_frame_bytes_;
+            allow_mismatch = allow_version_mismatch_;
+            cookie = cookie_;
+        }
+
+        std::vector<std::uint8_t> frame;
+        const auto handshake_ms = static_cast<nng_duration>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(kHandshakeTimeout).count());
+        if (stream_read_frame(connection->stream, connection->recv_aio.aio, frame, max_frame, handshake_ms) != 0) {
+            close_stream(*connection);
+            return false;
+        }
+
+        const auto refuse = [&](proto::HandshakeStatus status,
+                                std::string detail,
+                                std::optional<NodeDownReason> report,
+                                const proto::Hello* hello) {
+            send_ack(connection, status, detail);
+            if (report.has_value() && hello && callbacks_.node_down) {
+                ConnectedNode node;
+                node.node_id = hello->node_id;
+                node.node_name = hello->node_name;
+                node.endpoint = connection->endpoint;
+                callbacks_.node_down(node, *report);
+            }
+            close_stream(*connection);
+            return false;
+        };
+
+        auto hello = proto::decode_hello(frame);
+        if (!hello.has_value()) {
+            return refuse(proto::HandshakeStatus::Incompatible,
+                          "unreadable hello (protocol version " + std::to_string(proto::kProtocolVersion)
+                              + " expected)",
+                          std::nullopt, nullptr);
+        }
+        if ((hello->feature_flags & proto::kFeaturesSupported) != proto::kFeaturesSupported) {
+            return refuse(proto::HandshakeStatus::Incompatible, "missing required features",
+                          NodeDownReason::Incompatible, &*hello);
+        }
+        if (!proto::constant_time_equal(hello->cookie, cookie)) {
+            return refuse(proto::HandshakeStatus::BadCookie, {}, NodeDownReason::BadCookie, &*hello);
+        }
+        if (auto mismatch = version_mismatch(hello->runtime_version, hello->fingerprint, allow_mismatch)) {
+            return refuse(proto::HandshakeStatus::VersionMismatch, *mismatch,
+                          NodeDownReason::Incompatible, &*hello);
+        }
+
+        connection->remote_node_id = hello->node_id;
+        connection->remote_tick_ms.store(hello->tick_ms, std::memory_order_relaxed);
+        connection->remote_node_name = hello->node_name;
+        connection->remote_feature_flags = hello->feature_flags;
+
+        std::optional<ConnectedNode> node_up;
+        std::optional<std::string> duplicate;
+        bool stopping = false;
+        {
+            std::lock_guard lock(mutex_);
+            stopping = shutting_down_;
+            if (!stopping) {
+                duplicate = duplicate_reason_locked(hello->node_id, hello->node_name);
+                if (!duplicate) node_up = register_locked(connection);
+            }
+        }
+        if (stopping) {
+            close_stream(*connection);
+            return false;
+        }
+        if (duplicate) {
+            // Not reported as node-down: the node already connected is still up.
+            return refuse(proto::HandshakeStatus::DuplicateNode, *duplicate, std::nullopt, nullptr);
+        }
+
+        // Register before acknowledging, so the peer can send at once.
+        send_ack(connection, proto::HandshakeStatus::Ok, {});
+        if (node_up.has_value() && callbacks_.node_up) callbacks_.node_up(*node_up);
+        return true;
+    }
+
+    void reader_loop(const std::shared_ptr<Connection>& connection) {
+        NodeDownReason reason = NodeDownReason::Disconnected;
+        std::vector<std::uint8_t> frame;
+        for (;;) {
+            if (connection->closed.load(std::memory_order_acquire)) break;
+            std::size_t max_frame = 0;
+            {
+                std::lock_guard lock(mutex_);
+                max_frame = max_frame_bytes_;
+            }
+            const int rv = stream_read_frame(
+                connection->stream,
+                connection->recv_aio.aio,
+                frame,
+                max_frame,
+                static_cast<nng_duration>(silence_timeout(*connection).count()));
+            if (rv == NNG_ETIMEDOUT) {
+                reason = NodeDownReason::Timeout;
+                break;
+            }
+            if (rv != 0) break;
+            handle_frame(connection, frame);
+        }
+        unregister_and_notify(connection, reason);
+        close_stream(*connection);
+    }
+
+    void handle_frame(const std::shared_ptr<Connection>& connection, std::span<const std::uint8_t> frame) {
+        const auto type = proto::peek_frame_type(frame);
+        if (!type.has_value()) return;
+        const auto remote_id = connection->remote_node_id;
+
+        switch (*type) {
+            case proto::FrameType::Tick:
+                return;
+
+            case proto::FrameType::ActorMessage: {
+                auto message = proto::decode_actor_message(frame);
+                if (!message || message->to.node_id != local_node_id_) return;
+                if (callbacks_.deliver_message) {
+                    (void)callbacks_.deliver_message(message->to, std::move(message->payload));
+                }
+                return;
+            }
+
+            case proto::FrameType::NamedMessage: {
+                auto message = proto::decode_named_message(frame);
+                if (!message) return;
+                if (callbacks_.deliver_named) {
+                    (void)callbacks_.deliver_named(message->name, std::move(message->payload));
+                }
+                return;
+            }
+
+            case proto::FrameType::WhereisRequest: {
+                auto request = proto::decode_whereis_request(frame);
+                if (!request) return;
+                proto::WhereisReply reply;
+                reply.feature_flags = proto::kFeatureWhereis;
+                reply.request_id = request->request_id;
+                if (callbacks_.lookup_name) {
+                    if (auto pid = callbacks_.lookup_name(request->name)) {
+                        reply.found = true;
+                        reply.pid = *pid;
+                    }
+                }
+                (void)send_frame(connection, proto::encode(reply));
+                return;
+            }
+
+            case proto::FrameType::WhereisReply: {
+                auto reply = proto::decode_whereis_reply(frame);
+                if (!reply) return;
+                {
+                    std::lock_guard lock(whereis_mutex_);
+                    auto it = pending_whereis_.find(reply->request_id);
+                    if (it == pending_whereis_.end() || it->second.node_id != remote_id) return;
+                    it->second.done = true;
+                    if (reply->found) it->second.pid = reply->pid;
+                }
+                whereis_cv_.notify_all();
+                return;
+            }
+
+            case proto::FrameType::MonitorRequest:
+            case proto::FrameType::DemonitorRequest: {
+                auto request = proto::decode_monitor_control(frame, *type);
+                if (!request) return;
+                if (request->target.node_id != local_node_id_) return;
+                if (request->watcher.node_id != remote_id) return;
+                if (*type == proto::FrameType::MonitorRequest) {
+                    if (callbacks_.remote_monitor) {
+                        callbacks_.remote_monitor(request->watcher, request->target, request->monitor_ref);
+                    }
+                } else if (callbacks_.remote_demonitor) {
+                    callbacks_.remote_demonitor(request->watcher, request->target, request->monitor_ref);
+                }
+                return;
+            }
+
+            case proto::FrameType::DownSignal: {
+                auto down = proto::decode_down(frame);
+                if (!down) return;
+                if (down->watcher.node_id != local_node_id_) return;
+                if (down->target.node_id != remote_id) return;
+                if (down->reason_kind > static_cast<std::uint8_t>(RemoteDownReasonKind::Custom)) return;
+                if (callbacks_.remote_down) {
+                    RemoteDownSignal signal;
+                    signal.watcher = down->watcher;
+                    signal.target = down->target;
+                    signal.monitor_ref = down->monitor_ref;
+                    signal.reason_kind = static_cast<RemoteDownReasonKind>(down->reason_kind);
+                    signal.reason_payload = std::move(down->reason_payload);
+                    callbacks_.remote_down(signal);
+                }
+                return;
+            }
+
+            case proto::FrameType::Hello:
+            case proto::FrameType::HelloAck:
+                // Handshake frames after the handshake are a protocol error.
+                close_stream(*connection);
+                return;
+        }
+    }
+
+    void ticker_loop() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            const auto interval = tick_interval_;
+            const auto generation = settings_generation_;
+            // Wake early on shutdown or new settings: a shorter tick must take
+            // effect now, not after the old (longer) interval has run out.
+            ticker_cv_.wait_for(lock, interval, [this, generation] {
+                return shutting_down_ || settings_generation_ != generation;
+            });
+            if (shutting_down_) return;
+            if (settings_generation_ != generation) continue;
+
+            std::vector<std::shared_ptr<Connection>> peers;
+            peers.reserve(connections_by_id_.size());
+            for (const auto& [_, connection] : connections_by_id_) peers.push_back(connection);
+            lock.unlock();
+            const auto tick = with_length_prefix(proto::encode_tick(proto::kFeatureTick));
+            for (const auto& peer : peers) send_tick(peer, tick);
+            lock.lock();
+        }
     }
 
     const std::uint64_t local_node_id_{0};
@@ -992,9 +1229,31 @@ private:
     mutable std::mutex mutex_{};
     std::string node_name_{"nonode@local"};
     std::string cookie_{};
-    std::shared_ptr<ConnectionState> connection_{};
+    std::string fingerprint_{};
+    std::chrono::milliseconds tick_interval_{kDefaultTick};
+    bool allow_insecure_remote_{false};
+    bool allow_version_mismatch_{false};
+    std::size_t max_frame_bytes_{kDefaultMaxFrameBytes};
+    bool shutting_down_{false};
+    std::uint64_t settings_generation_{0};
+    std::atomic<bool> shutdown_called_{false};
+
+    std::vector<std::shared_ptr<Listener>> listeners_{};
+    /// Every connection with a live thread, including ones still handshaking.
+    std::vector<std::shared_ptr<Connection>> all_connections_{};
+    std::unordered_map<std::uint64_t, std::shared_ptr<Connection>> connections_by_id_{};
     std::unordered_map<std::uint64_t, ConnectedNode> nodes_by_id_{};
-    std::unordered_map<std::string, std::uint64_t> node_ids_by_name_{};
+    std::unordered_map<std::string, std::uint64_t> ids_by_name_{};
+    std::size_t active_connections_{0};
+    std::condition_variable threads_cv_{};
+
+    std::condition_variable ticker_cv_{};
+    std::thread ticker_{};
+
+    std::mutex whereis_mutex_{};
+    std::condition_variable whereis_cv_{};
+    std::unordered_map<std::uint64_t, PendingWhereis> pending_whereis_{};
+    std::atomic<std::uint64_t> next_request_id_{1};
 };
 
 NodeTransport::NodeTransport(
@@ -1011,6 +1270,10 @@ bool NodeTransport::configure(
     return impl_->configure(std::move(node_name), std::move(cookie), error_message);
 }
 
+void NodeTransport::apply_settings(const Settings& settings) {
+    impl_->apply_settings(settings);
+}
+
 std::string NodeTransport::node_name() const {
     return impl_->node_name();
 }
@@ -1019,10 +1282,19 @@ std::uint64_t NodeTransport::local_node_id() const noexcept {
     return impl_->local_node_id();
 }
 
+std::string NodeTransport::runtime_version() {
+    return ETA_RUNTIME_VERSION;
+}
+
 bool NodeTransport::listen(
     std::string endpoint,
-    std::string* error_message) {
-    return impl_->listen(std::move(endpoint), error_message);
+    std::string* error_message,
+    std::string* bound_endpoint) {
+    return impl_->listen(std::move(endpoint), error_message, bound_endpoint);
+}
+
+std::vector<std::string> NodeTransport::listen_endpoints() const {
+    return impl_->listen_endpoints();
 }
 
 bool NodeTransport::connect(
@@ -1044,6 +1316,21 @@ NodeTransport::SendResult NodeTransport::send_remote(
     const types::Pid& to,
     BinaryMessage payload) {
     return impl_->send_remote(from, to, std::move(payload));
+}
+
+NodeTransport::SendResult NodeTransport::send_named(
+    const types::Pid& from,
+    std::string_view node_name,
+    std::string_view name,
+    BinaryMessage payload) {
+    return impl_->send_named(from, node_name, name, std::move(payload));
+}
+
+std::expected<std::optional<types::Pid>, std::string> NodeTransport::whereis_remote(
+    std::string_view node_name,
+    std::string_view name,
+    std::chrono::milliseconds timeout) {
+    return impl_->whereis_remote(node_name, name, timeout);
 }
 
 NodeTransport::SendResult NodeTransport::send_remote_monitor(

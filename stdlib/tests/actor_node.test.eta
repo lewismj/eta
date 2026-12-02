@@ -1,8 +1,21 @@
 ;;; stdlib/tests/actor_node.test.eta - Unit tests for std.actor.node.
+;;;
+;;; Everything here runs in one process: two nodes need two processes (a
+;;; node refuses a peer with its own id), see actor_agent.test.eta.
 
 (module actor_node.tests
-  (import std.test std.actor.node)
+  (import std.test std.actor std.actor.node)
   (begin
+
+    (defun %starts-with? (s head)
+      (and (string? s)
+           (>= (string-length s) (string-length head))
+           (equal? (substring s 0 (string-length head)) head)))
+
+    (defun %ok? (r) (and (pair? r) (eq? (car r) '%ok)))
+
+    (defun %write-file (path text)
+      (let ((port (open-output-file path))) (write-string text port) (close-port port)))
 
     (define suite
       (make-group
@@ -18,6 +31,98 @@
             (lambda ()
               (let ((ref (monitor-node "eta@test-node")))
                 (assert-true ref)
-                (assert-true (integer? ref))))))))
+                (assert-true (integer? ref)))))
+          (make-test
+            "node-listen on port 0 returns the bound endpoint"
+            (lambda ()
+              (let ((endpoint (node-listen "tcp://127.0.0.1:0" 'name "eta@node-test" 'cookie "node-test-cookie")))
+                (assert-true (%starts-with? endpoint "tcp://127.0.0.1:"))
+                (assert-false (equal? endpoint "tcp://127.0.0.1:0"))
+                (assert-equal "eta@node-test" (node-name))
+                (assert-true (pair? (node-endpoints)))
+                (assert-equal endpoint (car (reverse (node-endpoints)))))))
+          (make-test
+            "listening again with the same identity is allowed"
+            (lambda ()
+              (assert-true
+                (string? (node-listen "tcp://127.0.0.1:0" 'name "eta@node-test" 'cookie "node-test-cookie")))))
+          (make-test
+            "node-listen refuses inproc and non-loopback tcp"
+            (lambda ()
+              (assert-false (node-listen "inproc://eta-node-test"))
+              (assert-false (node-listen "tcp://0.0.0.0:0"))
+              (assert-false (node-connect "tcp://192.0.2.1:9"))))
+          (make-test
+            "node-listen accepts the transport options"
+            (lambda ()
+              (assert-true
+                (string?
+                  (node-listen "tcp://127.0.0.1:0" 'tick-ms 250 'fingerprint "" 'max-frame-bytes 1048576)))))
+          (make-test
+            "node-connect to a closed port fails"
+            (lambda () (assert-false (node-connect "tcp://127.0.0.1:1"))))
+          (make-test
+            "whereis-on this node resolves locally"
+            (lambda ()
+              (register 'node-test-svc (self))
+              (let ((pid (whereis-on (node-name) 'node-test-svc)))
+                (unregister 'node-test-svc)
+                (assert-true (pid? pid)))
+              (assert-false (whereis-on (node-name) 'node-test-nobody))))
+          (make-test
+            "whereis-on an unknown node reports an error"
+            (lambda ()
+              (let ((r (whereis-on "eta@nowhere" 'svc 100)))
+                (assert-true (pair? r))
+                (assert-equal 'error (car r))
+                (assert-true (string? (car (cdr r)))))))
+          (make-test
+            "send to (name . node) on this node delivers"
+            (lambda ()
+              (register 'node-test-inbox (self))
+              (send (cons 'node-test-inbox (node-name)) 'hello)
+              (let ((m (receive-after 1000)))
+                (unregister 'node-test-inbox)
+                (assert-equal 'hello m))))
+          (make-test
+            "send/checked to (name . unknown-node) is no-route"
+            (lambda () (assert-equal 'no-route (send/checked (cons 'svc "eta@nowhere") 'x))))
+          (make-test
+            "send/checked to an unregistered local name is no-process"
+            (lambda ()
+              (assert-equal 'no-process (send/checked (cons 'node-test-nobody (node-name)) 'x))))
+          (make-test
+            "hash maps cross actor boundaries"
+            (lambda ()
+              (send (self) (list 'payload (hash-map 'a 1 "b" 2 'nested (hash-map 'c 3))))
+              (let* ((m (receive-after 1000)) (h (car (cdr m))))
+                (assert-true (hash-map? h))
+                (assert-equal 1 (hash-map-ref h 'a))
+                (assert-equal 2 (hash-map-ref h "b"))
+                (assert-equal 3 (hash-map-ref (hash-map-ref h 'nested) 'c))
+                (assert-equal 3 (hash-map-size h)))))
+          (make-test
+            "an empty hash map crosses actor boundaries"
+            (lambda ()
+              (send (self) (hash-map))
+              (let ((h (receive-after 1000)))
+                (assert-true (hash-map? h))
+                (assert-equal 0 (hash-map-size h)))))
+          (make-test
+            "read-cookie-file trims the first line"
+            (lambda ()
+              (let ((path (temp-file)))
+                (%write-file path "  s3cret-cookie \nsecond line\n")
+                (let ((cookie (read-cookie-file path)))
+                  (delete-file path)
+                  (assert-equal "s3cret-cookie" cookie)))))
+          (make-test
+            "read-cookie-file rejects an empty file"
+            (lambda ()
+              (let ((path (temp-file)))
+                (%write-file path "\n")
+                (let ((r (catch (cons '%ok (read-cookie-file path)))))
+                  (delete-file path)
+                  (assert-false (%ok? r)))))))))
 
     (print-tap (run suite))))

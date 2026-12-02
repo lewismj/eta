@@ -94,6 +94,9 @@ request reference and gathers matching responses until timeout:
   `std.actor.gen_server`.
 - `distributed-actors.eta`: node handshake and topology listing via
   `std.actor.node`.
+- `distributed-pool.eta`: a `std.actor.pool` over two local workers and
+  three agent processes it launches itself (the same file serves as the
+  worker script), estimating pi by Monte Carlo.
 
 ## Transport-level NNG examples
 
