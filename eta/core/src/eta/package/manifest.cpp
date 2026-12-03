@@ -419,6 +419,9 @@ parse_string_array(std::string_view raw,
         }
 
         const auto token = trim(body.substr(cursor, next - cursor));
+        if (token.empty() && next >= body.size() && !entries.empty()) {
+            break; /// a trailing comma
+        }
         if (token.empty()) {
             return std::unexpected(ManifestError{
                 ManifestError::Code::ParseError,
@@ -624,6 +627,17 @@ void sort_native_targets(ManifestNative& native) {
         }
     }
 
+    std::unordered_set<std::string> primitive_names;
+    for (const auto& primitive : native.primitives) {
+        if (!primitive_names.insert(primitive.name).second) {
+            return std::unexpected(ManifestError{
+                ManifestError::Code::InvalidValue,
+                "duplicate native primitive: " + primitive.name,
+                0,
+            });
+        }
+    }
+
     sort_native_targets(native);
     return {};
 }
@@ -675,6 +689,35 @@ void sort_native_targets(ManifestNative& native) {
 
 } // namespace
 
+std::optional<ManifestNativePrimitive> parse_native_primitive(std::string_view text) {
+    const auto slash = text.rfind('/');
+    if (slash == std::string_view::npos || slash == 0u || slash + 1u >= text.size()) {
+        return std::nullopt;
+    }
+    ManifestNativePrimitive primitive;
+    primitive.name = std::string(text.substr(0u, slash));
+    for (const char c : primitive.name) {
+        if (std::isspace(static_cast<unsigned char>(c)) || c == '"') return std::nullopt;
+    }
+    auto digits = text.substr(slash + 1u);
+    if (digits.back() == '+') {
+        primitive.has_rest = true;
+        digits.remove_suffix(1u);
+    }
+    if (digits.empty() || digits.size() > 3u) return std::nullopt;
+    std::uint32_t arity = 0;
+    for (const char c : digits) {
+        if (c < '0' || c > '9') return std::nullopt;
+        arity = arity * 10u + static_cast<std::uint32_t>(c - '0');
+    }
+    primitive.arity = arity;
+    return primitive;
+}
+
+std::string render_native_primitive(const ManifestNativePrimitive& primitive) {
+    return primitive.name + "/" + std::to_string(primitive.arity) + (primitive.has_rest ? "+" : "");
+}
+
 ManifestDocumentResult parse_manifest_document(std::string_view text,
                                                const fs::path& source_path) {
     Manifest manifest;
@@ -699,6 +742,7 @@ ManifestDocumentResult parse_manifest_document(std::string_view text,
     bool saw_native_abi = false;
     bool saw_native_id = false;
     bool saw_native_entry = false;
+    bool saw_native_primitives = false;
     bool saw_workspace_section = false;
     bool saw_workspace_members = false;
     bool saw_workspace_exclude = false;
@@ -793,7 +837,36 @@ ManifestDocumentResult parse_manifest_document(std::string_view text,
             });
         }
         const auto key = trim(std::string_view(stripped).substr(0u, eq));
-        const auto value = std::string_view(stripped).substr(eq + 1u);
+        std::string joined_value = std::string(std::string_view(stripped).substr(eq + 1u));
+        {
+            /// An array may continue over several lines, up to its `]`.
+            const auto first = trim(joined_value);
+            if (!first.empty() && first.front() == '['
+                && find_unquoted_char(first, ']') == std::string::npos) {
+                const std::size_t start_line = line_no;
+                bool closed = false;
+                std::string next_line;
+                while (std::getline(stream, next_line)) {
+                    ++line_no;
+                    const auto part = trim(strip_comment(next_line));
+                    if (!part.empty() && part.front() == '[') break; /// a section header
+                    joined_value += ' ';
+                    joined_value += part;
+                    if (find_unquoted_char(part, ']') != std::string::npos) {
+                        closed = true;
+                        break;
+                    }
+                }
+                if (!closed) {
+                    return std::unexpected(ManifestError{
+                        ManifestError::Code::ParseError,
+                        "unterminated array for key " + key,
+                        start_line,
+                    });
+                }
+            }
+        }
+        const std::string_view value = joined_value;
         if (key.empty()) {
             return std::unexpected(ManifestError{
                 ManifestError::Code::ParseError,
@@ -903,6 +976,29 @@ ManifestDocumentResult parse_manifest_document(std::string_view text,
                 if (!parsed) return std::unexpected(parsed.error());
                 native.id = std::move(*parsed);
                 saw_native_id = true;
+            } else if (key == "primitives") {
+                if (saw_native_primitives) {
+                    return std::unexpected(ManifestError{
+                        ManifestError::Code::ParseError,
+                        "duplicate key [native].primitives",
+                        line_no,
+                    });
+                }
+                auto parsed = parse_string_array(value, "native", "primitives", line_no);
+                if (!parsed) return std::unexpected(parsed.error());
+                for (const auto& entry : *parsed) {
+                    auto primitive = parse_native_primitive(entry);
+                    if (!primitive) {
+                        return std::unexpected(ManifestError{
+                            ManifestError::Code::InvalidValue,
+                            "[native].primitives entry must be \"name/arity\" or \"name/arity+\": \""
+                                + entry + "\"",
+                            line_no,
+                        });
+                    }
+                    native.primitives.push_back(std::move(*primitive));
+                }
+                saw_native_primitives = true;
             } else if (key == "entry") {
                 if (saw_native_entry) {
                     return std::unexpected(ManifestError{
@@ -1196,6 +1292,13 @@ std::string write_manifest(const Manifest& manifest) {
         out << "abi = \"" << escape_string(normalized.native->abi) << "\"\n";
         out << "id = \"" << escape_string(normalized.native->id) << "\"\n";
         out << "entry = \"" << escape_string(normalized.native->entry) << "\"\n";
+        if (!normalized.native->primitives.empty()) {
+            out << "primitives = [\n";
+            for (const auto& primitive : normalized.native->primitives) {
+                out << "  \"" << escape_string(render_native_primitive(primitive)) << "\",\n";
+            }
+            out << "]\n";
+        }
         for (std::size_t i = 0; i < normalized.native->targets.size(); ++i) {
             out << "\n" << render_native_target(normalized.native->targets[i]);
             if (i + 1u != normalized.native->targets.size()) {

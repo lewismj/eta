@@ -32,6 +32,7 @@ static void print_usage(const char* prog) {
               << "                      Current working directory is searched first.\n"
               << "                      Falls back to ETA_MODULE_PATH environment variable.\n"
               << "  --strict-shadows    Fail when a module resolves to multiple files.\n"
+              << "  --progress          Report each module as it loads, with timings, on stderr.\n"
               << "  --mailbox <url>     nng endpoint to dial on startup (spawned child mode).\n"
               << "                      The child dials this endpoint to connect to the parent.\n"
               << "  --prof [sample|trace] Enable runtime profiling (default: sample).\n"
@@ -57,6 +58,7 @@ int main(int argc, char* argv[]) {
     std::optional<fs::path> profiler_out_path;
     bool disasm_mode = false;
     bool strict_shadows = false;
+    bool load_progress = false;
     bool parsing_program_args = false;
 
     /// Parse CLI arguments
@@ -85,6 +87,11 @@ int main(int argc, char* argv[]) {
 
         if (arg == "--strict-shadows") {
             strict_shadows = true;
+            continue;
+        }
+
+        if (arg == "--progress") {
+            load_progress = true;
             continue;
         }
 
@@ -280,6 +287,7 @@ int main(int argc, char* argv[]) {
     const std::size_t heap_bytes =
         eta::session::Driver::parse_heap_env_var("ETA_HEAP_SOFT_LIMIT");
     eta::session::Driver driver(std::move(resolver), heap_bytes, self_path, std::move(program_args));
+    if (load_progress) driver.set_load_progress(true);
 
     auto resolve = driver.file_resolver();
     /// Detect .etac extension for pre-compiled bytecode.

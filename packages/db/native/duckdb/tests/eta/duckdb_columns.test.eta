@@ -1,0 +1,98 @@
+;;; duckdb_columns.test.eta -- duckdb:query-columns: results by column.
+;;;
+;;; Expected values are the SQL literals themselves, and DuckDB's own text
+;;; for the types read as text (a DATE casts to "2024-01-31").
+
+(module db.duckdb.tests.columns
+  (import std.test)
+  (import db.duckdb)
+  (begin
+
+    ;; (name type values) of column `name`, or #f.
+    (defun column (cols name)
+      (cond ((null? cols) #f)
+            ((equal? (car (car cols)) name) (car cols))
+            (else (column (cdr cols) name))))
+
+    (defun column-type (cols name) (car (cdr (column cols name))))
+    (defun column-values (cols name) (car (cdr (cdr (column cols name)))))
+
+    (define suite
+      (make-group
+        "db.duckdb columns"
+        (list
+          (make-test "every type: numbers as doubles, text as strings, NULL as #f"
+            (lambda ()
+              (let ((conn (duckdb:open ":memory:")))
+                (duckdb:exec conn "create type mood as enum ('sad', 'happy')")
+                (duckdb:exec conn
+                  "create table t (i integer, b bigint, d double, m decimal(10,2), s varchar, ok boolean, day date, at timestamp, feel mood, h hugeint)")
+                (duckdb:exec conn
+                  "insert into t values (1, 10000000000, 0.5, 12.34, 'x', true, '2024-01-31', '2024-01-31 12:30:00', 'happy', 12345678901234567890), (null, null, null, null, null, null, null, null, null, null), (-3, -1, 2.25, -0.5, 'y|z', false, '1999-12-31', '1999-12-31 23:59:59', 'sad', -1)")
+                (let ((cols (duckdb:query-columns conn "select * from t")))
+                  (assert-equal '("i" "b" "d" "m" "s" "ok" "day" "at" "feel" "h") (map car cols))
+                  (assert-equal "INTEGER" (column-type cols "i"))
+                  (assert-equal "DECIMAL" (column-type cols "m"))
+                  (assert-equal "DATE" (column-type cols "day"))
+                  (assert-equal "ENUM" (column-type cols "feel"))
+                  (assert-equal (vector 1.0 #f -3.0) (column-values cols "i"))
+                  (assert-equal (vector 10000000000.0 #f -1.0) (column-values cols "b"))
+                  (assert-equal (vector 0.5 #f 2.25) (column-values cols "d"))
+                  (assert-approx-equal 12.34 (vector-ref (column-values cols "m") 0) 1e-12)
+                  (assert-equal -0.5 (vector-ref (column-values cols "m") 2))
+                  (assert-equal (vector "x" #f "y|z") (column-values cols "s"))
+                  (assert-equal (vector 1.0 #f 0.0) (column-values cols "ok"))
+                  (assert-equal (vector "2024-01-31" #f "1999-12-31") (column-values cols "day"))
+                  (assert-equal (vector "2024-01-31 12:30:00" #f "1999-12-31 23:59:59") (column-values cols "at"))
+                  (assert-equal (vector "happy" #f "sad") (column-values cols "feel"))
+                  (assert-approx-equal 1.2345678901234567e19 (vector-ref (column-values cols "h") 0) 1e4)
+                  (assert-equal -1.0 (vector-ref (column-values cols "h") 2)))
+                (duckdb:close! conn))))
+
+          (make-test "parameters, a trailing semicolon, and no rows"
+            (lambda ()
+              (let ((conn (duckdb:open ":memory:")))
+                (let ((cols (duckdb:query-columns conn "select ?::integer + 1 as n, ?::date as day;" '(41 "2020-02-29"))))
+                  (assert-equal (vector 42.0) (column-values cols "n"))
+                  (assert-equal (vector "2020-02-29") (column-values cols "day")))
+                (let ((cols (duckdb:query-columns conn "select 1 as a where false")))
+                  (assert-equal (vector) (column-values cols "a")))
+                (duckdb:close! conn))))
+
+          (make-test "a million rows over many chunks"
+            (lambda ()
+              (let* ((conn (duckdb:open ":memory:"))
+                     (cols (duckdb:query-columns conn "select range as k, range % 2 = 0 as even from range(1000000)"))
+                     (k (column-values cols "k"))
+                     (even (column-values cols "even")))
+                (assert-equal "BIGINT" (column-type cols "k"))
+                (assert-equal 1000000 (vector-length k))
+                (assert-equal 0.0 (vector-ref k 0))
+                (assert-equal 999999.0 (vector-ref k 999999))
+                (assert-equal 1.0 (vector-ref even 2048))
+                (assert-equal 0.0 (vector-ref even 2049))
+                ;; 0 + 1 + ... + 999999
+                (assert-equal 499999500000.0
+                              (let loop ((i 0) (acc 0.0))
+                                (if (= i 1000000) acc (loop (+ i 1) (+ acc (vector-ref k i))))))
+                (duckdb:close! conn))))
+
+          (make-test "strings across chunks, long and short"
+            (lambda ()
+              (let* ((conn (duckdb:open ":memory:"))
+                     (cols (duckdb:query-columns conn "select 'row-' || range || repeat('-', (range % 20)::integer) as s from range(5000)"))
+                     (s (column-values cols "s")))
+                (assert-equal 5000 (vector-length s))
+                (assert-equal "row-0" (vector-ref s 0))
+                (assert-equal "row-4999-------------------" (vector-ref s 4999))
+                (duckdb:close! conn))))
+
+          (make-test "SQL errors are raised with the operation's name"
+            (lambda ()
+              (let* ((conn (duckdb:open ":memory:"))
+                     (payload (catch 'runtime.error (duckdb:query-columns conn "select * from no_such_table"))))
+                (assert-equal 'runtime-error (car payload))
+                (assert-true (string? (duckdb:last-error conn)))
+                (duckdb:close! conn)))))))
+
+    (print-tap (run suite))))

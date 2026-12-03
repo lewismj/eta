@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <optional>
@@ -43,6 +44,20 @@ struct ManifestNativeTarget {
 };
 
 /**
+ * @brief One primitive a sidecar declares in `[native].primitives`.
+ *
+ * Written `"name/arity"`, or `"name/arity+"` when the primitive also takes
+ * rest arguments. A package that declares its primitives is loaded lazily:
+ * the runtime reserves these names at startup and loads the library on the
+ * first call to one of them.
+ */
+struct ManifestNativePrimitive {
+    std::string name;
+    std::uint32_t arity{0};
+    bool has_rest{false};
+};
+
+/**
  * @brief Native sidecar metadata declared by `[native]`.
  */
 struct ManifestNative {
@@ -51,7 +66,19 @@ struct ManifestNative {
     std::string id;
     std::string entry;
     std::vector<ManifestNativeTarget> targets;
+    /// Declared primitives; empty when the package does not declare them.
+    std::vector<ManifestNativePrimitive> primitives;
 };
+
+/**
+ * @brief Parse one `[native].primitives` entry (`"name/arity"` or `"name/arity+"`).
+ */
+[[nodiscard]] std::optional<ManifestNativePrimitive> parse_native_primitive(std::string_view text);
+
+/**
+ * @brief Render one primitive as its `[native].primitives` entry.
+ */
+[[nodiscard]] std::string render_native_primitive(const ManifestNativePrimitive& primitive);
 
 /**
  * @brief Parsed package manifest (`eta.toml`) fields.

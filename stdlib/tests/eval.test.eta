@@ -32,6 +32,31 @@
             (lambda () (let ((x 100)) (let ((f (lambda (x) (eval 'x)))) (assert-equal 7 (f 7))))))
           (make-test "nested eval succeeds" (lambda () (assert-equal 15 (eval '(eval '(+ 10 5))))))
           (make-test
+            "string->datum reads one datum, unevaluated"
+            (lambda ()
+              (assert-equal '(+ 1 2) (string->datum "(+ 1 2)"))
+              (assert-equal 'x (string->datum "  x ; a comment"))
+              (assert-equal "hi" (string->datum "\"hi\""))
+              (assert-equal 2.5 (string->datum "2.5"))
+              (assert-equal ''a (string->datum "'a"))))
+          (make-test
+            "string->datum then eval runs code from text"
+            (lambda () (let ((x 4)) (assert-equal 9 (eval (string->datum "(+ x 5)"))))))
+          (make-test
+            "string->datums reads every datum as a list"
+            (lambda ()
+              (assert-equal '((a b) c 4) (string->datums "(a b) c 4"))
+              (assert-equal '() (string->datums "  ; only a comment"))
+              (assert-equal '((<- (forbid ?a ?b) (tier ?a ?t))) (string->datums "(<- (forbid ?a ?b) (tier ?a ?t))"))))
+          (make-test
+            "string->datum refuses no datum, several, and malformed text"
+            (lambda ()
+              (assert-equal 'runtime.user-error (payload-tag (catch 'runtime.user-error (string->datum ""))))
+              (assert-equal 'runtime.user-error (payload-tag (catch 'runtime.user-error (string->datum "a b"))))
+              (assert-equal 'runtime.user-error (payload-tag (catch 'runtime.user-error (string->datum "(+ 1"))))
+              (assert-equal 'runtime.user-error (payload-tag (catch 'runtime.user-error (string->datums "(a))"))))
+              (assert-equal 'runtime.type-error (payload-tag (catch 'runtime.type-error (string->datum 42))))))
+          (make-test
             "runtime tag is preserved"
             (lambda ()
               (let ((p (catch 'runtime.type-error (eval '(car 1)))))

@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -133,6 +134,27 @@ public:
     std::expected<void, SidecarLoaderError> load(const ResolvedNativeSidecar& sidecar);
 
     /**
+     * @brief Load one sidecar on demand, bound to @p runtime_context.
+     *
+     * As load(), but the entrypoint runs with @p runtime_context (the runtime
+     * whose first call triggered the load) and the symbols it registered for
+     * that runtime are returned. The library is marked lazy: bind_loaded()
+     * skips it, because other runtimes bind it on their own first call
+     * through bind_extension().
+     */
+    std::expected<std::vector<ExtensionSymbolDescriptor>, SidecarLoaderError>
+    load_lazy(const ResolvedNativeSidecar& sidecar, void* runtime_context);
+
+    /**
+     * @brief Run one loaded sidecar's entrypoint again for another runtime.
+     *
+     * Returns the symbols it registered for @p runtime_context. The registry
+     * is not changed.
+     */
+    [[nodiscard]] std::expected<std::vector<ExtensionSymbolDescriptor>, SidecarLoaderError>
+    bind_extension(std::string_view extension_id, void* runtime_context) const;
+
+    /**
      * @brief Run every loaded sidecar's entrypoint again for another runtime.
      *
      * A sidecar's primitives are bound to the runtime (heap, intern table,
@@ -147,6 +169,11 @@ public:
     bind_loaded(void* runtime_context) const;
 
     /**
+     * @brief Whether a sidecar with extension id @p extension_id is loaded.
+     */
+    [[nodiscard]] bool has_extension(std::string_view extension_id) const noexcept;
+
+    /**
      * @brief Return number of libraries currently retained by the loader.
      */
     [[nodiscard]] std::size_t loaded_library_count() const noexcept;
@@ -158,6 +185,16 @@ public:
 
 private:
     struct LoadedLibrary;
+
+    std::expected<void, SidecarLoaderError> load_impl(
+        const ResolvedNativeSidecar& sidecar,
+        void* runtime_context,
+        bool lazy,
+        std::vector<ExtensionSymbolDescriptor>* out_symbols);
+
+    [[nodiscard]] std::expected<BoundSidecarExtension, SidecarLoaderError> bind_library(
+        const LoadedLibrary& library,
+        void* runtime_context) const;
 
     ExtensionRegistry& registry_;
     void* runtime_context_{nullptr};

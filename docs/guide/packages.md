@@ -122,6 +122,73 @@ Rules:
 - `kind`, `abi`, `id`, and `entry` are required.
 - Each `[[native.targets]]` row requires `triple`, relative `artifact`, and `sha256`.
 - Duplicate target triples in one package are rejected.
+- `primitives` is optional; see below.
+
+### Declared primitives: load on first call
+
+A sidecar package can list the primitives its library registers:
+
+```toml
+[native]
+kind = "sidecar"
+abi = "eta-native-v1"
+id = "eta.duckdb.sidecar"
+entry = "eta_register_duckdb_extension_v1"
+primitives = [
+  "%duckdb-open/1",        # name/arity
+  "%duckdb-query/2+",      # name/arity+ : also takes rest arguments
+]
+```
+
+Such a package loads lazily. At startup the runtime reads its manifest,
+reserves each declared name (so modules that use them compile) and loads
+nothing. The first call to one of them loads the library: it picks the
+build for this host, checks its `sha256`, runs its entrypoint, and checks
+that the library registers exactly the declared primitives. Each later call
+goes straight to the library. A program that never calls the package never
+loads it.
+
+If the library cannot be loaded, the call raises `runtime.native-unavailable`
+(caught by `runtime.error` too), with the package name in its `package`
+field and the reason in its message, for example:
+
+    native package 'eta-duckdb' could not be loaded for %duckdb-open:
+    no build for aarch64-apple-darwin (builds: x86_64-pc-windows-msvc, ...)
+
+Other reasons: a missing library file, a `sha256` mismatch, an entrypoint
+that fails, or a library whose primitives differ from the list. Every later
+call to that package gives the same error; it is not retried.
+
+The runtime looks for lazily loaded packages in three places, and the first
+copy of a package found wins:
+
+1. the project's locked dependencies (`eta.lock`);
+2. packages on the module path;
+3. the packages installed with Eta (`<install>/packages/**`). These are
+   available to every program, project or not, with no dependency declared;
+   `eta run` and `eta test` also put their `src/` folders on a project's
+   module path, after the project's own packages, so `(import db.duckdb)`
+   works anywhere.
+
+The primitives of packages installed with Eta are builtins: Eta's build
+reads the `[native].primitives` of every package under `packages/` and
+reserves those names in the builtin table (re-run CMake after changing such
+a list). So their slots are the same in every program, and compiled `.etac`
+bytecode does not depend on which packages are installed; where a package is
+missing, its builtins say so when called. Lazily loaded packages that are not
+installed with Eta (a project dependency, the module path) get extension
+slots, as eagerly loaded dependencies do.
+
+Two packages that declare the same primitive stop the program at startup,
+naming both. So does a declared name that is already a builtin (other than
+one reserved for that package) or an eagerly loaded sidecar's.
+
+Each runtime binds the library on its own first call: a spawned actor that
+calls DuckDB loads (or, if another runtime already loaded it, binds) it for
+its own VM. A sidecar that declares its primitives must therefore keep its
+state per runtime, not in one global binding.
+
+Packages that do not declare their primitives load eagerly, as below.
 
 When present, lockfile package rows may also include:
 `native_id`, `native_abi`, `native_entry`, `native_target_triple`,
@@ -131,7 +198,8 @@ triple when writing these lockfile fields.
 
 ## Runtime sidecar loading
 
-`etai`, `eta_repl`, and `etac` load sidecars before compile/run.
+`etai`, `eta_repl`, and `etac` load sidecars before compile/run, except
+those that declare their primitives (see above), which load on first call.
 
 Package context behavior:
 

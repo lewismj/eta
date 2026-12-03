@@ -55,6 +55,7 @@ the distribution and is importable with `(import <name>)`.
 | Module | Import | Description |
 | :----- | :----- | :---------- |
 | [std.logic](./logic.md) | `(import std.logic)` | Prolog/miniKanren-style goal combinators and solvers. |
+| [std.prolog](./prolog.md) | `(import std.prolog)` | Prolog text read and run on the VM's unification, with proofs. |
 | [std.freeze](./freeze.md) | `(import std.freeze)` | Attributed-variable combinators (`freeze`, `dif`). |
 | [std.clp](./clp.md) | `(import std.clp)` | CLP over integers and finite domains with labelling. |
 | [std.clpr](./clpr.md) | `(import std.clpr)` | CLP over real intervals with linear and quadratic optimisation. |
@@ -68,6 +69,7 @@ the distribution and is importable with `(import <name>)`.
 | Module | Import | Description |
 | :----- | :----- | :---------- |
 | [std.stats](./stats.md) | `(import std.stats)` | Descriptive statistics, t-tests, and OLS regression. |
+| [std.linalg](./linalg.md) | `(import std.linalg)` | Dense matrices: products, solves, inverses, Cholesky, least squares, matrix exponential (native). |
 | [std.aad](./aad.md) | `(import std.aad)` | Tape-based reverse-mode automatic differentiation. |
 | [std.torch](./torch.md) | `(import std.torch)` | libtorch tensors, modules, optimizers, and device management. *(requires `-DETA_BUILD_TORCH=ON`)* |
 
@@ -94,7 +96,8 @@ the distribution and is importable with `(import <name>)`.
 
 | Module | Import | Description |
 | :----- | :----- | :---------- |
-| [std.os](./os.md) | `(import std.os)` | Environment variables, working directory. |
+| [std.os](./os.md) | `(import std.os)` | Environment variables, working directory, Eta version. |
+| [std.digest](./digest.md) | `(import std.digest)` | SHA-256 of a string or a file (native). |
 | [std.fs](./fs.md) | `(import std.fs)` | Filesystem and path primitives. |
 | [std.process](./process.md) | `(import std.process)` | Subprocess spawn, wait, and I/O. |
 | [std.args](./args.md) | `(import std.args)` | Argparse-style command-line parser. |

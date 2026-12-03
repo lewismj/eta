@@ -1,5 +1,7 @@
 #include "eta/runtime/builtin_catalog.h"
 
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -8,6 +10,25 @@
 
 namespace eta::runtime {
 namespace {
+
+struct BundledLazyPrimitive {
+    std::string_view package;
+    std::string_view name;
+};
+
+constexpr BundledLazyPrimitive kBundledLazyPrimitives[] = {
+#define ETA_BUNDLED_LAZY_PRIMITIVE(package, name, arity, rest) {package, name},
+#include "eta/runtime/generated/bundled_lazy_primitives.inc"
+#undef ETA_BUNDLED_LAZY_PRIMITIVE
+    {"", ""}, /// keeps the array non-empty when no package declares any
+};
+
+[[nodiscard]] std::optional<std::string_view> bundled_lazy_package(std::string_view name) {
+    for (const auto& entry : kBundledLazyPrimitives) {
+        if (!entry.name.empty() && entry.name == name) return entry.package;
+    }
+    return std::nullopt;
+}
 
 [[nodiscard]] bool is_torch_builtin(std::string_view name) {
     return name.starts_with("torch/")
@@ -21,7 +42,8 @@ namespace {
         || name == "%stats-cov-matrix"
         || name == "%stats-cor-matrix"
         || name == "%stats-quantile-vec"
-        || name == "%stats-ols-multi";
+        || name == "%stats-ols-multi"
+        || name.starts_with("%linalg-");
 }
 
 [[nodiscard]] bool is_log_builtin(std::string_view name) {
@@ -65,6 +87,7 @@ namespace {
     if (is_log_builtin(name)) return "sidecar:eta-log";
     if (is_nng_builtin(name)) return "sidecar:eta-nng";
     if (is_ui_builtin(name)) return "sidecar:eta-ui";
+    if (auto package = bundled_lazy_package(name)) return "sidecar:" + std::string(*package);
     return "core";
 }
 
@@ -98,6 +121,10 @@ std::span<const BuiltinCatalogEntry> builtin_catalog() {
 
 bool builtin_is_blocking(std::string_view name) {
     return is_blocking_builtin(name);
+}
+
+std::optional<std::string_view> builtin_lazy_sidecar_package(std::string_view name) {
+    return bundled_lazy_package(name);
 }
 
 void register_builtin_specs(BuiltinEnvironment& env) {

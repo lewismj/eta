@@ -33,6 +33,9 @@ def corpus():
     result = []
     for directory in ("stdlib", "cookbook", "demo"):
         for path in sorted((ROOT / directory).rglob("*.eta")):
+            # skip package build/vendor folders (.eta/) left by eta run or eta build
+            if not path.is_file() or ".eta" in path.relative_to(ROOT).parts:
+                continue
             data = path.read_bytes()
             result.append({"path": path.relative_to(ROOT).as_posix(), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "bin": bin_for(len(data))})
     for name, data in generated().items():

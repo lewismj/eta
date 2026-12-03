@@ -1,9 +1,0 @@
-[package]
-name = "causal-factor-lab"
-version = "0.1.0"
-license = "MIT"
-
-[compatibility]
-eta = ">=0.2"
-
-[dependencies]

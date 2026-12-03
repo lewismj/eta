@@ -160,8 +160,7 @@ version requirement without a fallback TOML parser.
 
 The corpus gate covers all present `.eta` files under `stdlib`, `cookbook` and
 `demo`, supported constructs, malformed/adversarial cases and seeded arbitrary
-bytes. This working tree has no `demo` directory; the manifest records zero demo
-files. `eta_fuzz_cst` exposes the same invariants to Clang/libFuzzer; MSVC runs
+bytes. Package build folders (`.eta/`) are skipped. `eta_fuzz_cst` exposes the same invariants to Clang/libFuzzer; MSVC runs
 the deterministic property suite.
 
 [Manifest](benchmarks/tooling_manifest.json) freezes every corpus hash, generated
@@ -173,7 +172,11 @@ timings. Formatter/rule baselines begin in Phases 1/2; different hardware is inf
 For operations below the Windows timer's resolution, a zero median is recorded
 explicitly and throughput is null rather than an invented finite measurement.
 
+The manifest is not a ctest: it changes with every corpus edit, so refresh it
+(`--freeze`) before recording a baseline, and `--check` it when comparing runs.
+
 ```powershell
+python scripts/tooling_benchmark.py --freeze
 python scripts/tooling_benchmark.py --check
 python scripts/tooling_benchmark.py --record out/msvc-release/eta/qa/bench/eta_reader_bench.exe
 ```

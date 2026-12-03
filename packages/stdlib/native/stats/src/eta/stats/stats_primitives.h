@@ -36,6 +36,8 @@
 #include <eta/runtime/stats_extract.h>
 #include <eta/runtime/vm/vm.h>
 
+#include "eta/stats/linalg_primitives.h"
+
 namespace eta::stats_bindings {
 
 using namespace eta::runtime;
@@ -479,6 +481,9 @@ inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
         auto l1 = make_cons(heap, *p1, *l2);    if (!l1) return std::unexpected(l1.error());
         return *l1;
     });
+
+    /// std.linalg (linalg_primitives.h); after %stats-ols-multi.
+    linalg_bindings::register_linalg_primitives(env, heap);
 }
 
 

@@ -168,6 +168,9 @@ BOOST_AUTO_TEST_CASE(registers_expected_builtins) {
     BOOST_TEST(env.lookup("temp-directory").has_value());
     BOOST_TEST(env.lookup("file-modification-time").has_value());
     BOOST_TEST(env.lookup("file-size").has_value());
+    BOOST_TEST(env.lookup("%sha256-string").has_value());
+    BOOST_TEST(env.lookup("%sha256-file").has_value());
+    BOOST_TEST(env.lookup("%eta-version").has_value());
 }
 
 BOOST_AUTO_TEST_CASE(environment_and_arguments_primitives_work) {
@@ -311,12 +314,43 @@ BOOST_AUTO_TEST_CASE(filesystem_metadata_primitives_work) {
     BOOST_REQUIRE(mtime_num.is_valid());
     BOOST_TEST(mtime_num.is_fixnum());
 
+    /// The file now holds "eta": its digest, and the same digest of the string.
+    const std::string eta_sha256 = "6397a1438f96981870ce46cd37da25e40f24a8e3dedf8a8e1b0c0f92d4836afd";
+    auto file_digest = call_builtin(env, "%sha256-file", {*temp_file_val});
+    BOOST_REQUIRE(file_digest.has_value());
+    auto eta_text = make_string(heap, intern_table, "eta");
+    BOOST_REQUIRE(eta_text.has_value());
+    auto text_digest = call_builtin(env, "%sha256-string", {*eta_text});
+    BOOST_REQUIRE(text_digest.has_value());
+    BOOST_TEST(decode_string(intern_table, *file_digest) == eta_sha256);
+    BOOST_TEST(decode_string(intern_table, *text_digest) == eta_sha256);
+
     auto delete_res = call_builtin(env, "delete-file", {*temp_file_val});
     BOOST_REQUIRE(delete_res.has_value());
 
     auto exists_after = call_builtin(env, "file-exists?", {*temp_file_val});
     BOOST_REQUIRE(exists_after.has_value());
     BOOST_TEST(*exists_after == False);
+}
+
+BOOST_AUTO_TEST_CASE(sha256_and_version_primitives) {
+    /// FIPS 180-2 example: SHA-256("abc").
+    auto abc = make_string(heap, intern_table, "abc");
+    BOOST_REQUIRE(abc.has_value());
+    auto digest = call_builtin(env, "%sha256-string", {*abc});
+    BOOST_REQUIRE(digest.has_value());
+    BOOST_TEST(decode_string(intern_table, *digest)
+               == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    auto missing = make_string(heap, intern_table, "no-such-file-for-sha256.bin");
+    BOOST_REQUIRE(missing.has_value());
+    auto none = call_builtin(env, "%sha256-file", {*missing});
+    BOOST_REQUIRE(none.has_value());
+    BOOST_TEST(*none == False);
+
+    auto version = call_builtin(env, "%eta-version", {});
+    BOOST_REQUIRE(version.has_value());
+    BOOST_TEST(!decode_string(intern_table, *version).empty());
 }
 
 BOOST_AUTO_TEST_CASE(exit_rejects_non_numeric_non_boolean_status) {

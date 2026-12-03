@@ -535,3 +535,313 @@ BOOST_AUTO_TEST_CASE(package_sidecar_loading_reports_duplicate_extension_conflic
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+namespace {
+
+/**
+ * @brief An Eta install laid out as the lazy-sidecar scan expects:
+ * `<root>/stdlib`, `<root>/packages/stdlib/native`, and one sidecar package
+ * per call to add_package under `<root>/packages/`.
+ */
+struct InstallFixture {
+    fs::path root;
+    fs::path stdlib;
+    fs::path project_start;
+
+    explicit InstallFixture(const fs::path& base) {
+        root = base / "eta-install";
+        stdlib = root / "stdlib";
+        fs::create_directories(stdlib / "std");
+        fs::create_directories(root / "packages" / "stdlib" / "native");
+
+        /// A project with no lockfile: package context, nothing declared.
+        const auto app = base / "app";
+        project_start = app / "src";
+        fs::create_directories(project_start);
+        std::ofstream out(app / "eta.toml", std::ios::out | std::ios::binary | std::ios::trunc);
+        out << "[package]\nname = \"app\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\n\n"
+            << "[compatibility]\neta = \">=0.2\"\n";
+    }
+
+    void add_package(const std::string& name,
+                     const std::string& extension_id,
+                     const std::string& entry,
+                     const std::string& primitives,
+                     const std::string& triple,
+                     const fs::path& sidecar_binary,
+                     const std::string& sidecar_sha) const {
+        const auto package_root = root / "packages" / "test" / "native" / name;
+        fs::create_directories(package_root / "libs");
+        fs::create_directories(package_root / "src");
+        std::error_code ec;
+        fs::copy_file(sidecar_binary, package_root / "libs" / sidecar_binary.filename(),
+                      fs::copy_options::overwrite_existing, ec);
+        BOOST_REQUIRE_MESSAGE(!ec, "failed to copy sidecar fixture: " + ec.message());
+
+        std::ofstream out(package_root / "eta.toml", std::ios::out | std::ios::binary | std::ios::trunc);
+        BOOST_REQUIRE(out.is_open());
+        out << "[package]\nname = \"" << name << "\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\n\n"
+            << "[compatibility]\neta = \">=0.2\"\n\n"
+            << "[native]\nkind = \"sidecar\"\nabi = \"eta-native-v1\"\n"
+            << "id = \"" << extension_id << "\"\nentry = \"" << entry << "\"\n"
+            << "primitives = [\n" << primitives << "]\n\n"
+            << "[[native.targets]]\ntriple = \"" << triple << "\"\n"
+            << "artifact = \"libs/" << sidecar_binary.filename().generic_string() << "\"\n"
+            << "sha256 = \"" << sidecar_sha << "\"\n";
+    }
+};
+
+constexpr const char* kTestPrimitives = "  \"native.test.add/2\",\n  \"native.test.rest/1+\",\n";
+
+[[nodiscard]] const HostRecorder::ExtensionRegistration* find_registration(const HostRecorder& host,
+                                                                          std::string_view name) {
+    for (const auto& r : host.extension_registrations) {
+        if (r.name == name) return &r;
+    }
+    return nullptr;
+}
+
+[[nodiscard]] const eta::runtime::error::VMError* vm_error_of(const eta::runtime::error::RuntimeError& error) {
+    return std::get_if<eta::runtime::error::VMError>(&error);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(lazy_native_sidecar_tests)
+
+BOOST_AUTO_TEST_CASE(installed_sidecar_is_reserved_at_startup_and_loaded_on_first_call) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-lazy", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
+                        host_target_triple(), fixture_path, *fixture_sha);
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_REQUIRE_MESSAGE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""),
+                          join_lines(host.diagnostics));
+
+    /// Reserved, as the manifest declares them, but not loaded.
+    BOOST_REQUIRE_EQUAL(host.extension_registrations.size(), 2u);
+    const auto* add = find_registration(host, "native.test.add");
+    const auto* rest = find_registration(host, "native.test.rest");
+    BOOST_REQUIRE(add != nullptr);
+    BOOST_REQUIRE(rest != nullptr);
+    BOOST_TEST(add->arity == 2u);
+    BOOST_TEST(!add->has_rest);
+    BOOST_TEST(rest->arity == 1u);
+    BOOST_TEST(rest->has_rest);
+    BOOST_TEST(manager.lazy_primitive_count() == 2u);
+    BOOST_TEST(manager.loaded_sidecar_count() == 0u);
+
+    /// A second startup call (another module file) reserves nothing more.
+    BOOST_REQUIRE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+    BOOST_TEST(host.extension_registrations.size() == 2u);
+
+    /// The first call loads the library once; later calls, to either primitive, reuse it.
+    const auto first = add->func({});
+    BOOST_TEST(first.has_value());
+    BOOST_TEST(manager.loaded_sidecar_count() == 1u);
+    BOOST_TEST(rest->func({}).has_value());
+    BOOST_TEST(add->func({}).has_value());
+    BOOST_TEST(manager.loaded_sidecar_count() == 1u);
+}
+
+BOOST_AUTO_TEST_CASE(another_runtime_binds_a_lazy_sidecar_on_its_own_first_call) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-lazy", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
+                        host_target_triple(), fixture_path, *fixture_sha);
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_REQUIRE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+
+    /// An actor's VM gets its own stubs, in the same order, before anything loads.
+    int child_runtime = 0;
+    auto child = manager.make_lazy_primitives(&child_runtime);
+    BOOST_REQUIRE_EQUAL(child.size(), 2u);
+    BOOST_TEST(child[0].name == host.extension_registrations[0].name);
+    BOOST_TEST(child[1].name == host.extension_registrations[1].name);
+    BOOST_TEST(manager.loaded_sidecar_count() == 0u);
+
+    /// The child's first call loads the library; the main runtime's binds it, without loading again.
+    BOOST_TEST(child[0].func({}).has_value());
+    BOOST_TEST(manager.loaded_sidecar_count() == 1u);
+    BOOST_TEST(host.extension_registrations[0].func({}).has_value());
+    BOOST_TEST(manager.loaded_sidecar_count() == 1u);
+
+    /// Eagerly bound sidecars, which actors get up front, do not include it.
+    const auto eager = manager.bind_loaded_sidecars(&child_runtime);
+    BOOST_REQUIRE(eager.has_value());
+    BOOST_TEST(eager->empty());
+}
+
+BOOST_AUTO_TEST_CASE(a_sidecar_that_fails_to_load_fails_each_call_with_the_reason) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-broken", "eta.test.sidecar", "eta_register_extension_fail", kTestPrimitives,
+                        host_target_triple(), fixture_path, *fixture_sha);
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    /// Startup does not load it, so startup succeeds.
+    BOOST_REQUIRE_MESSAGE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""),
+                          join_lines(host.diagnostics));
+    const auto* add = find_registration(host, "native.test.add");
+    const auto* rest = find_registration(host, "native.test.rest");
+    BOOST_REQUIRE(add != nullptr && rest != nullptr);
+
+    for (int round = 0; round < 2; ++round) {
+        const auto result = (round == 0 ? add : rest)->func({});
+        BOOST_REQUIRE(!result.has_value());
+        const auto* error = vm_error_of(result.error());
+        BOOST_REQUIRE(error != nullptr);
+        BOOST_TEST(error->tag_override == "runtime.native-unavailable");
+        BOOST_TEST(error->message.find("native package 'eta-broken' could not be loaded for "
+                                       + std::string(round == 0 ? "native.test.add" : "native.test.rest"))
+                   != std::string::npos);
+        BOOST_TEST(error->message.find("intentional sidecar failure") != std::string::npos);
+        BOOST_REQUIRE_EQUAL(error->fields.size(), 1u);
+        BOOST_TEST(error->fields[0].key == "package");
+    }
+    BOOST_TEST(manager.loaded_sidecar_count() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(a_library_that_disagrees_with_its_manifest_is_refused) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    /// The library registers native.test.add/2 and native.test.rest/1+.
+    install.add_package("eta-mismatch", "eta.test.sidecar", "eta_register_extension_v1",
+                        "  \"native.test.add/3\",\n  \"native.test.gone/0\",\n",
+                        host_target_triple(), fixture_path, *fixture_sha);
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_REQUIRE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+    const auto* add = find_registration(host, "native.test.add");
+    BOOST_REQUIRE(add != nullptr);
+
+    const auto result = add->func({});
+    BOOST_REQUIRE(!result.has_value());
+    const auto* error = vm_error_of(result.error());
+    BOOST_REQUIRE(error != nullptr);
+    BOOST_TEST(error->message.find("does not match [native].primitives") != std::string::npos);
+    BOOST_TEST(error->message.find("declared but not registered: native.test.gone") != std::string::npos);
+    BOOST_TEST(error->message.find("registered but not declared: native.test.rest") != std::string::npos);
+    BOOST_TEST(error->message.find("native.test.add (declared native.test.add/3, registered native.test.add/2)")
+               != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(a_sidecar_with_no_build_for_this_host_says_so_at_the_call) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-elsewhere", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
+                        "riscv64-unknown-elsewhere", fixture_path, *fixture_sha);
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_REQUIRE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+    const auto* add = find_registration(host, "native.test.add");
+    BOOST_REQUIRE(add != nullptr);
+
+    const auto result = add->func({});
+    BOOST_REQUIRE(!result.has_value());
+    const auto* error = vm_error_of(result.error());
+    BOOST_REQUIRE(error != nullptr);
+    BOOST_TEST(error->message.find("no build for " + host_target_triple()) != std::string::npos);
+    BOOST_TEST(error->message.find("riscv64-unknown-elsewhere") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(a_wrong_checksum_is_reported_at_the_call) {
+    const auto fixture_path = sidecar_fixture_path();
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-tampered", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
+                        host_target_triple(), fixture_path,
+                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_REQUIRE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+    const auto* add = find_registration(host, "native.test.add");
+    BOOST_REQUIRE(add != nullptr);
+
+    const auto result = add->func({});
+    BOOST_REQUIRE(!result.has_value());
+    const auto* error = vm_error_of(result.error());
+    BOOST_REQUIRE(error != nullptr);
+    BOOST_TEST(error->message.find("checksum mismatch") != std::string::npos);
+    BOOST_TEST(manager.loaded_sidecar_count() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(two_packages_declaring_one_primitive_stop_startup) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-first", "eta.test.first", "eta_register_extension_v1", kTestPrimitives,
+                        host_target_triple(), fixture_path, *fixture_sha);
+    install.add_package("eta-second", "eta.test.second", "eta_register_extension_v1",
+                        "  \"native.test.add/2\",\n", host_target_triple(), fixture_path, *fixture_sha);
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_TEST(!manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+    BOOST_TEST(host.extension_registrations.empty());
+    const auto diagnostics = join_lines(host.diagnostics);
+    BOOST_TEST(diagnostics.find("native primitive 'native.test.add' is declared by both 'eta-first' and 'eta-second'")
+               != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(a_folder_that_is_not_an_eta_install_is_not_scanned) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-lazy", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
+                        host_target_triple(), fixture_path, *fixture_sha);
+    /// Without packages/stdlib/native it is just a folder with a packages/ in it.
+    fs::remove_all(install.root / "packages" / "stdlib");
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_REQUIRE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+    BOOST_TEST(host.extension_registrations.empty());
+    BOOST_TEST(manager.lazy_primitive_count() == 0u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+

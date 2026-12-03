@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -173,6 +174,10 @@ public:
 
     bool clear_module_cache(const std::string& module_name);
 
+    /// Report each imported module as it finishes loading, on stderr, with
+    /// the time since this call (`etai --progress`, which `eta run` passes).
+    void set_load_progress(bool on);
+
     bool run_source_impl(Host& host,
                          const std::string& source,
                          uint32_t file_id,
@@ -221,6 +226,8 @@ private:
     std::unordered_set<std::string> loaded_files_;
     std::unordered_set<std::string> indexed_source_files_;
     std::unordered_set<std::string> loading_modules_;
+    bool load_progress_{false};
+    std::chrono::steady_clock::time_point load_progress_start_{};
     std::unordered_map<uint32_t, std::string> global_names_;
     std::unordered_map<std::string, RuntimeModuleInfo> runtime_module_info_;
     std::unordered_map<std::string, CompiledModuleLinkInfo> compiled_link_modules_;

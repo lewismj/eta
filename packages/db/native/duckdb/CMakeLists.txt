@@ -181,6 +181,37 @@ target_link_libraries(eta_duckdb PRIVATE
     ${ETA_DUCKDB_STATIC_LOADER_TARGET}
     ${ETA_DUCKDB_CORE_TARGET}
 )
+# The host's target triple, as eta.toml's [[native.targets]] name it.
+if(WIN32)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^[Aa][Rr][Mm]64|aarch64")
+        set(ETA_DUCKDB_HOST_TRIPLE "aarch64-pc-windows-msvc")
+    else()
+        set(ETA_DUCKDB_HOST_TRIPLE "x86_64-pc-windows-msvc")
+    endif()
+elseif(APPLE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+        set(ETA_DUCKDB_HOST_TRIPLE "aarch64-apple-darwin")
+    else()
+        set(ETA_DUCKDB_HOST_TRIPLE "x86_64-apple-darwin")
+    endif()
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    set(ETA_DUCKDB_HOST_TRIPLE "aarch64-unknown-linux-gnu")
+else()
+    set(ETA_DUCKDB_HOST_TRIPLE "x86_64-unknown-linux-gnu")
+endif()
+
+# Record the new library's SHA-256 in eta.toml after every link. The library
+# is built straight into libs/<arch>/, and Eta checks this hash before it
+# loads the sidecar, so a stale hash makes the first DuckDB call fail.
+add_custom_command(TARGET eta_duckdb POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+        -DPACKAGE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSIDECAR_BINARY=$<TARGET_FILE:eta_duckdb>
+        -DHOST_TARGET_TRIPLE=${ETA_DUCKDB_HOST_TRIPLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageDuckDBSidecar.cmake
+    VERBATIM
+)
+
 if(ETA_DUCKDB_NEEDS_RUNTIME_DLL_COPY)
     add_custom_command(TARGET eta_duckdb POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -252,24 +283,6 @@ if(ETA_DUCKDB_ENABLE_TESTS)
         if(NOT IS_DIRECTORY "${ETA_STDLIB_DIR}")
             message(FATAL_ERROR "ETA_STDLIB_DIR does not exist: ${ETA_STDLIB_DIR}")
         endif()
-        if(WIN32)
-            if(CMAKE_SYSTEM_PROCESSOR MATCHES "^[Aa][Rr][Mm]64|aarch64")
-                set(ETA_DUCKDB_HOST_TRIPLE "aarch64-pc-windows-msvc")
-            else()
-                set(ETA_DUCKDB_HOST_TRIPLE "x86_64-pc-windows-msvc")
-            endif()
-        elseif(APPLE)
-            if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
-                set(ETA_DUCKDB_HOST_TRIPLE "aarch64-apple-darwin")
-            else()
-                set(ETA_DUCKDB_HOST_TRIPLE "x86_64-apple-darwin")
-            endif()
-        elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
-            set(ETA_DUCKDB_HOST_TRIPLE "aarch64-unknown-linux-gnu")
-        else()
-            set(ETA_DUCKDB_HOST_TRIPLE "x86_64-unknown-linux-gnu")
-        endif()
-
         add_test(
             NAME eta_duckdb_eta_smoke
             COMMAND ${CMAKE_COMMAND}

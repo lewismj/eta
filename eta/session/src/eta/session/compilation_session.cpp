@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <sstream>
 #include <utility>
 
@@ -198,6 +199,11 @@ void CompilationSession::unmark_executed_modules(
     for (const auto& module_name : module_names) {
         executed_modules_.erase(module_name);
     }
+}
+
+void CompilationSession::set_load_progress(bool on) {
+    load_progress_ = on;
+    load_progress_start_ = std::chrono::steady_clock::now();
 }
 
 bool CompilationSession::clear_module_cache(const std::string& module_name) {
@@ -393,8 +399,21 @@ bool CompilationSession::auto_load_imports(
 
         loading_modules_.insert(mod_name);
         loaded_files_.insert(canonical);
+        const auto load_begin = std::chrono::steady_clock::now();
         const bool ok = host.run_module_file(*path);
         loading_modules_.erase(mod_name);
+        if (load_progress_ && ok) {
+            /// Inclusive of the module's own imports, and of its top-level
+            /// code; stderr so a program's output stays its own.
+            using ms = std::chrono::duration<double, std::milli>;
+            const auto now = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "[%7.2f s] %-34s %8.0f ms%s\n",
+                         ms(now - load_progress_start_).count() / 1000.0,
+                         mod_name.c_str(),
+                         ms(now - load_begin).count(),
+                         path->extension() == ".etac" ? "  (precompiled)" : "");
+            std::fflush(stderr);
+        }
 
         if (!ok) return false;
     }

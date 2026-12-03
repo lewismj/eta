@@ -158,7 +158,8 @@ int register_builtin_symbol_metadata(const EtaNativeApiV1* api, Predicate&& pred
         || name == "%stats-cov-matrix"
         || name == "%stats-cor-matrix"
         || name == "%stats-quantile-vec"
-        || name == "%stats-ols-multi";
+        || name == "%stats-ols-multi"
+        || name.rfind("%linalg-", 0u) == 0u;
 }
 
 [[nodiscard]] bool is_torch_primitive_name(const std::string_view name) {

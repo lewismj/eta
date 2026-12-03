@@ -1,5 +1,7 @@
 /// Subcommands: run, prof.
 
+#include <chrono>
+#include <iostream>
 #include <unordered_set>
 
 #include "eta/cli/cli_internal.h"
@@ -79,6 +81,10 @@ CliResult<RunOptions> parse_run_options(const std::vector<std::string>& args) {
         }
         if (arg == "--strict-shadows") {
             options.strict_shadows = true;
+            continue;
+        }
+        if (arg == "--quiet" || arg == "-q") {
+            options.quiet = true;
             continue;
         }
         if (arg == "--bin") {
@@ -207,6 +213,14 @@ CliResult<int> command_run(const char* program,
         "eta run: no eta.toml found (or pass a file path for script mode)");
     if (!targets) return std::unexpected(targets.error());
 
+    /// Progress on stderr while the program starts: resolving can copy path
+    /// dependencies, and loading compiles every module not precompiled, so
+    /// a large app is quiet for a while before its first output.
+    const auto run_begin = std::chrono::steady_clock::now();
+    if (!options.quiet) {
+        std::cerr << "eta: resolving " << targets->selected.front().manifest_path.parent_path().filename().string()
+                  << " and its dependencies..." << std::endl;
+    }
     auto state = resolve_project_state(targets->selected.front().manifest_path, false, true, true);
     if (!state) return std::unexpected("eta run: " + state.error());
 
@@ -228,7 +242,16 @@ CliResult<int> command_run(const char* program,
     auto module_entries = module_entries_from_lockfile(*state, argv0);
     const std::string module_path = join_module_path_entries(module_entries);
 
+    if (!options.quiet) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - run_begin).count();
+        std::cerr << "eta: " << state->graph.packages.size() << " package(s) resolved in " << ms
+                  << " ms; loading " << fs::relative(run_file, state->project_root).generic_string()
+                  << " (each module below, with the time since loading began; --quiet hides this)" << std::endl;
+    }
+
     std::vector<std::string> etai_args;
+    if (!options.quiet) etai_args.push_back("--progress");
     if (options.prof_mode.has_value()) {
         etai_args.push_back("--prof");
         etai_args.push_back(*options.prof_mode);

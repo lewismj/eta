@@ -134,6 +134,19 @@ with runtime metaprogramming.
 (f 3 4)                                  ; => 12
 ```
 
+Text becomes data through the same reader the compiler uses:
+`string->datum` reads the one datum in a string, `string->datums` every
+datum as a list. Nothing is evaluated; a malformed text is an error that
+gives line and column. Together with `eval` this is a console, or a rules
+editor whose rules are data:
+
+```scheme
+(string->datum "(+ 1 2)")                ; => (+ 1 2), a list
+(eval (string->datum "(+ 1 2)"))         ; => 3
+(string->datums "(a b) c 4")             ; => ((a b) c 4)
+(string->datum "(+ 1")                   ; error: ... at line 1, column 1
+```
+
 > **Deep dives:** [`syntax-and-values.md`](./guide/syntax-and-values.md),
 > [`eval`](./guide/reference/eval.md).
 
@@ -809,9 +822,8 @@ optimisers, and (when built with CUDA) device transfer.
 Eta concurrency uses PID-based actors for local workflows and NNG sockets for
 explicit transport workflows.
 
-> **Warning (Transition):**
-> Compatibility primitives remain socket-based in `std.net`, while local actor
-> code should use VM mailboxes addressed by PIDs via `std.actor`.
+Local actor code uses VM mailboxes addressed by PIDs, via `std.actor`; the
+socket-based primitives in `std.net` remain for explicit transport.
 
 ### Actor API (`std.actor`)
 

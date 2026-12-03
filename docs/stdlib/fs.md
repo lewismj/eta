@@ -16,8 +16,8 @@ Filesystem and path primitives. Re-exports of the runtime `%fs-*` built-ins.
 | `(fs:path-join a b ...)` | Join path components using the platform separator. |
 | `(fs:path-split path)` | Split into `(directory . basename)`. |
 | `(fs:path-normalize path)` | Canonicalise separators and `.`/`..` segments. |
-| `(fs:temp-file [prefix])` | Create a unique temporary file and return its path. |
-| `(fs:temp-directory [prefix])` | Create a unique temporary directory. |
+| `(fs:temp-file)` | Create a unique temporary file and return its path (no prefix argument). |
+| `(fs:temp-directory)` | Create a unique temporary directory and return its path (no prefix argument). |
 | `(fs:file-modification-time path)` | Modification time as Unix epoch seconds. |
 | `(fs:file-size path)` | Size in bytes. |
 | `(fs:module-source-path module)` | The `.eta` source of a module (`'std.causal` or `"std.causal"`) on the module path, or `#f` (not found, or installed as bytecode only). |

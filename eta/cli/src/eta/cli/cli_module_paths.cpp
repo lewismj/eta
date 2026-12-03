@@ -1,6 +1,7 @@
 /// Module path assembly, tool discovery and compile/test drivers.
 
 #include <algorithm>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <system_error>
@@ -80,10 +81,55 @@ void add_stdlib_from_ancestors(fs::path start,
     }
 }
 
+/**
+ * The source folders of the packages installed with Eta whose sidecars load
+ * on first call (they declare `[native].primitives`), such as eta-duckdb.
+ * The runtime reserves their primitives in every program, so their modules
+ * (`db.duckdb`) are importable from any project without a dependency. They
+ * come after the project's own packages, so a project that depends on its
+ * own copy gets that copy.
+ */
+void add_installed_lazy_package_sources(const fs::path& stdlib_root,
+                                        std::unordered_set<std::string>& seen,
+                                        std::vector<fs::path>& out) {
+    const auto runtime_root = stdlib_root.parent_path();
+    std::error_code ec;
+    if (!fs::is_directory(eta::util::bundled_stdlib_native_root(runtime_root), ec) || ec) return;
+    const auto packages_root = runtime_root / "packages";
+
+    std::vector<fs::path> package_roots;
+    std::function<void(const fs::path&, std::size_t)> scan;
+    scan = [&](const fs::path& dir, const std::size_t depth) {
+        std::error_code dir_ec;
+        if (fs::is_regular_file(dir / "eta.toml", dir_ec) && !dir_ec) {
+            package_roots.push_back(dir);
+            return;
+        }
+        if (depth >= 4u) return;
+        std::vector<fs::path> children;
+        dir_ec.clear();
+        for (const auto& child : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, dir_ec)) {
+            if (dir_ec) break;
+            std::error_code child_ec;
+            if (child.is_directory(child_ec) && !child_ec) children.push_back(child.path());
+        }
+        std::sort(children.begin(), children.end());
+        for (const auto& child : children) scan(child, depth + 1u);
+    };
+    scan(packages_root, 0u);
+
+    for (const auto& package_root : package_roots) {
+        auto manifest = eta::package::read_manifest(package_root / "eta.toml");
+        if (!manifest || !manifest->native.has_value() || manifest->native->primitives.empty()) continue;
+        add_unique_existing_dir(package_root / "src", seen, out);
+    }
+}
+
 void add_stdlib_module_entry(const fs::path& project_root,
                              const char* argv0,
                              std::unordered_set<std::string>& seen,
                              std::vector<fs::path>& out) {
+    const std::size_t first_new = out.size();
     add_stdlib_from_ancestors(project_root, seen, out);
 
     const auto self = resolve_self_path(argv0);
@@ -93,6 +139,11 @@ void add_stdlib_module_entry(const fs::path& project_root,
             add_unique_existing_dir(bundled, seen, out);
         }
         add_stdlib_from_ancestors(self.parent_path(), seen, out);
+    }
+
+    const std::vector<fs::path> stdlib_roots(out.begin() + static_cast<std::ptrdiff_t>(first_new), out.end());
+    for (const auto& stdlib_root : stdlib_roots) {
+        add_installed_lazy_package_sources(stdlib_root, seen, out);
     }
 }
 
@@ -391,13 +442,18 @@ CliResult<int> compile_project_sources(const char* argv0,
 
 CliResult<int> run_project_suite(const char* argv0,
                                  const ResolvedProjectState& state,
+                                 std::string_view package_name,
                                  const fs::path& suite_root,
                                  const PathCommandOptions& options) {
+    const std::string dir = suite_root.filename().string();
     std::error_code ec;
     if (!fs::is_directory(suite_root, ec) || ec) {
-        std::cout << "no suite directory: " << suite_root.string() << "\n";
+        std::cout << package_name << ": skipped (no " << dir << "/ directory)" << std::endl;
         return 0;
     }
+    // Said before the work starts: compiling and running a suite can take a
+    // while, and nothing else is printed until the first result.
+    std::cout << package_name << ": running " << dir << "/ ..." << std::endl;
 
     auto module_entries = module_entries_from_graph(state, argv0);
     const std::string module_path = join_module_path_entries(module_entries);

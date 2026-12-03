@@ -248,7 +248,7 @@ CliResult<int> command_test(const char* program,
         if (!state) return std::unexpected("eta test: " + state.error());
 
         const fs::path suite_root = state->project_root / "tests";
-        auto rc = run_project_suite(argv0, *state, suite_root, *options);
+        auto rc = run_project_suite(argv0, *state, target.name, suite_root, *options);
         if (!rc) return std::unexpected(rc.error());
         if (*rc != 0) return rc;
     }
@@ -285,7 +285,7 @@ CliResult<int> command_bench(const char* program,
         if (!state) return std::unexpected("eta bench: " + state.error());
 
         const fs::path suite_root = state->project_root / "bench";
-        auto rc = run_project_suite(argv0, *state, suite_root, *options);
+        auto rc = run_project_suite(argv0, *state, target.name, suite_root, *options);
         if (!rc) return std::unexpected(rc.error());
         if (*rc != 0) return rc;
     }

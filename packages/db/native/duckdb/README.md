@@ -1,13 +1,20 @@
 # db.duckdb
 
 DuckDB bindings for Eta - embedded OLAP SQL via a native sidecar.
-Pinned to DuckDB `v1.5.1`.
+Pinned to DuckDB `v1.5.6`.
 
 ```scheme
 (import db.duckdb)          ; core API only
 ;; — or —
 (import db.duckdb.query)    ; fluent DSL + everything from db.duckdb (superset)
 ```
+
+Installed with Eta, this package needs no dependency entry: any program,
+inside a project or not, can import it. Its sidecar loads the first time a
+DuckDB primitive is called (its `eta.toml` declares them, see
+`docs/guide/packages.md`), so programs that never use DuckDB never load it.
+Where there is no build for the host (macOS and Linux arm64 today), that
+first call raises `runtime.native-unavailable` saying so.
 
 ## Opening and closing
 
@@ -23,6 +30,7 @@ Pinned to DuckDB `v1.5.1`.
 | --- | --- |
 | `(duckdb:exec conn sql)` | Execute a DDL or DML statement. Returns `#t` on success. |
 | `(duckdb:query conn sql [params])` | Execute SQL and return rows as a list of alists. `params` is an optional list of `?` positional parameters. |
+| `(duckdb:query-columns conn sql [params])` | Execute SQL and return the result by column: a list of `(name type values)`, `values` a vector with one entry per row. Numbers are doubles, BOOLEAN 1.0/0.0, VARCHAR strings, other types (DATE, TIMESTAMP, ...) their VARCHAR text, NULL `#f`. For large tables. |
 
 Rows are normalized as alists of `(column-name . value)` pairs, where each
 `column-name` is a symbol. Parameter values support nil, booleans, numeric

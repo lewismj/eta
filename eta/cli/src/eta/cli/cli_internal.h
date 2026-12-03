@@ -37,6 +37,7 @@ struct RunOptions {
     std::optional<fs::path> prof_out;
     std::vector<std::string> program_args;
     bool strict_shadows{false};
+    bool quiet{false};  ///< no progress lines (eta run --quiet)
 };
 
 struct BuildOptions {
@@ -231,8 +232,12 @@ CliResult<int> run_with_eta_prof(const char* argv0,
 CliResult<int> compile_project_sources(const char* argv0,
                                        const ResolvedProjectState& state,
                                        const BuildOptions& options);
+/// Run the suite under suite_root (a package's tests/ or bench/) for the
+/// package named package_name. Says which package it is running before the
+/// work starts; a package without the directory is reported as skipped.
 CliResult<int> run_project_suite(const char* argv0,
                                  const ResolvedProjectState& state,
+                                 std::string_view package_name,
                                  const fs::path& suite_root,
                                  const PathCommandOptions& options);
 

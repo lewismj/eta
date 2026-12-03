@@ -124,6 +124,11 @@ public:
      */
     bool clear_module_cache(const std::string& module_name);
 
+    /// Report each imported module on stderr as it finishes loading, with
+    /// the elapsed time (`etai --progress`). Off by default; spawned
+    /// worker VMs never turn it on.
+    void set_load_progress(bool on);
+
     /**
      * @brief Read, compile and execute a .eta file.
      * @return true on success, false on error (diagnostics emitted to engine).

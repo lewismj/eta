@@ -51,8 +51,8 @@ int main() {
     int failures = 0;
 
     failures += expect_true(
-        std::strcmp(eta::duckdb_sidecar::kDuckDbUpstreamTag, "v1.5.1") == 0,
-        "duckdb upstream tag should be pinned to v1.5.1");
+        std::strcmp(eta::duckdb_sidecar::kDuckDbUpstreamTag, "v1.5.6") == 0,
+        "duckdb upstream tag should be pinned to v1.5.6");
     failures += expect_true(
         std::strcmp(eta::duckdb_sidecar::kNativeAbi, ETA_NATIVE_ABI_ID_V1) == 0,
         "native ABI should match eta-native-v1");

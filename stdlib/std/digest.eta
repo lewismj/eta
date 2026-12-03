@@ -1,0 +1,30 @@
+;;; std/digest.eta  Message digests.
+;;;
+;;;   (digest:sha256 text)        lowercase hex SHA-256 of the UTF-8 bytes
+;;;   (digest:sha256-file path)   lowercase hex SHA-256 of a file's bytes,
+;;;                               or #f when it cannot be read
+;;;
+;;; The digests are the ones `sha256sum` and `certutil -hashfile ... SHA256`
+;;; print, so a value recorded by a program can be checked by hand.
+
+(module std.digest
+  (export digest:sha256 digest:sha256-file)
+  (begin
+
+    ;;@doc (digest:sha256 text)
+    ;;@category Digest
+    ;;@module std.digest
+    ;; The SHA-256 of the UTF-8 bytes of the string `text`, as 64
+    ;; lowercase hex digits.
+    ;;@example
+    ;; (digest:sha256 "abc")
+    (defun digest:sha256 (text) (%sha256-string text))
+
+    ;;@doc (digest:sha256-file path)
+    ;;@category Digest
+    ;;@module std.digest
+    ;; The SHA-256 of the bytes of the file at `path`, as 64 lowercase hex
+    ;; digits, or #f when the file cannot be read.
+    ;;@example
+    ;; (digest:sha256-file "data.csv")
+    (defun digest:sha256-file (path) (%sha256-file path))))

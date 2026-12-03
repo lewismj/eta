@@ -22,7 +22,7 @@ inline constexpr const char* kExtensionVersion = "0.1.0";
 /**
  * @brief Upstream DuckDB release tag pinned for package development.
  */
-inline constexpr const char* kDuckDbUpstreamTag = "v1.5.1";
+inline constexpr const char* kDuckDbUpstreamTag = "v1.5.6";
 
 /**
  * @brief Native ABI identifier expected by this sidecar package.

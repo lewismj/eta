@@ -92,3 +92,5 @@ eta/qa/fuzz/corpus/*
 
 # std.ui front-end bundle (built from eta/tools/ui/frontend)
 packages/stdlib/native/ui/web/
+
+.claude/settings.local.json

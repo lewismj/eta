@@ -301,6 +301,10 @@ bool Driver::has_module(const std::string& name) const {
     return compilation_.has_module(name);
 }
 
+void Driver::set_load_progress(bool on) {
+    compilation_.set_load_progress(on);
+}
+
 bool Driver::clear_module_cache(const std::string& module_name) {
     const bool changed = compilation_.clear_module_cache(module_name);
     if (changed) {
@@ -898,6 +902,11 @@ std::expected<void, std::string> Driver::bind_sidecars_for_child(SpawnedActorSta
         }
         for (auto& primitive : *bound) {
             sidecar_funcs.insert_or_assign(std::move(primitive.name), std::move(primitive.func));
+        }
+        /// Lazily loaded sidecars: the child gets its own stubs, which load
+        /// (or bind) the sidecar on the child's first call.
+        for (auto& primitive : sidecar_manager_.make_lazy_primitives(&binding)) {
+            sidecar_funcs.try_emplace(std::move(primitive.name), std::move(primitive.func));
         }
         parent_extensions = extensions_.specs();
     }

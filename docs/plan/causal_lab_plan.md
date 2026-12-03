@@ -152,6 +152,65 @@ release needs:
   `dist/` and the release workflow already produce.
 - **E5. Release notes list stdlib API changes**, so the lab can raise
   its range on purpose.
+- **E6. Lazy native sidecars.** A program, the lab included, can use any
+  sidecar package Eta ships (`eta-duckdb`, `eta-lightgbm`, `eta-http`)
+  or depends on, with no dependency declared. A sidecar loads the first
+  time one of its primitives is called, and a failure is a clear error at
+  that call, not at startup.
+
+  Today primitives get fixed global slots before any module executes
+  (`can_register_extension_primitives`). Imports load and execute
+  depth-first, so a sidecar found when its module is imported is refused.
+  Sidecars therefore load eagerly at startup: from the lockfile in a
+  project, from the module path otherwise, plus the standard library's
+  five, whose names are reserved in `builtin_specs_seed.h`.
+  1. **Declared primitives.** A sidecar package's `eta.toml` lists its
+     primitives (name, arity, rest). The build generates the list from
+     the library, using the ABI's metadata mode (`register_primitive`
+     with a null callable, as the standard library's sidecars already
+     do). A per-package `ctest` checks that the list matches the library.
+  2. **Startup reads manifests only.** Before any module executes, the
+     session collects the sidecar packages it can see (bundled with the
+     install, the project's lockfile, the module path) and reserves a
+     stub for every declared primitive. No library is loaded. Two
+     packages declaring the same primitive stop startup with both named.
+  3. **The first call loads.** The stub asks the session's loader, through
+     a hook the session installs (as `%module-source-path` does), to:
+     - choose the build for this host and check its SHA-256;
+     - load it and register it with this runtime;
+     - check what it registers against what the manifest declared.
+
+     The stubs then forward to the real functions.
+  4. **Failures.** The call raises a catchable error naming the package
+     and the reason: "eta-lightgbm: no build for macos-arm64", a SHA-256
+     mismatch with the path, a missing dependent DLL. Later calls give
+     the same error rather than retrying.
+  5. **Per runtime.** Each runtime (each actor's VM) loads on its own
+     first call; the operating system shares the library between them.
+     A sidecar's state must be per runtime binding. `eta-duckdb` keeps
+     one global binding and closes every connection when it registers
+     again: fix that as part of B10.
+  6. **Module path.** Bundled packages' Eta sources go on a project's
+     module path (`cli_module_paths.cpp`, next to the bundled standard
+     library), so `(import db.duckdb)` and `(import ml.lightgbm)` resolve
+     inside a project.
+
+  Tests use a fake sidecar: loaded on first call and not before; a
+  failing load; a manifest that disagrees with the library; two runtimes
+  in one process.
+
+  As built: packages installed with Eta reserve their primitives as
+  builtins, generated at configure time from `packages/**/eta.toml`, not
+  as extension slots. Extension slots shift every module's globals, so
+  `.etac` bytecode would have depended on which packages were installed
+  (the stdlib artifacts went stale in the build tree). The primitive list
+  is written by hand in `eta.toml`; the check
+  at first load (step 3) is what keeps it honest, rather than a list
+  generated at build time. `eta-lightgbm` and `eta-http` stay eager until
+  they too keep their state per runtime (each holds one global binding),
+  then gain a list. Later, and outside this item, the standard library's
+  eager sidecars (log, stats, torch, nng, ui) can move to the same
+  mechanism. Torch gains most.
 
 ### How the move happens
 
@@ -209,8 +268,8 @@ wire-safe terms, run by a named handler that both sides have because
 they run the same package at the same lock hash. The lab's jobs already
 satisfy this (`model/jobs.eta`); the plan makes it the platform contract.
 
-> **Implementation status (2026-12-02): A1, A2, A3, A5, A6.1 and A7 docs
-> implemented; A4 partly. Not yet built or run.**
+> **Implementation status (2026-12-03): A1, A2, A3, A5, A6.1 and A7 docs
+> implemented; A4 partly. Built; the full `ctest` suite passes.**
 >
 > | Step | State | Where | Differs from the plan |
 > |---|---|---|---|
@@ -390,6 +449,77 @@ separation rules of section 1 and moves to the lab's repository after B1.
 Items marked **(Eta)** are done in the Eta repository and released
 before the lab uses them.
 
+> **Implementation status (2026-12-03): B0-B5 implemented** in
+> `app/causal-lab` (packages `causal-lab-core`, `causal-lab-finance`).
+> B4 was completed with DML for the interactive model (`dml-irm`,
+> cross-fitted doubly robust scores), CATE for binary treatments (the
+> DR-learner on those scores, by group of a variable in a valid
+> adjustment set, bootstrap on the pool as `cate` jobs) and the G²
+> test for discrete columns in Discovery (exact chi-square tail). These
+> are the lab's own moment-based versions of `crossfit:dml-irm`,
+> `cate:*` and `learn:ci-test:chi2`, linked from *Under the hood*.
+> B5 is the Robustness tab (`model/robust.eta`, `tabs/robustness.eta`):
+> Cinelli-Hazlett sensitivity (robustness values, contours, benchmarks,
+> and on simulated data the true latent confounders' position), E-values,
+> the four refutations as `refute`/`arms` jobs, natural bounds, and
+> Balke-Pearl bounds with a 0/1 instrument. Differs from the plan: the
+> binary Balke-Pearl LP is solved in closed form (checked against an LP
+> solver), so it does not wait for HiGHS; bounds for non-binary variables
+> stay with B8. New `vitamin-a` project (real trial data). Reference
+> values and their sources: `tests/reference/README.md`.
+> B6 is in `std.causal.learn` (Eta): real FCI (PAG, Possible-D-SEP,
+> Zhang's rules R1-R4 and R8-R10, no selection bias), GES (Gaussian BIC,
+> Insert/Delete over CPDAGs), `learn:pcmci` (PC1 + MCI; contemporaneous
+> links left unoriented, PCMCI+ later) and a real linear NOTEARS
+> (augmented Lagrangian, proximal gradient). PC's skeleton now searches
+> both ends' neighbours for separating sets. FCI uses the PAG edge list,
+> not `std.causal.admg`. Breaking: `learn:ges` takes
+> `'penalty-discount`, not alpha/CI test. The lab adopts them after the
+> next Eta release (separation rule). FCI verified against true PAGs
+> computed by brute force: identical on 700 random graphs (sound and
+> complete with an oracle); 45 of them are oracle tests in
+> `stdlib/tests/causal-fci-oracle.test.eta`, reference scripts in
+> `scripts/causal_reference/`.
+> B6.5 (2026-12-03): `learn:fci ... 'selection-bias #t` adds Zhang's
+> rules R5-R7 (R1-R4 to a fixpoint, then R5, then R6-R7 with the
+> rest). Identical to the brute-force true PAG, undirected edges
+> allowed, on 1,600 graphs with selection nodes; sound on 1,000 larger
+> ones; 40 cases plus a default check in
+> `stdlib/tests/causal-fci-selection-oracle.test.eta`. Default stays
+> off. Not yet compared with causal-learn with R5-R7 on.
+> B7: the simulator has edge forms (linear, tanh, square, sine, step),
+> noise shapes (gaussian, uniform, laplace, skewed) and logistic binary
+> variables (`model/scm.eta`; projects keep `"form"`/`"dist"`, written
+> only when not the default). A linear model (forms linear, no binary
+> variable; any noise) stays exact. Otherwise task `truth` simulates on
+> the pool (`effect` and `sample` jobs, 8 x 2500 units, common random
+> numbers across arms): do(X=1) - do(X=0) for a binary X, a unit shift
+> for a continuous one; the verdict, IDA effects and Estimation's truth
+> use it. B8 (linear algebra): `std.linalg` in Eta, Eigen-backed
+> `%linalg-*` primitives in the stats sidecar (mul, solve, inverse,
+> Cholesky, least squares, det, expm); `model/linalg.eta` and
+> `std.causal.learn` (GES, NOTEARS) use it. The lab needs the Eta
+> release that ships it. B8's matrix exponential is our own Pade
+> scaling-and-squaring (Higham 2005) on `Eigen/Dense`, so nothing from
+> Eigen's `unsupported/` tree is used. B9 (reports): Markdown and HTML
+> from one document model (`model/report.eta`: blocks, two writers, SVG
+> for the graph and the forest plots, a print stylesheet; PDF is the
+> browser's print of the HTML) and `app/report.eta` (provenance: the
+> project's SHA-256 as saved, the data file's SHA-256, `os:eta-version`,
+> the lab's version, the SHA-256 of `eta.lock`, every seed; then graph,
+> question, identification, the model's truth, knowledge, and each tab's
+> finished results via `discovery-report`, `estimation-report`,
+> `robustness-report`). No time, host or folder goes in: the same study
+> gives the same bytes (`tests/report.test.eta`). Eta side: `std.digest`
+> (`digest:sha256`, `digest:sha256-file`) and `os:eta-version`, native,
+> sharing the package loader's SHA-256 (`eta/util/sha256.h`).
+> E6 (lazy native sidecars) built and tested; `eta-duckdb` converted.
+> B10 implemented: `duckdb:query-columns` in `eta-duckdb`, and in the lab
+> every table (CSV, Parquet, an upload, a SQL query) comes in through
+> DuckDB (`model/dataset.eta`); `std.csv` is no longer used. The lab's
+> B10.3 tests are written but not yet run. Next: B8 HiGHS (separately), then
+> the open items below and the split, after user testing.
+
 ### B0. New package, shared core
 
 - Create `demo/causal-lab` as a separable Eta package (section 1):
@@ -523,6 +653,11 @@ thresholding. A lab that says FCI must run FCI.
    independence, contemporaneous links). Financial data is time series;
    this is the method that audience will ask about.
 4. Either a real NOTEARS (needs an optimiser) or drop the name.
+5. **Selection bias in FCI** (R5-R7, `'selection-bias #t`): survivorship
+   is the finance case (funds and firms that lasted). Lab side, later:
+   a Discovery toggle ("the sample may be selected"), `chart:dag`
+   circle marks for PAGs, and a survivorship example in the finance
+   plugin.
 
 CI tests and score evaluations are independent; they become pool jobs
 (Track A) for wide graphs.
@@ -552,18 +687,147 @@ Export a report (Markdown or HTML) of a project run: graph, knowledge,
 data hash, seeds, Eta version and lock hash, estimates with intervals,
 sensitivity results. Running the export again with the same inputs gives
 the same numbers; the deterministic, seeded jobs already make this
-possible.
+possible. PDF is not generated: the HTML has a print stylesheet, and the
+browser's Print -> Save as PDF gives it (PDFs embed timestamps, so they
+could not be byte-identical anyway). A one-click PDF through a headless
+browser can come later on top of the HTML if wanted.
+
+### B10. DuckDB: the lab's data layer (required)
+
+Real data is Parquet, large or messy CSVs, and panels to join, filter
+and lag before any analysis. DuckDB reads all of it, so the lab requires
+`eta-duckdb` from the start and every table comes in through it.
+`std.csv` stops being a data path.
+
+The working table stays one Eta vector per column (`model/dataset.eta`):
+analyses resample the columns and send them to the workers as Eta
+values. DuckDB produces that table; it does not replace it.
+
+1. **Eta: column-wise results in `eta-duckdb`.** Today `duckdb:query`
+   returns a list of alist rows, too slow and too large for tables of
+   this size. Add `(duckdb:query-columns conn sql [params])`, returning the
+   column names, their DuckDB types and one Eta vector per column:
+   - numeric columns as doubles, read straight from DuckDB's vectors;
+   - text as strings;
+   - SQL NULL as `#f`.
+
+   Tests cover NULLs, integers, decimals, dates and a table of 10^6 rows.
+2. **Eta: the lab can load `eta-duckdb` (E6).** The package ships with
+   Eta, so the lab does not declare it. Lazy native sidecars (E6) load it
+   on the first DuckDB call, in the lab and in any worker that needs it,
+   and turn a missing build into a clear error. Part of this step:
+   `eta-duckdb` keeps its state per runtime binding and generates its
+   primitive list. The lab checks at start that `db.duckdb` resolves and
+   says plainly if it does not.
+
+   As built: the primitive list is written by hand in `eta.toml` and
+   checked when the library first loads (E6). At start the lab opens an
+   in-memory DuckDB once (`duckdb-problem`). If that fails it prints why,
+   the Data tab says so, and the lab carries on simulating. An Eta with no
+   `db.duckdb` source at all fails at the import, and Eta's loader names
+   the module.
+3. **Lab: one loader, DuckDB.**
+   - CSV, Parquet and a SQL query all go through DuckDB. A browser upload
+     is written to a temporary file and read the same way.
+   - Column kinds come from DuckDB's types: numeric types are continuous,
+     or binary when the values are all 0/1; text is categorical.
+   - The result fills the dataset hash map as now (`'columns`, `'values`,
+     `'kinds`, `'levels`), so mapping, the missing-data policy,
+     discovery, estimation and robustness do not change.
+   - A project's `"data"` may name a file or give a query. The B9 report
+     records the query and the SHA-256 of each file it reads.
+
+   As built: `dataset-from-file` (CSV via `read_csv`, Parquet via
+   `read_parquet`), `dataset-from-text` (an upload, through a temporary
+   file) and `dataset-from-query` (relative names under the project's
+   folder via `file_search_path`). `"data"` is `{"file": ...}` or
+   `{"query": ...}`. "Each file it reads" is the files named in the
+   query's string literals, with glob patterns expanded by DuckDB. A file
+   reached any other way, for example through a view, is not hashed.
+   DuckDB renames a repeated CSV header (`a`, `a_1`), so such files now
+   load. A column of numbers stored as text is categorical unless DuckDB
+   types it as a number.
+4. **Platforms.** The Windows x64 and Linux x64 sidecars are built today.
+   macOS and Linux arm64 have no artifacts (their `sha256` in
+   `eta-duckdb`'s `eta.toml` is all zeros). Until the release pipeline
+   builds them, the lab runs on those two platforms only.
+
+Time-series discovery (`learn:pcmci`) gains the most: lags and panel
+reshaping are one SQL statement.
+
+### Review (2026-12-03): what remains
+
+Apart from HiGHS (B8) and the move to the lab's own repository, these
+are open:
+
+- **Separability check** (section 1, "How the move happens", step 2): no
+  `check-separable` script yet. It is the guard the split relies on, so
+  write it, in the lab's repository-to-be, before the split.
+- **B0 parity and the factor lab:** the value-premium story runs in the
+  lab with the finance plugin, but `demo/causal-factor-lab` is still
+  here. Remove it, with parity tests, at the split.
+- **A4:** TLS (needs mbedTLS, to be vetted), and a fingerprint taken from
+  `eta.lock` automatically rather than passed by the caller.
+- **A6.2-4:** SSH, containers, cloud.
+- **A7, lab side:** *Under the hood* shows the pool's mode and size only;
+  per-node workers, jobs, retries and up/down events from `pool:stats` and
+  `nodes` are not shown.
+- **E4 / B10.4:** release archives copy `packages/` (so `eta-duckdb`
+  ships and loads lazily), but only the Windows x64 and Linux x64
+  sidecars are built; arm64 and macOS entries are all-zero SHA-256s. The
+  lab runs on those two platforms until the pipeline builds the others.
+- **E5:** release notes now have an "Unreleased" section for this cycle
+  (including the breaking `learn:ges` change); keep it current until the
+  release is tagged.
+- **E6 follow-ups:** `eta-lightgbm` and `eta-http` stay eager until they
+  keep state per runtime; the standard library's sidecars could follow.
+- **At release:** raise the lab's `[compatibility].eta` floor to the
+  release that ships E1-E6, B6, B8's linear algebra and B10.1.
+- **B11, logic in the lab** (planned 2026-12-03, after B6.5, before
+  HiGHS):
+  1. Eta: `string->datum` / `string->datums` (text to data through the
+     reader, for the console) and `std.prolog` (Prolog text on the VM's
+     unification, with proofs, for rules and queries). Done and tested
+     2026-12-03.
+  2. Knowledge as clauses: a Rules panel, saved in the project, in
+     Prolog (`forbid(A, B) :- tier(A, TA), tier(B, TB), TA > TB.`) over
+     lab facts (`edge`, `tier`, `latent`, `column`, `kind`); derived
+     `forbid`/`require` feed CLP(B) and PC orientation.
+  3. User queries over the equivalence class with proofs, on
+     built-in predicates (`causes`, `confounded`, `adjustable`,
+     `front_door`, `effect`). Ask panel done 2026-12-03
+     (`model/ask.eta`, `tests/ask.test.eta`, `docs/logic/ask.md`):
+     `graph`, `edge`, `node`, `effect`, `truth` facts; `causes`,
+     `common_cause`, `confounded`, `always_causes`, `never_causes` rules;
+     example questions; click an answer for its proof and its graph.
+     `adjustable` and `front_door` still to come (as Eta-defined
+     predicates over std.causal).
+  4. An Eta console on the open project, its own panel on the Logic tab,
+     always on, with a worked example: a showcase, so it must be seen.
+  Layout (Logic tab): Knowledge, then Rules, on the left; the remaining
+  graphs in the middle; Ask (queries, per-graph answers, proofs) on the
+  right; the Console below. Order: `read-string`, Ask, Rules, Console.
+
+Found and fixed during this review:
+- `StageDuckDBSidecar.cmake` rewrote `eta.toml` through `file(STRINGS)`.
+  The new multi-line `primitives = [` array would have been joined into
+  one line on the next staging.
+- `duckdb-upstream-version` said v1.5.1 while v1.5.6 is built.
+- The library lacks the front-door example B1 names (smoking, tar,
+  cancer). One was added and then removed at the user's request
+  (2026-12-03): not wanted in the library.
 
 ---
 
 ## Sequencing
 
 ```
-Eta repo   E1 ─ E2 ─ E3 ─ E4                    (separation prerequisites)
+Eta repo   E1 ─ E2 ─ E3 ─ E4 ─ E6               (separation prerequisites)
            A1.5 ─ A1.1 ─ A1.2 ─ A1.3 ─ A3 ─ A5 ─ A6(1,2) ─ A4(TLS) ─ A6(3,4)
                       └─ A2 ─┘          └ A1.4
            B6, B8 (methods, native linear algebra)
-Lab        B0 ─ B1 ─ [split] ─ B2 ─ B3 ─ B4 ─ B5 ─ B7 ─ B9
+           B10.1-2 (eta-duckdb column fetch; loaded through E6)
+Lab        B0 ─ B1 ─ [split] ─ B2 ─ B3 ─ B4 ─ B5 ─ B7 ─ B9 ─ B10.3
                                          └── uses A5 for bootstrap fan-out
 ```
 

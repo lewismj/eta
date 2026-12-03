@@ -1,0 +1,121 @@
+;;; stdlib/tests/linalg.test.eta -- Tests for std.linalg
+;;;
+;;; Expected values are worked by hand (2 x 2 and 3 x 2 systems), so each
+;;; is exact up to rounding.
+
+(module linalg.tests
+  (import std.test std.linalg std.core std.collections)
+  (begin
+
+    ;;@doc (assert-vector-approx expected actual)
+    ;;@category Tests
+    ;;@module linalg.tests
+    ;; Entry-wise approximate equality of two vectors of numbers.
+    ;;@example
+    ;; (assert-vector-approx (vector 1.0) (vector 1.0))
+    (defun assert-vector-approx (expected actual)
+      (assert-equal (vector-length expected) (vector-length actual))
+      (let loop ((i 0))
+        (when (< i (vector-length expected))
+          (assert-approx-equal (vector-ref expected i) (vector-ref actual i) 1e-9)
+          (loop (+ i 1)))))
+
+    ;;@doc (assert-matrix-approx expected actual)
+    ;;@category Tests
+    ;;@module linalg.tests
+    ;; Entry-wise approximate equality of two matrices.
+    ;;@example
+    ;; (assert-matrix-approx (linalg:identity 1) (linalg:identity 1))
+    (defun assert-matrix-approx (expected actual)
+      (assert-equal (vector-length expected) (vector-length actual))
+      (let loop ((i 0))
+        (when (< i (vector-length expected))
+          (assert-vector-approx (vector-ref expected i) (vector-ref actual i))
+          (loop (+ i 1)))))
+
+    (define m22 (vector (vector 1.0 2.0) (vector 3.0 4.0)))
+
+    (define suite
+      (make-group
+        "std.linalg"
+        (list
+          (make-test
+            "construction, indexing, transpose, sub-matrix"
+            (lambda ()
+              (let ((a (linalg:matrix 2 3 0.0)))
+                (linalg:set! a 1 2 5.0)
+                (assert-equal 2 (linalg:rows a))
+                (assert-equal 3 (linalg:cols a))
+                (assert-equal 5.0 (linalg:ref a 1 2))
+                (assert-equal 5.0 (linalg:ref (linalg:transpose a) 2 1))
+                (assert-matrix-approx (vector (vector 4.0)) (linalg:sub m22 '(1) '(1)))
+                (assert-matrix-approx (vector (vector 1.0 0.0) (vector 0.0 1.0)) (linalg:identity 2)))))
+          (make-test
+            "copy is independent of the original"
+            (lambda ()
+              (let ((c (linalg:copy m22)))
+                (linalg:set! c 0 0 9.0)
+                (assert-equal 1.0 (linalg:ref m22 0 0)))))
+          (make-test
+            "product of matrices, of a matrix and a vector, of lists"
+            (lambda ()
+              (assert-matrix-approx
+                (vector (vector 19.0 22.0) (vector 43.0 50.0))
+                (linalg:mul m22 (vector (vector 5.0 6.0) (vector 7.0 8.0))))
+              (assert-vector-approx (vector 3.0 7.0) (linalg:mul m22 (vector 1.0 1.0)))
+              (assert-vector-approx (vector 3.0 7.0) (linalg:mul '((1 2) (3 4)) '(1 1)))))
+          (make-test
+            "solve: 2x + y = 3, x + 3y = 5 gives (0.8, 1.4)"
+            (lambda ()
+              (assert-vector-approx
+                (vector 0.8 1.4)
+                (linalg:solve (vector (vector 2.0 1.0) (vector 1.0 3.0)) (vector 3.0 5.0)))))
+          (make-test
+            "solve with a matrix right-hand side"
+            (lambda ()
+              (assert-matrix-approx
+                (vector (vector 0.6 -0.7) (vector -0.2 0.4))
+                (linalg:solve (vector (vector 4.0 7.0) (vector 2.0 6.0)) (linalg:identity 2)))))
+          (make-test
+            "singular systems give #f"
+            (lambda ()
+              (let ((s (vector (vector 1.0 2.0) (vector 2.0 4.0))))
+                (assert-false (linalg:solve s (vector 1.0 1.0)))
+                (assert-false (linalg:inverse s)))))
+          (make-test
+            "inverse of [[4 7] [2 6]] and determinant 10"
+            (lambda ()
+              (let ((a (vector (vector 4.0 7.0) (vector 2.0 6.0))))
+                (assert-matrix-approx (vector (vector 0.6 -0.7) (vector -0.2 0.4)) (linalg:inverse a))
+                (assert-approx-equal 10.0 (linalg:det a) 1e-9)
+                (assert-matrix-approx (linalg:identity 2) (linalg:mul a (linalg:inverse a))))))
+          (make-test
+            "Cholesky of [[4 2] [2 3]] is [[2 0] [1 sqrt 2]]; #f when not positive definite"
+            (lambda ()
+              (assert-matrix-approx
+                (vector (vector 2.0 0.0) (vector 1.0 (sqrt 2.0)))
+                (linalg:cholesky (vector (vector 4.0 2.0) (vector 2.0 3.0))))
+              (assert-false (linalg:cholesky (vector (vector 1.0 2.0) (vector 2.0 1.0))))))
+          (make-test
+            "least squares: the line through (0 1) (1 2) (2 4) is 5/6 + 1.5 x"
+            (lambda ()
+              (assert-vector-approx
+                (vector (/ 5.0 6.0) 1.5)
+                (linalg:lstsq (vector (vector 1.0 0.0) (vector 1.0 1.0) (vector 1.0 2.0)) (vector 1.0 2.0 4.0)))))
+          (make-test
+            "matrix exponential: zero, nilpotent and diagonal"
+            (lambda ()
+              (assert-matrix-approx (linalg:identity 2) (linalg:expm (linalg:matrix 2 2 0.0)))
+              (assert-matrix-approx
+                (vector (vector 1.0 1.0) (vector 0.0 1.0))
+                (linalg:expm (vector (vector 0.0 1.0) (vector 0.0 0.0))))
+              (assert-matrix-approx
+                (vector (vector (exp 1.0) 0.0) (vector 0.0 (exp 2.0)))
+                (linalg:expm (vector (vector 1.0 0.0) (vector 0.0 2.0))))))
+          (make-test
+            "empty matrices"
+            (lambda ()
+              (assert-equal 0 (linalg:rows (linalg:inverse (vector))))
+              (assert-approx-equal 1.0 (linalg:det (vector)) 1e-12))))))
+
+    (print-tap (run suite))))

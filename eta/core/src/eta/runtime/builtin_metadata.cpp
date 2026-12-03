@@ -137,6 +137,8 @@ namespace {
     if (name == "display") return "(display obj [port])";
     if (name == "write") return "(write obj [port])";
     if (name == "newline") return "(newline [port])";
+    if (name == "string->datum") return "(string->datum text)";
+    if (name == "string->datums") return "(string->datums text)";
     if (name == "error") return "(error message irritant ...)";
     if (name == "nng-socket") return "(nng-socket type-symbol)";
     if (name == "send!") return "(send! sock value [flag])";
@@ -180,6 +182,8 @@ namespace {
     if (name == "display") return "Write a human-readable representation to a port.";
     if (name == "write") return "Write a machine-readable representation to a port.";
     if (name == "newline") return "Write a newline to a port.";
+    if (name == "string->datum") return "Read the one datum in a string, unevaluated.";
+    if (name == "string->datums") return "Read every datum in a string, as a list, unevaluated.";
     if (name == "error") return "Raise a runtime error.";
     if (name == "%actor-self") return "Return the PID for the currently executing actor.";
     if (name == "%actor-pid?") return "Return #t when the argument is a PID.";

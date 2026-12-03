@@ -116,6 +116,7 @@ target_sources(${PROJECT_NAME}
         src/eta/native/sidecar_loader.cpp
         src/eta/native/sidecar_manager.cpp
         src/eta/util/path.cpp
+        src/eta/runtime/version.cpp
 )
 
 if(DEFINED ETA_SESSION_SRC_DIR)
@@ -163,7 +164,7 @@ if(GIT_FOUND)
         set(ETA_RUNTIME_VERSION_STRING "${ETA_RUNTIME_GIT_DESCRIBE}")
     endif()
 endif()
-set_source_files_properties(src/eta/runtime/actor/node_transport.cpp
+set_source_files_properties(src/eta/runtime/actor/node_transport.cpp src/eta/runtime/version.cpp
     PROPERTIES COMPILE_DEFINITIONS "ETA_RUNTIME_VERSION=\"${ETA_RUNTIME_VERSION_STRING}\"")
 
 # Convex QP support is part of the required core runtime surface.

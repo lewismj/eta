@@ -30,6 +30,7 @@
 #include "eta/runtime/os_primitives.h"
 #include "eta/runtime/process_primitives.h"
 #include "eta/runtime/time_primitives.h"
+#include "eta/runtime/builtin_catalog.h"
 #include "eta/runtime/builtin_metadata.h"
 #include <span>
 #include <string>
@@ -92,6 +93,33 @@ inline void register_ui_sidecar_placeholders(runtime::BuiltinEnvironment& env) {
     register_sidecar_placeholders(env, "eta-ui");
 }
 
+/**
+ * Placeholders for the builtins of sidecars installed with Eta that load on
+ * first call (eta-duckdb, ...). The session replaces each with a stub that
+ * loads its package's sidecar; this one only runs where the package is not
+ * installed (or in tools that run no session).
+ */
+inline void register_lazy_sidecar_placeholders(runtime::BuiltinEnvironment& env) {
+    for (const auto& builtin : runtime::builtin_catalog()) {
+        const auto package = runtime::builtin_lazy_sidecar_package(builtin.name);
+        if (!package.has_value()) continue;
+        env.register_builtin(
+            builtin.name,
+            builtin.arity,
+            builtin.has_rest,
+            [symbol_name = builtin.name, package_name = std::string(*package)](runtime::types::PrimitiveArgs)
+                -> std::expected<runtime::nanbox::LispVal, runtime::error::RuntimeError> {
+                runtime::error::VMError error;
+                error.code = runtime::error::RuntimeErrorCode::UserError;
+                error.message = "native package '" + package_name + "' could not be loaded for "
+                    + symbol_name + ": it is not installed with this Eta";
+                error.tag_override = "runtime.native-unavailable";
+                error.fields.push_back(runtime::error::VMErrorField{"package", package_name});
+                return std::unexpected(runtime::error::RuntimeError{error});
+            });
+    }
+}
+
 } // namespace detail
 
 /**
@@ -117,6 +145,7 @@ inline void register_all_primitives(
     detail::register_log_sidecar_placeholders(env);
     detail::register_nng_sidecar_placeholders(env);
     detail::register_ui_sidecar_placeholders(env);
+    detail::register_lazy_sidecar_placeholders(env);
 }
 
 } ///< namespace eta::interpreter

@@ -444,6 +444,8 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("display", 1, true);
     r("write",   1, true);
     r("newline", 0, true);
+    r("string->datum",  1, false);
+    r("string->datums", 1, false);
 
     /**
      * os_primitives.h  (must match registration order exactly)
@@ -470,6 +472,9 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("file-modification-time",  1, false);
     r("file-size",               1, false);
     r("%module-source-path",     1, false);
+    r("%sha256-string",          1, false);
+    r("%sha256-file",            1, false);
+    r("%eta-version",            0, false);
 
     /**
      * process_primitives.h  (must match registration order exactly)
@@ -617,6 +622,13 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%stats-cor-matrix",   1, true);
     r("%stats-quantile-vec", 2, true);
     r("%stats-ols-multi",    2, true);
+    r("%linalg-mul",         2, false);
+    r("%linalg-solve",       2, false);
+    r("%linalg-inverse",     1, false);
+    r("%linalg-cholesky",    1, false);
+    r("%linalg-lstsq",       2, false);
+    r("%linalg-det",         1, false);
+    r("%linalg-expm",        1, false);
 
     /**
      * log_primitives.h  (must match registration order exactly)
@@ -676,6 +688,16 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%ui-stop",         0, false);
     r("%ui-client-count", 0, false);
     r("%ui-window",       4, false);
+
+    /**
+     * Sidecars installed with Eta that load on first call: the primitives
+     * their eta.toml declares in [native].primitives, generated at configure
+     * time (eta/CMakeLists.txt). Placeholders until the session binds them
+     * (all_primitives.h, NativeSidecarManager).
+     */
+#define ETA_BUNDLED_LAZY_PRIMITIVE(package, name, arity, rest) r(name, arity, rest);
+#include "eta/runtime/generated/bundled_lazy_primitives.inc"
+#undef ETA_BUNDLED_LAZY_PRIMITIVE
 }
 
 } // namespace detail

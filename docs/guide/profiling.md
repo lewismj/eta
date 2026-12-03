@@ -177,3 +177,21 @@ Exports:
 
 `mode` accepts `trace` or `sample` (symbol or string).  
 `format` accepts `pretty`, `json`, `speedscope`, `chrome`, or `eta-prof`.
+
+## Start-up time
+
+`eta run` prints each module as it finishes loading, on stderr:
+
+```text
+eta: resolving causal-lab and its dependencies...
+eta: 3 package(s) resolved in 41 ms; loading src/causal_lab.eta (...)
+[   0.31 s] std.ui                                  112 ms  (precompiled)
+[   2.84 s] model.scm                               640 ms
+[   9.02 s] app.main                               8410 ms
+```
+
+The first column is the time since loading began; the second is the
+module's own load time, including its imports and its top-level code.
+A module without `(precompiled)` was compiled from source. `--quiet`
+hides the report; `etai --progress file.eta` shows it for a script.
+

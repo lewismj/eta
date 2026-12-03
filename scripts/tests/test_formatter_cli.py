@@ -127,25 +127,30 @@ class FormatterCli(unittest.TestCase):
         paths = []
         for name in ("stdlib", "cookbook", "demo"):
             for source in sorted((ROOT / name).rglob("*.eta")):
+                # skip package build/vendor folders (.eta/) left by eta run or eta build
+                if not source.is_file() or ".eta" in source.relative_to(ROOT).parts:
+                    continue
                 target = self.directory / source.relative_to(ROOT)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
                 paths.append(target)
         self.assertGreater(len(paths), 100)
-        refused = self.directory / "stdlib/std/test.eta"
+        # The corpus itself is formatted; plant one file the formatter must
+        # refuse (mixed LF/CRLF) and leave byte- and metadata-identical.
+        refused = self.directory / "stdlib/std/mixed-line-endings.eta"
+        refused.write_bytes(b"(define a 1)\r\n(define b 2)\n")
+        paths.append(refused)
         original_refusal = (refused.read_bytes(), refused.stat().st_mtime_ns, refused.stat().st_ctime_ns)
         result = self.run_fmt("--jobs", "4", ".")
         self.assertEqual(result.returncode, 2, result.stderr.decode(errors="replace"))
-        self.assertIn(b"stdlib/std/test.eta: error[format.LineEndings]", result.stderr)
+        self.assertIn(b"stdlib/std/mixed-line-endings.eta: error[format.LineEndings]", result.stderr)
         self.assertEqual(len([line for line in result.stderr.splitlines() if b": error" in line]), 1)
-        reviewed = json.loads((ROOT / "docs/benchmarks/formatter_coverage.json").read_text(encoding="utf-8"))
-        self.assertEqual(reviewed["reviewed_refusals"][0]["sha256"], hashlib.sha256(refused.read_bytes()).hexdigest())
         self.assertEqual(original_refusal, (refused.read_bytes(), refused.stat().st_mtime_ns, refused.stat().st_ctime_ns))
         before = {path: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ctime_ns) for path in paths}
         result = self.run_fmt("--jobs", "4", ".")
         self.assertEqual(result.returncode, 2, result.stderr.decode(errors="replace"))
         self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ctime_ns) for path in paths})
-        result = self.run_fmt("--check", "--exclude", "stdlib/std/test.eta", "--jobs", "4", ".")
+        result = self.run_fmt("--check", "--exclude", "stdlib/std/mixed-line-endings.eta", "--jobs", "4", ".")
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
 
     def test_unicode_paths_and_installed_layout(self):

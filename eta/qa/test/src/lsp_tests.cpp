@@ -680,15 +680,20 @@ BOOST_AUTO_TEST_CASE(references_finds_all_usages) {
     BOOST_REQUIRE(!resp.is_null());
 
     const auto& refs = resp["result"].as_array();
-    /// x appears in: (define x 1), (define y x), (+ x y) = 3 occurrences
-    BOOST_TEST(refs.size() >= 3u);
 
-    /// All references must be in the same file
+    /**
+     * x appears in: (define x 1), (define y x), (+ x y) = 3 occurrences in
+     * this document. References are matched by name, so module-path files
+     * that also define an x (which depends on the directory the test runs
+     * from) may add more; only this document's are checked.
+     */
+    std::size_t in_document = 0;
     for (const auto& r : refs) {
         auto ref_uri = r.get_string("uri");
         BOOST_REQUIRE(ref_uri.has_value());
-        BOOST_TEST(*ref_uri == uri);
+        if (*ref_uri == uri) ++in_document;
     }
+    BOOST_TEST(in_document == 3u);
 }
 
 /**
@@ -963,25 +968,23 @@ BOOST_AUTO_TEST_CASE(workspace_symbol_finds_open_doc_symbols) {
     BOOST_REQUIRE(!resp.is_null());
 
     const auto& symbols = resp["result"].as_array();
-    /// Should find my-func and my-var (and maybe ws-test module, but that doesn't start with "my-")
-    std::vector<std::string> names;
+
+    /**
+     * Both of this document's symbols are found, located in this document.
+     * Module-path files (which depend on the directory the test runs from)
+     * may contribute other matches for the query; those are not checked.
+     */
+    bool my_func = false;
+    bool my_var = false;
     for (const auto& s : symbols) {
         auto n = s.get_string("name");
-        if (n) names.push_back(*n);
+        auto loc_uri = s["location"].get_string("uri");
+        if (!n || !loc_uri || *loc_uri != uri) continue;
+        if (*n == "my-func") my_func = true;
+        if (*n == "my-var") my_var = true;
     }
-
-    BOOST_CHECK(std::find(names.begin(), names.end(), "my-func") != names.end());
-    BOOST_CHECK(std::find(names.begin(), names.end(), "my-var") != names.end());
-
-    /// Each symbol must have a location with the correct URI
-    for (const auto& s : symbols) {
-        auto n = s.get_string("name");
-        if (n && (n->find("my-") == 0)) {
-            auto loc_uri = s["location"].get_string("uri");
-            BOOST_REQUIRE(loc_uri.has_value());
-            BOOST_TEST(*loc_uri == uri);
-        }
-    }
+    BOOST_CHECK(my_func);
+    BOOST_CHECK(my_var);
 }
 
 /**

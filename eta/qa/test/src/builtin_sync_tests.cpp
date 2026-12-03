@@ -192,11 +192,15 @@ BOOST_AUTO_TEST_CASE(catalog_matches_analysis_registration_metadata) {
         const auto& entry = catalog[i];
         const auto& spec = specs_env.specs()[i];
 
+        /// Or a package installed with Eta whose sidecar loads on first call
+        /// (generated from packages/**/eta.toml).
+        const auto lazy_package = builtin_lazy_sidecar_package(entry.name);
         const bool owner_allowed = std::find(
             allowed_owners.begin(),
             allowed_owners.end(),
             std::string_view(entry.owner))
-            != allowed_owners.end();
+            != allowed_owners.end()
+            || (lazy_package.has_value() && entry.owner == "sidecar:" + std::string(*lazy_package));
 
         BOOST_TEST_CONTEXT("slot " << i << " name=" << entry.name) {
             BOOST_TEST(!entry.name.empty());

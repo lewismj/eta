@@ -42,6 +42,7 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 ### Logic and constraints
 
 - [std.logic](stdlib/logic.md) - miniKanren-style goal combinators.
+- [std.prolog](stdlib/prolog.md) - Prolog text, run on the VM's unification, with proofs.
 - [std.freeze](stdlib/freeze.md) - Attributed-variable combinators.
 - [std.clp](stdlib/clp.md) - CLP(Z) and CLP(FD) over integers.
 - [std.clpb](stdlib/clpb.md) - CLP(B) Boolean propagation.

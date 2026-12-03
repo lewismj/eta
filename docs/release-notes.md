@@ -4,6 +4,70 @@
 
 ---
 
+## Unreleased
+
+Stdlib API changes are listed so that packages can move their
+`[compatibility].eta` range on purpose.
+
+### Breaking
+
+- The Causal Factor Lab demo (`demo/causal-factor-lab`) is no longer
+  shipped with Eta: it is now the Causal Lab, in its own repository
+  (eta-workbench) with the Finance Workbench.
+- `learn:ges` takes `'penalty-discount` (Gaussian BIC), not an alpha and a
+  CI test.
+- The node protocol is version 2 (length-prefixed frames, one stream per
+  peer); `inproc://` endpoints are no longer accepted between nodes. Plain
+  `tcp://` is loopback-only unless `'insecure` or `ETA_NODE_INSECURE=1`.
+- Packages installed with Eta that declare `[native].primitives` (today
+  `eta-duckdb`) reserve builtin slots, so the builtin table grew: `.etac`
+  files compiled by an earlier Eta are stale and recompiled from source.
+- A package whose `[compatibility].eta` range excludes the running Eta is
+  refused by `eta run`, `eta test`, `eta build` and dependency resolution
+  (`ETA_IGNORE_COMPATIBILITY=1` overrides).
+
+### Added
+
+- Distributed actors: process-unique node ids, many peers per node,
+  `whereis-on` and `(send (cons name node) msg)`, liveness ticks, hash
+  maps on the wire, runtime version and fingerprint checks, `'cookie-file`.
+- `std.actor.agent` (`spawn-on`, node agents) and `std.actor.pool`
+  (`pool:start`, including `'processes n`, `pool:submit`, `pool:poll!`,
+  `pool:cancel!`, `pool:forget!`, `pool:stats`).
+- `std.causal.learn`: real FCI (PAGs), GES, `learn:pcmci` and linear
+  NOTEARS; PC searches both ends' neighbours for separating sets.
+- `std.prolog`: Prolog text read into Eta terms and run on the VM's
+  unification (cut, negation, if-then-else, findall, arithmetic),
+  with proofs and Eta-defined predicates.
+- `eta run` reports what it is doing before the program's first output:
+  resolving the packages, then each module as it loads, with the time
+  since loading began (stderr; `--quiet` hides it). `etai --progress`
+  gives the same per-module report.
+- `string->datum` and `string->datums`: text to data through Eta's
+  reader (nothing evaluated; errors give line and column).
+- `learn:fci` option `'selection-bias #t`: Zhang's rules R5-R7 for
+  samples selected on unobserved variables (survivorship), with `--`
+  edges for dependences the selection created; checked against true
+  PAGs by brute force. `'max-pds-size n` as a keyword too.
+- `std.linalg` on Eigen-backed `%linalg-*` primitives (mul, solve, inverse,
+  Cholesky, least squares, det, expm).
+- `std.digest` (`digest:sha256`, `digest:sha256-file`) and `os:eta-version`.
+- `fs:module-source-path`, `ui:input`, `ui:download`.
+- `eta-duckdb`: `duckdb:query-columns`, results by column for large
+  tables. Each runtime (each actor) has its own binding; connections are no
+  longer closed when another runtime loads the sidecar.
+- Lazy native sidecars: a package's `[native].primitives` makes its sidecar
+  load on the first call, with a catchable `runtime.native-unavailable`
+  error naming the package when it cannot. `eta.toml` arrays may span
+  lines and end with a comma.
+
+### Fixed
+
+- A `catch` whose body was a call in tail position left its handler
+  installed; a later uncaught error then ended the program with exit 0.
+- `duckdb-upstream-version` reported v1.5.1; the package is built from
+  v1.5.6.
+
 ## 2026-05-22
 
 ### Actor M8 Polish (Docs, Examples, Tooling)

@@ -16,4 +16,5 @@ Operating-system primitives.
 | `(os:exit [code])` | Exit the process with `code` (default 0). |
 | `(os:current-directory)` | Working directory as a string. |
 | `(os:change-directory! path)` | Change the working directory. |
+| `(os:eta-version)` | The Eta release this runtime was built from (a string). |
 

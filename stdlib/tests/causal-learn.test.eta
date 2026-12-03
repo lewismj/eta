@@ -1,7 +1,7 @@
 ;;; stdlib/tests/causal-learn.test.eta -- Tests for std.causal.learn
 
 (module causal.learn.tests
-  (import std.test std.causal.learn std.core std.collections)
+  (import std.test std.causal std.causal.learn std.core std.collections)
   (begin
 
     ;;@doc (contains-edge? g edge)
@@ -105,6 +105,80 @@
 
     (define chain-data (make-chain-data 240))
 
+    ;;@doc (pag a kind b)
+    ;;@category Tests
+    ;;@module causal.learn.tests
+    ;; A PAG edge, kind a string such as "o->".
+    ;;@example
+    ;; (pag 'a "o->" 'b)
+    (defun pag (a kind b) (list a (string->symbol kind) b))
+
+    ;;@doc (oracle dag)
+    ;;@category Tests
+    ;;@module causal.learn.tests
+    ;; A CI test that answers by d-separation in dag, ignoring the data.
+    ;;@example
+    ;; (oracle '((a -> b)))
+    (defun oracle (dag)
+      (lambda (data x y z alpha)
+        (let ((s (dag:d-separated? dag x y z))) (cons s (if s 1.0 0.0)))))
+
+    ;;@doc (observed vars)
+    ;;@category Tests
+    ;;@module causal.learn.tests
+    ;; One row naming the observed variables (all the oracle needs).
+    ;;@example
+    ;; (observed '(a b))
+    (defun observed (vars) (list (map* (lambda (v) (cons v 0.0)) vars)))
+
+    ;;@doc (make-normals seed)
+    ;;@category Tests
+    ;;@module causal.learn.tests
+    ;; A deterministic standard-normal generator (LCG and Box-Muller).
+    ;;@example
+    ;; ((make-normals 7))
+    (defun make-normals (seed)
+      (let ((state (vector seed)))
+        (lambda ()
+          (let* ((next (lambda ()
+                         (vector-set! state 0 (modulo (+ (* 1103515245 (vector-ref state 0)) 12345) 2147483648))
+                         (/ (+ 0.5 (vector-ref state 0)) 2147483648.0)))
+                 (u1 (next))
+                 (u2 (next)))
+            (* (sqrt (* -2.0 (log u1))) (cos (* 6.283185307179586 u2)))))))
+
+    ;;@doc (make-sem-data n seed f)
+    ;;@category Tests
+    ;;@module causal.learn.tests
+    ;; n rows (f e) where e draws a standard normal.
+    ;;@example
+    ;; (make-sem-data 10 1 (lambda (e) (list (cons 'x (e)))))
+    (defun make-sem-data (n seed f)
+      (let ((e (make-normals seed))) (map* (lambda (i) (f e)) (iota n))))
+
+    ;; x -> z <- y
+    (define collider-data
+      (make-sem-data 500 11
+        (lambda (e)
+          (let* ((x (e)) (y (e)) (z (+ (* 0.8 x) (* 0.8 y) (e))))
+            (list (cons 'x x) (cons 'y y) (cons 'z z))))))
+
+    ;; a -> b -> c, unit noise
+    (define sem-chain
+      (make-sem-data 500 23
+        (lambda (e)
+          (let* ((a (e)) (b (+ (* 1.0 a) (e))) (c (+ (* 1.0 b) (e))))
+            (list (cons 'a a) (cons 'b b) (cons 'c c))))))
+
+    ;; y(t) = 0.8 x(t-1) + noise; x is noise
+    (define lagged-data
+      (let ((e (make-normals 5)))
+        (let loop ((t1 0) (prev-x 0.0) (acc '()))
+          (if (= t1 300)
+            (reverse acc)
+            (let ((x (e)) (y (+ (* 0.8 prev-x) (e))))
+              (loop (+ t1 1) x (cons (list (cons 'x x) (cons 'y y)) acc)))))))
+
     (define suite
       (make-group
         "std.causal.learn"
@@ -139,24 +213,58 @@
                 (assert-true (connected? g 'b 'c))
                 (assert-false (connected? g 'a 'c)))))
           (make-test
-            "FCI hook matches PC on observed-only chain data"
+            "PC tests both ends' neighbours for separating sets"
+            ;; a -> b <- c, b -> d, plus a -> d: a and c are separated only
+            ;; by the empty set; any test of the oracle must agree.
+            (lambda ()
+              (let ((g (learn:pc (observed '(a b c d)) 0.05 (oracle '((a -> b) (c -> b) (b -> d) (a -> d))))))
+                (assert-false (connected? g 'a 'c))
+                (assert-false (connected? g 'c 'd))
+                (assert-true (contains-edge? g '(c -> b))))))
+          (make-test
+            "FCI on an observed chain leaves every mark undecided"
             (lambda ()
               (assert-equal
-                (learn:pc chain-data 0.01 learn:ci-test:fisher-z)
-                (learn:fci chain-data 0.01 learn:ci-test:fisher-z))))
+                (list (pag 'a "o-o" 'b) (pag 'b "o-o" 'c))
+                (learn:fci (observed '(a b c)) 0.05 (oracle '((a -> b) (b -> c)))))))
           (make-test
-            "GES hook supports defaults and explicit ci-test"
+            "FCI finds a hidden common cause: a o-> b <-> c <-o d"
+            ;; a -> b <- L -> c <- d with L hidden (Zhang 2008, figure 1)
             (lambda ()
-              (let ((g0 (learn:ges chain-data))
-                    (g1 (learn:ges chain-data 0.01 learn:ci-test:fisher-z)))
-                (assert-true (connected? g0 'a 'b))
-                (assert-true (connected? g1 'b 'c)))))
+              (assert-equal
+                (list (pag 'a "o->" 'b) (pag 'b "<->" 'c) (pag 'd "o->" 'c))
+                (learn:fci (observed '(a b c d)) 0.05 (oracle '((a -> b) (l -> b) (l -> c) (d -> c)))))))
           (make-test
-            "NOTEARS hook returns sparse chain DAG"
+            "FCI orients the Y-structure's visible edge (rule R1)"
             (lambda ()
-              (let ((g (learn:notears chain-data 0.2 100)))
-                (assert-true (contains-edge? g '(a -> b)))
-                (assert-true (contains-edge? g '(b -> c)))
-                (assert-false (contains-edge? g '(a -> c)))))))))
+              (assert-equal
+                (list (pag 'a "o->" 'c) (pag 'b "o->" 'c) (list 'c '-> 'd))
+                (learn:fci (observed '(a b c d)) 0.05 (oracle '((a -> c) (b -> c) (c -> d)))))))
+          (make-test
+            "GES recovers a collider from Gaussian data"
+            (lambda ()
+              (assert-equal '((x -> z) (y -> z)) (learn:ges collider-data))))
+          (make-test
+            "GES leaves a chain's direction open"
+            (lambda ()
+              (assert-equal (list (undirected-edge 'a 'b) (undirected-edge 'b 'c)) (learn:ges sem-chain))))
+          (make-test
+            "GES rejects the old alpha / ci-test arguments"
+            (lambda ()
+              (assert-true
+                (let ((r (catch (cons 'ran (learn:ges chain-data 0.01 learn:ci-test:fisher-z))))) (not (and (pair? r) (eq? (car r) 'ran)))))))
+          (make-test
+            "PCMCI finds the lagged link x(t-1) -> y(t) and nothing else"
+            (lambda ()
+              (let ((links (learn:pcmci lagged-data 2 0.01)))
+                (assert-true (any? (lambda (l) (equal? (list (car l) (cadr l) (caddr l) (list-ref l 3)) '(x 1 -> y))) links))
+                (assert-equal 1 (length links)))))
+          (make-test
+            "NOTEARS recovers a unit-noise chain without the long edge"
+            (lambda ()
+              (let ((g (learn:notears sem-chain 0.1 100)))
+                (assert-true (connected? g 'a 'b))
+                (assert-true (connected? g 'b 'c))
+                (assert-false (connected? g 'a 'c))))))))
 
     (print-tap (run suite))))

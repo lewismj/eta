@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -17,6 +19,7 @@
 
 #include "eta/native/extension_registry.h"
 #include "eta/native/sidecar_loader.h"
+#include "eta/package/manifest.h"
 #include "eta/runtime/types/primitive.h"
 
 namespace eta::native {
@@ -80,10 +83,41 @@ public:
      *
      * The first discovered package manifest context is kept for the lifetime
      * of this manager instance to keep extension slot assignment deterministic.
+     *
+     * On the first call this also reserves the primitives of every sidecar
+     * package that declares them (`[native].primitives` in its eta.toml) and
+     * that this program can see: the project's locked dependencies, packages
+     * on the module path, and the packages installed with Eta. Those
+     * libraries are not loaded here: each loads the first time one of its
+     * primitives is called (see make_lazy_primitives).
      */
     bool ensure_package_sidecars_loaded(std::optional<fs::path> start_dir,
                                         std::span<const fs::path> module_dirs,
                                         std::string_view etai_path);
+
+    /**
+     * @brief Stubs for every reserved lazy primitive, bound to one runtime.
+     *
+     * The first call to a stub loads its package's sidecar (once per
+     * process, checking its SHA-256 and that it registers what eta.toml
+     * declares) and binds it to @p runtime_context; the package's other stubs
+     * for that runtime then forward straight to its primitives. A package
+     * that cannot be loaded makes each call raise `runtime.native-unavailable`
+     * (a `runtime.error`) naming the package and the reason. The main
+     * runtime's stubs are registered by ensure_package_sidecars_loaded; a
+     * spawned actor's VM gets its own from here.
+     */
+    [[nodiscard]] std::vector<BoundPrimitive> make_lazy_primitives(void* runtime_context);
+
+    /**
+     * @brief Number of sidecar libraries loaded so far, eager and lazy.
+     */
+    [[nodiscard]] std::size_t loaded_sidecar_count() const;
+
+    /**
+     * @brief Number of primitives reserved for lazily loaded sidecars.
+     */
+    [[nodiscard]] std::size_t lazy_primitive_count() const;
 
     /**
      * @brief Bind every sidecar loaded so far to another runtime.
@@ -108,6 +142,41 @@ private:
         std::string symbol_name,
         void* callable);
 
+    /// A sidecar package whose primitives are reserved and loaded on first call.
+    struct LazyPackage {
+        std::string package_name;
+        std::string extension_id;
+        /// Where to load it from; empty when it cannot be loaded here.
+        std::optional<ResolvedNativeSidecar> sidecar;
+        /// Why it cannot be loaded here (no build for this host, ...).
+        std::string unavailable;
+        std::vector<package::ManifestNativePrimitive> primitives;
+        bool loaded{false};
+        std::optional<std::string> load_error;
+    };
+
+    /// One runtime's view of one lazy package.
+    struct LazyCell {
+        void* runtime_context{nullptr};
+        std::size_t package_index{0};
+        bool ready{false};
+        std::optional<std::string> error;
+        std::vector<runtime::types::PrimitiveFunc> funcs;
+    };
+
+    bool ensure_eager_sidecars_loaded(std::optional<fs::path> start_dir,
+                                      std::span<const fs::path> module_dirs);
+    void add_lazy_package(LazyPackage package);
+    void add_lazy_package_from_manifest(const package::Manifest& manifest,
+                                        const fs::path& package_root);
+    void collect_installed_lazy_packages(std::span<const fs::path> module_dirs);
+    bool register_lazy_primitives();
+    [[nodiscard]] std::vector<BoundPrimitive> make_lazy_primitives_locked(void* runtime_context);
+    runtime::types::PrimitiveFunc make_lazy_stub(std::shared_ptr<LazyCell> cell, std::size_t slot);
+    std::expected<std::vector<runtime::types::PrimitiveFunc>, std::string> bind_lazy_package(
+        std::size_t package_index,
+        void* runtime_context);
+
     bool ensure_bundled_sidecars_loaded(std::span<const fs::path> module_dirs);
     bool ensure_module_path_sidecars_loaded(std::span<const fs::path> module_dirs);
     bool sync_sidecar_extensions_into_environment();
@@ -118,6 +187,11 @@ private:
     std::size_t sidecar_registered_extension_count_{0};
     std::optional<std::string> sidecar_manifest_key_;
     bool bundled_sidecars_attempted_{false};
+    void* runtime_context_{nullptr};
+    std::vector<LazyPackage> lazy_packages_;
+    bool lazy_registered_{false};
+    /// Serialises loading (startup and lazy) with binding loaded sidecars.
+    mutable std::recursive_mutex mutex_;
     bool module_path_sidecars_attempted_{false};
     bool module_path_sidecars_loaded_{false};
 };

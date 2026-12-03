@@ -60,6 +60,8 @@ file(COPY_FILE "${PACKAGE_SOURCE_ROOT}/tests/eta/duckdb_smoke.test.eta"
                "${app_tests_root}/duckdb_smoke.test.eta")
 file(COPY_FILE "${PACKAGE_SOURCE_ROOT}/tests/eta/duckdb_dsl.test.eta"
                "${app_tests_root}/duckdb_dsl.test.eta")
+file(COPY_FILE "${PACKAGE_SOURCE_ROOT}/tests/eta/duckdb_columns.test.eta"
+               "${app_tests_root}/duckdb_columns.test.eta")
 file(COPY_FILE "${SIDECAR_BINARY}" "${staged_sidecar}" ONLY_IF_DIFFERENT)
 if(WIN32)
     get_filename_component(sidecar_dir "${SIDECAR_BINARY}" DIRECTORY)
@@ -184,4 +186,20 @@ if(NOT dsl_status EQUAL 0)
         "DuckDB Eta DSL tests failed.\n"
         "STDOUT:\n${dsl_stdout}\n"
         "STDERR:\n${dsl_stderr}\n")
+endif()
+
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env "ETA_MODULE_PATH=${module_path}" "${ETA_ETAI_EXECUTABLE}"
+            "${app_tests_root}/duckdb_columns.test.eta"
+    WORKING_DIRECTORY "${app_root}"
+    RESULT_VARIABLE columns_status
+    OUTPUT_VARIABLE columns_stdout
+    ERROR_VARIABLE columns_stderr
+)
+string(FIND "${columns_stdout}" "not ok" columns_failed)
+if(NOT columns_status EQUAL 0 OR NOT columns_failed EQUAL -1)
+    message(FATAL_ERROR
+        "DuckDB Eta column-result tests failed.\n"
+        "STDOUT:\n${columns_stdout}\n"
+        "STDERR:\n${columns_stderr}\n")
 endif()

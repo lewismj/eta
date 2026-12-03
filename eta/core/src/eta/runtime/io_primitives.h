@@ -6,11 +6,13 @@
 #include <vector>
 
 #include "eta/runtime/builtin_env.h"
+#include "eta/runtime/datum_reader.h"
 #include "eta/runtime/factory.h"
 #include "eta/runtime/memory/heap.h"
 #include "eta/runtime/memory/intern_table.h"
 #include "eta/runtime/nanbox.h"
 #include "eta/runtime/port.h"
+#include "eta/runtime/string_view.h"
 #include "eta/runtime/types/types.h"
 #include "eta/runtime/value_formatter.h"
 #include "eta/runtime/vm/vm.h"
@@ -32,6 +34,7 @@ using namespace eta::runtime::error;
  *   - display (port-aware version)
  *   - write   (port-aware version, machine-readable)
  *   - newline (port-aware version)
+ *   - string->datum, string->datums (text to data through the reader)
  */
 inline void register_io_primitives(BuiltinEnvironment& env, Heap& heap, InternTable& intern_table, vm::VM& vm) {
     using Args = std::span<const LispVal>;
@@ -107,6 +110,27 @@ inline void register_io_primitives(BuiltinEnvironment& env, Heap& heap, InternTa
         }
 
         return nanbox::Nil;
+    });
+
+    /**
+     * Text to data through Eta's own reader: what a REPL, a rules editor
+     * or a console needs. Nothing is evaluated (pass the result to eval
+     * for that). Errors give the reader's problem with line and column.
+     */
+    env.register_builtin("string->datum", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto text = StringView::try_from(args[0], intern_table);
+        if (!text) {
+            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "string->datum: not a string"}});
+        }
+        return parse_data_string(text->view(), heap, intern_table, "string->datum", true);
+    });
+
+    env.register_builtin("string->datums", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto text = StringView::try_from(args[0], intern_table);
+        if (!text) {
+            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "string->datums: not a string"}});
+        }
+        return parse_data_string(text->view(), heap, intern_table, "string->datums", false);
     });
 }
 

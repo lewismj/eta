@@ -11,11 +11,21 @@ kind = "sidecar"
 abi = "eta-native-v1"
 id = "eta.duckdb.sidecar"
 entry = "eta_register_duckdb_extension_v1"
+# Declared primitives make the sidecar load on first call: a program that
+# never calls DuckDB never loads it. Must match what the library registers.
+primitives = [
+  "%duckdb-open/1",
+  "%duckdb-close!/1",
+  "%duckdb-exec/2",
+  "%duckdb-query/2+",
+  "%duckdb-query-columns/2+",
+  "%duckdb-last-error/1",
+]
 
 [[native.targets]]
 triple = "x86_64-pc-windows-msvc"
 artifact = "libs/amd64/eta_duckdb.dll"
-sha256 = "e262b0f70069a19c1ee0ae873336bf3cd8c43069e5e034b0d119eb2821542d59"
+sha256 = "cd722c62b7d0789fdf2dc300046f5ea2c3b8064934cea05f1a3acfeb46aead4b"
 
 [[native.targets]]
 triple = "x86_64-unknown-linux-gnu"

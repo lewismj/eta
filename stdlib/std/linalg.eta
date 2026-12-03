@@ -1,0 +1,190 @@
+;;; std/linalg.eta  Dense linear algebra for the Eta language.
+;;;
+;;; A matrix is a vector of row vectors: #(#(1.0 2.0) #(3.0 4.0)). Lists
+;;; of rows are accepted as input too; results are always vectors of row
+;;; vectors. Construction and indexing are Eta; multiplication, solves,
+;;; inverses, factorisations and the matrix exponential are native
+;;; (Eigen, through the %linalg-* primitives of the stats sidecar).
+;;;
+;;;   (linalg:matrix n m v)        n x m matrix filled with v
+;;;   (linalg:identity n)          n x n identity
+;;;   (linalg:ref a i j)           entry
+;;;   (linalg:set! a i j v)        set an entry in place
+;;;   (linalg:rows a) (linalg:cols a)
+;;;   (linalg:copy a)              fresh copy
+;;;   (linalg:transpose a)
+;;;   (linalg:sub a rows cols)     sub-matrix on index lists
+;;;   (linalg:mul a b)             product; b a matrix or a vector
+;;;   (linalg:solve a b)           a x = b, or #f when a is singular
+;;;   (linalg:inverse a)           inverse, or #f when singular
+;;;   (linalg:cholesky a)          lower L with a = L L', or #f
+;;;   (linalg:lstsq a b)           least-squares solution
+;;;   (linalg:det a)               determinant
+;;;   (linalg:expm a)              matrix exponential
+
+(module std.linalg
+  (import std.core)
+  (import std.collections)
+  (export linalg:matrix
+    linalg:identity
+    linalg:ref
+    linalg:set!
+    linalg:rows
+    linalg:cols
+    linalg:copy
+    linalg:transpose
+    linalg:sub
+    linalg:mul
+    linalg:solve
+    linalg:inverse
+    linalg:cholesky
+    linalg:lstsq
+    linalg:det
+    linalg:expm)
+  (begin
+
+    (defun %times (n f) (let loop ((i 0)) (when (< i n) (f i) (loop (+ i 1)))))
+
+    ;;@doc (linalg:matrix n m v)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; An n by m matrix (a vector of n row vectors) with every entry v.
+    ;;@example
+    ;; (linalg:matrix 2 3 0.0)
+    (defun linalg:matrix (n m v)
+      (let ((rows (make-vector n #f)))
+        (%times n (lambda (i) (vector-set! rows i (make-vector m v))))
+        rows))
+
+    ;;@doc (linalg:identity n)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The n by n identity matrix.
+    ;;@example
+    ;; (linalg:identity 3)
+    (defun linalg:identity (n)
+      (let ((a (linalg:matrix n n 0.0))) (%times n (lambda (i) (linalg:set! a i i 1.0))) a))
+
+    ;;@doc (linalg:ref a i j)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The entry in row i, column j (from 0).
+    ;;@example
+    ;; (linalg:ref (linalg:identity 2) 0 0)
+    (defun linalg:ref (a i j) (vector-ref (vector-ref a i) j))
+
+    ;;@doc (linalg:set! a i j v)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; Set the entry in row i, column j to v, in place.
+    ;;@example
+    ;; (linalg:set! (linalg:identity 2) 0 1 5.0)
+    (defun linalg:set! (a i j v) (vector-set! (vector-ref a i) j v))
+
+    ;;@doc (linalg:rows a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The number of rows.
+    ;;@example
+    ;; (linalg:rows (linalg:matrix 2 3 0.0))
+    (defun linalg:rows (a) (vector-length a))
+
+    ;;@doc (linalg:cols a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The number of columns (0 for a matrix with no rows).
+    ;;@example
+    ;; (linalg:cols (linalg:matrix 2 3 0.0))
+    (defun linalg:cols (a) (if (= (vector-length a) 0) 0 (vector-length (vector-ref a 0))))
+
+    ;;@doc (linalg:copy a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; A fresh copy of the matrix.
+    ;;@example
+    ;; (linalg:copy (linalg:identity 2))
+    (defun linalg:copy (a) (vector-map (lambda (row) (vector-map (lambda (x) x) row)) a))
+
+    ;;@doc (linalg:transpose a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The transpose.
+    ;;@example
+    ;; (linalg:transpose (vector (vector 1.0 2.0)))
+    (defun linalg:transpose (a)
+      (let* ((n (linalg:rows a)) (m (linalg:cols a)) (b (linalg:matrix m n 0.0)))
+        (%times n (lambda (i) (%times m (lambda (j) (linalg:set! b j i (linalg:ref a i j))))))
+        b))
+
+    ;;@doc (linalg:sub a rows cols)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The sub-matrix on the row indices `rows` and column indices `cols`
+    ;; (lists), in the order given.
+    ;;@example
+    ;; (linalg:sub (linalg:identity 3) '(0 2) '(0 2))
+    (defun linalg:sub (a rows cols)
+      (list->vector (map* (lambda (i) (list->vector (map* (lambda (j) (linalg:ref a i j)) cols))) rows)))
+
+    ;;@doc (linalg:mul a b)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The product a b. When b is a vector of numbers the result is the
+    ;; vector a b; when b is a matrix, the matrix product.
+    ;;@example
+    ;; (linalg:mul (linalg:identity 2) (vector 1.0 2.0))
+    (defun linalg:mul (a b) (%linalg-mul a b))
+
+    ;;@doc (linalg:solve a b)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The solution x of a x = b (b a vector or a matrix of right-hand
+    ;; sides) by LU decomposition with partial pivoting, or #f when a is
+    ;; singular (a pivot smaller than 1e-12 in size).
+    ;;@example
+    ;; (linalg:solve (vector (vector 2.0 0.0) (vector 0.0 4.0)) (vector 2.0 2.0))
+    (defun linalg:solve (a b) (%linalg-solve a b))
+
+    ;;@doc (linalg:inverse a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The inverse of a square matrix, or #f when it is singular (the same
+    ;; test as linalg:solve).
+    ;;@example
+    ;; (linalg:inverse (vector (vector 2.0 0.0) (vector 0.0 4.0)))
+    (defun linalg:inverse (a) (%linalg-inverse a))
+
+    ;;@doc (linalg:cholesky a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The lower-triangular L with a = L L' for a symmetric positive-definite
+    ;; a (only its lower triangle is read), or #f when a is not positive
+    ;; definite.
+    ;;@example
+    ;; (linalg:cholesky (vector (vector 4.0 2.0) (vector 2.0 3.0)))
+    (defun linalg:cholesky (a) (%linalg-cholesky a))
+
+    ;;@doc (linalg:lstsq a b)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The least-squares solution of a x = b (b a vector or a matrix), by
+    ;; column-pivoted QR; for a square, non-singular a, the solution.
+    ;;@example
+    ;; (linalg:lstsq (vector (vector 1.0) (vector 1.0)) (vector 1.0 3.0))
+    (defun linalg:lstsq (a b) (%linalg-lstsq a b))
+
+    ;;@doc (linalg:det a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The determinant of a square matrix (1 for the empty matrix).
+    ;;@example
+    ;; (linalg:det (vector (vector 2.0 0.0) (vector 0.0 4.0)))
+    (defun linalg:det (a) (%linalg-det a))
+
+    ;;@doc (linalg:expm a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The matrix exponential exp(a) of a square matrix.
+    ;;@example
+    ;; (linalg:expm (linalg:matrix 2 2 0.0))
+    (defun linalg:expm (a) (%linalg-expm a))))

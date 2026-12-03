@@ -56,7 +56,7 @@
         (list
           (make-test "duckdb-upstream-version"
             (lambda ()
-              (assert-equal "v1.5.1" (duckdb-upstream-version))))
+              (assert-equal "v1.5.6" (duckdb-upstream-version))))
 
           (make-test "duckdb-open-close-roundtrip"
             (lambda ()

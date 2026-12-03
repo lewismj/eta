@@ -22,7 +22,7 @@ void print_usage(const char* program) {
         << "  eta new <name> [--bin|--lib]\n"
         << "  eta init [--bin|--lib]\n"
         << "  eta tree [--depth N] [workspace options]\n"
-        << "  eta run [--profile <release|debug>] [--prof[=sample|trace]] [--prof-hz N] [--prof-format FMT] [--prof-out FILE] [--strict-shadows] [--bin NAME] [--example NAME] [file.eta] [-- args...] [workspace options]\n"
+        << "  eta run [--profile <release|debug>] [--prof[=sample|trace]] [--prof-hz N] [--prof-format FMT] [--prof-out FILE] [--strict-shadows] [--quiet] [--bin NAME] [--example NAME] [file.eta] [-- args...] [workspace options]\n"
         << "  eta prof run [--mode sample|trace] [--hz N] [--format FMT] [--out FILE] [run options]\n"
         << "  eta prof report [--format pretty|json|speedscope|chrome|pprof] FILE.eta-prof\n"
         << "  eta prof merge --out OUT.eta-prof IN1.eta-prof IN2.eta-prof ...\n"
@@ -66,7 +66,7 @@ void print_tree_usage(const char* program) {
 void print_run_usage(const char* program) {
     std::cerr
         << "Usage: " << program
-        << " run [--profile <release|debug>] [--prof[=sample|trace]] [--prof-hz N] [--prof-format FMT] [--prof-out FILE] [--strict-shadows] [--bin NAME] [--example NAME] [file.eta] [-- args...]"
+        << " run [--profile <release|debug>] [--prof[=sample|trace]] [--prof-hz N] [--prof-format FMT] [--prof-out FILE] [--strict-shadows] [--quiet] [--bin NAME] [--example NAME] [file.eta] [-- args...]"
         << " [--workspace] [-p NAME] [--exclude NAME] [--manifest-path PATH]\n";
 }
 
@@ -81,7 +81,7 @@ void print_prof_usage(const char* program) {
         << "  view   FILE.speedscope.json|FILE.eta-prof\n"
         << "\n"
         << "Run options:\n"
-        << "  [--profile <release|debug>] [--strict-shadows] [--bin NAME] [--example NAME] [file.eta] [-- args...]\n"
+        << "  [--profile <release|debug>] [--strict-shadows] [--quiet] [--bin NAME] [--example NAME] [file.eta] [-- args...]\n"
         << "  [--workspace] [-p NAME] [--exclude NAME] [--manifest-path PATH]\n"
         << "\n"
         << "Formats: pretty|json|speedscope|eta-prof|chrome|pprof\n";

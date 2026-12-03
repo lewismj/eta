@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "eta/reader/lexer.h"
 #include "eta/reader/parser.h"
@@ -202,6 +203,71 @@ parse_datum_string(std::string_view source, Heap& heap, InternTable& intern) {
     }
 
     return sexpr_to_value(**datum_res, heap, intern);
+}
+
+/**
+ * @brief The data in a string: with one = false every datum as a proper
+ * list (the empty list for text with none, e.g. only comments); with
+ * one = true the single datum, an error if there are none or several.
+ *
+ * Errors name the reader problem and where it is, for a person to fix:
+ * "<who>: unclosed list at line 2, column 5". Used by `string->datum`
+ * (one) and `string->datums`.
+ */
+inline std::expected<LispVal, RuntimeError>
+parse_data_string(std::string_view source, Heap& heap, InternTable& intern, std::string_view who, bool one) {
+    reader::lexer::Lexer lexer(0, source);
+    reader::parser::Parser parser(lexer);
+
+    auto forms = parser.parse_toplevel();
+    if (!forms.has_value()) {
+        std::string msg(who);
+        msg += ": ";
+        std::visit([&](const auto& err) {
+            using E = std::decay_t<decltype(err)>;
+            if constexpr (std::is_same_v<E, reader::parser::ParseError>) {
+                msg += reader::parser::to_string(err.kind);
+            } else {
+                msg += reader::lexer::to_string(err.kind);
+                if (!err.message.empty()) {
+                    msg += " (";
+                    msg += err.message;
+                    msg += ")";
+                }
+            }
+            msg += " at line " + std::to_string(err.span.start.line)
+                 + ", column " + std::to_string(err.span.start.column);
+        }, forms.error());
+        return std::unexpected(VMError{RuntimeErrorCode::UserError, std::move(msg)});
+    }
+
+    /// Convert every datum first, rooted, then cons them up back to front.
+    auto roots = heap.make_external_root_frame();
+    std::vector<LispVal> values;
+    values.reserve(forms->size());
+    for (const auto& form : *forms) {
+        if (!form) continue;
+        auto v = sexpr_to_value(*form, heap, intern);
+        if (!v.has_value()) return std::unexpected(v.error());
+        roots.push(*v);
+        values.push_back(*v);
+    }
+    if (one) {
+        if (values.size() == 1u) return values.front();
+        std::string msg(who);
+        msg += values.empty()
+            ? ": the text holds no datum"
+            : ": the text holds " + std::to_string(values.size()) + " data, not one (string->datums reads them all)";
+        return std::unexpected(VMError{RuntimeErrorCode::UserError, std::move(msg)});
+    }
+    LispVal list = nanbox::Nil;
+    for (auto it = values.rbegin(); it != values.rend(); ++it) {
+        auto cell = make_cons(heap, *it, list);
+        if (!cell.has_value()) return std::unexpected(cell.error());
+        list = *cell;
+        roots.push(list);
+    }
+    return list;
 }
 
 } ///< namespace eta::runtime

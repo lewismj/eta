@@ -43,6 +43,8 @@
 #include "eta/runtime/numeric_value.h"
 #include "eta/runtime/string_view.h"
 #include "eta/runtime/vm/vm.h"
+#include "eta/runtime/version.h"
+#include "eta/util/sha256.h"
 
 #ifndef _WIN32
 extern char** environ;
@@ -537,6 +539,27 @@ inline void register_os_primitives(
         auto path = resolve_module_source(std::string(*name));
         if (!path.has_value()) return False;
         return make_string(heap, intern_table, *path);
+    });
+
+    /// (%sha256-string text): lowercase hex SHA-256 of the UTF-8 bytes of text.
+    env.register_builtin("%sha256-string", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto text = require_string_arg(intern_table, args[0], "sha256-string", "text");
+        if (!text) return std::unexpected(text.error());
+        return make_string(heap, intern_table, util::sha256::hex_of_bytes(*text));
+    });
+
+    /// (%sha256-file path): lowercase hex SHA-256 of a file's bytes, #f if unreadable.
+    env.register_builtin("%sha256-file", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto path = require_path_arg(intern_table, args[0], "sha256-file");
+        if (!path) return std::unexpected(path.error());
+        auto digest = util::sha256::hex_of_file(*path);
+        if (!digest.has_value()) return False;
+        return make_string(heap, intern_table, *digest);
+    });
+
+    /// (%eta-version): the release this runtime was built from.
+    env.register_builtin("%eta-version", 0, false, [&heap, &intern_table](Args) -> std::expected<LispVal, RuntimeError> {
+        return make_string(heap, intern_table, std::string(eta_runtime_version()));
     });
 }
 

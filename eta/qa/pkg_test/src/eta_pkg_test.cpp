@@ -329,6 +329,87 @@ sha256 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
     BOOST_TEST(native.targets[1].triple == "x86_64-pc-windows-msvc");
 }
 
+namespace {
+
+[[nodiscard]] std::string native_manifest_with(std::string_view native_extra) {
+    return std::string(R"toml(
+[package]
+name = "lazy_pkg"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+
+[native]
+kind = "sidecar"
+abi = "eta-native-v1"
+id = "lazy_pkg_native"
+entry = "eta_register_extension_v1"
+)toml") + std::string(native_extra) + R"toml(
+
+[[native.targets]]
+triple = "x86_64-pc-windows-msvc"
+artifact = "native/eta_lazy.dll"
+sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)toml";
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(manifest_parses_declared_native_primitives_over_several_lines) {
+    const auto parsed = eta::package::parse_manifest(native_manifest_with(R"toml(primitives = [
+  "%lazy-open/1",   # opens
+  "%lazy-query/2+",
+  "lazy/zero/0",
+]
+)toml"));
+    BOOST_REQUIRE_MESSAGE(parsed.has_value(), (parsed ? std::string{} : parsed.error().message));
+    BOOST_REQUIRE(parsed->native.has_value());
+    const auto& primitives = parsed->native->primitives;
+    BOOST_REQUIRE_EQUAL(primitives.size(), 3u);
+    BOOST_TEST(primitives[0].name == "%lazy-open");
+    BOOST_TEST(primitives[0].arity == 1u);
+    BOOST_TEST(!primitives[0].has_rest);
+    BOOST_TEST(primitives[1].name == "%lazy-query");
+    BOOST_TEST(primitives[1].arity == 2u);
+    BOOST_TEST(primitives[1].has_rest);
+    /// The last '/' separates the arity, so names may contain '/'.
+    BOOST_TEST(primitives[2].name == "lazy/zero");
+    BOOST_TEST(primitives[2].arity == 0u);
+    /// The [[native.targets]] after the array still parse.
+    BOOST_REQUIRE_EQUAL(parsed->native->targets.size(), 1u);
+
+    /// Written back the same way.
+    const auto written = eta::package::write_manifest(*parsed);
+    BOOST_TEST(written.find("primitives = [\n  \"%lazy-open/1\",\n  \"%lazy-query/2+\",\n  \"lazy/zero/0\",\n]")
+               != std::string::npos);
+    const auto reparsed = eta::package::parse_manifest(written);
+    BOOST_REQUIRE(reparsed);
+    BOOST_REQUIRE(reparsed->native.has_value());
+    BOOST_TEST(reparsed->native->primitives.size() == 3u);
+}
+
+BOOST_AUTO_TEST_CASE(manifest_without_declared_primitives_has_none) {
+    const auto parsed = eta::package::parse_manifest(native_manifest_with(""));
+    BOOST_REQUIRE(parsed);
+    BOOST_REQUIRE(parsed->native.has_value());
+    BOOST_TEST(parsed->native->primitives.empty());
+    BOOST_TEST(eta::package::write_manifest(*parsed).find("primitives") == std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(manifest_rejects_malformed_native_primitives) {
+    for (const char* bad : {"primitives = [\"%x\"]",
+                            "primitives = [\"%x/\"]",
+                            "primitives = [\"/1\"]",
+                            "primitives = [\"%x/one\"]",
+                            "primitives = [\"%x/1\", \"%x/2\"]",
+                            "primitives = [\n\"%x/1\",\n"}) {
+        const auto parsed = eta::package::parse_manifest(native_manifest_with(bad));
+        BOOST_TEST(!parsed.has_value(), "accepted: " << bad);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(manifest_document_rejects_native_without_package_section) {
     const auto parsed = eta::package::parse_manifest_document(R"toml(
 [workspace]
