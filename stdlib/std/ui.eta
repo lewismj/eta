@@ -43,6 +43,7 @@
     ui:text
     ui:markdown
     ui:progress
+    ui:float
     ui:stat
     ui:kv
     ui:button
@@ -52,7 +53,9 @@
     ui:slider
     ui:select
     ui:toggle
+    ui:input
     ui:file-button
+    ui:download
     ui:tabs
     ui:table
     ui:data-table
@@ -337,6 +340,18 @@
     ;;@example
     ;; (ui:progress "Backtest" 'value 0.5 'detail "120 / 240 months")
     (defun ui:progress (label . args) (apply ui:node 'progress 'label label args))
+
+    ;;@doc (ui:float . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A box that floats over the page, pinned to a corner of the window,
+    ;; for what must stay in view whatever is on screen (work in progress,
+    ;; a notice). Props: 'title, 'corner ("bottom-right", the default,
+    ;; "bottom-left", "top-right", "top-left"), 'width. Leave it out of the
+    ;; tree to close it.
+    ;;@example
+    ;; (ui:float 'title "Working" (ui:progress "Backtest" 'value 0.5))
+    (defun ui:float args (apply ui:node 'float args))
     (defun ui:button (label . args) (apply ui:node 'button 'label label args))
 
     ;;@doc (ui:stat label value . props)
@@ -414,6 +429,26 @@
         (%ui-value-handler (%ui-opt opts 'on-change #f))
         (%ui-without opts '(on-change))))
 
+    ;;@doc (ui:input label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A text field. Props: 'value (a string), 'placeholder, 'multiline (#t
+    ;; for a text area), 'rows (text area height), 'on-change (called with
+    ;; the new text). The text is sent when committed (Enter, Ctrl+Enter in a
+    ;; text area, or leaving the field) and only if it changed; Escape
+    ;; restores the value.
+    ;;@example
+    ;; (ui:input "Name" 'value name 'on-change (lambda (v) (rename! v)))
+    (defun ui:input (label . opts)
+      (apply
+        ui:node
+        'text-input
+        'label
+        label
+        'on-change
+        (%ui-value-handler (%ui-opt opts 'on-change #f))
+        (%ui-without opts '(on-change))))
+
     ;;@doc (ui:toggle label . props)
     ;;@category UI
     ;;@module std.ui
@@ -468,6 +503,23 @@
           'on-load
           (and f (lambda (ev) (f (ui:event-ref ev "name" "") (ui:event-ref ev "text" ""))))
           (%ui-without opts '(on-load)))))
+
+    ;;@doc (ui:download text filename [mime])
+    ;;@category UI
+    ;;@module std.ui
+    ;; Offer `text` to the user as a file named `filename` (the browser
+    ;; saves it, usually to Downloads). `mime` defaults to "text/plain".
+    ;; Call it from an event handler while ui:run is running; the pair of
+    ;; ui:file-button for loading. Returns #t.
+    ;;@example
+    ;; (ui:button "Save" 'on-click (lambda (_) (ui:download (json:write-string project) "project.json" "application/json")))
+    (defun ui:download (text filename . rest)
+      (unless (string? text) (error "ui:download: text must be a string" text))
+      (unless (string? filename) (error "ui:download: filename must be a string" filename))
+      (unless (ui:url) (error "ui:download: no app is running (call it from a ui:run handler)"))
+      (let ((mime (if (and (pair? rest) (string? (car rest))) (car rest) "text/plain")))
+        (%ui-send (hash-map "type" "download" "text" text "filename" filename "mime" mime) #f)
+        #t))
 
     ;; ------------------------------------------------------------------
     ;; Fields and tables

@@ -89,7 +89,7 @@ version = \"0.1.0\"
 license = \"MIT\"
 
 [compatibility]
-eta = \">=0.6, <0.8\"
+eta = \">=0.2\"
 
 [native]
 kind = \"sidecar\"
@@ -110,7 +110,7 @@ version = \"0.1.0\"
 license = \"MIT\"
 
 [compatibility]
-eta = \">=0.6, <0.8\"
+eta = \">=0.2\"
 
 [dependencies]
 eta-http = { path = \"../http\" }

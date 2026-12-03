@@ -78,10 +78,11 @@ and `'()` are ignored, so `(if cond node #f)` and `(map ...)` work inline.
 | `(ui:panel . children)` / `(ui:card . children)` | Surface with an optional `'title`. |
 | `(ui:heading text)` / `(ui:text text)` | Text; `(ui:text s 'muted #t)` for secondary notes, `'tone "critical"` for an error (announced as an alert). |
 | `(ui:progress label)` | Progress of a computation: `'value` 0..1 (omit for unknown length), `'detail` text, `'tone "critical"` on failure. |
+| `(ui:float . children)` | A box floating over the page, pinned to a corner of the window: `'title`, `'corner` (`"bottom-right"` default, `"bottom-left"`, `"top-right"`, `"top-left"`), `'width`. Leave it out of the tree to close it. |
 | `(ui:markdown text)` | Markdown in the page, as in panel help (tables, code, `$...$` and `$$...$$` maths); `'tone` `"critical"`, `"good"` or `"warning"` adds a coloured rule. |
 | `(ui:stat label value)` | Headline figure. `'format`: `"num"`, `"pct"`, `"bp"`, `"int"`, `"usd"`. |
 | `(ui:kv rows)` | Key/value list from `(label . value)` pairs. |
-| `(ui:button label)` | `'on-click`, `'variant "primary"`. |
+| `(ui:button label)` | `'on-click`, `'variant "primary"`, `'disabled #t` (shown dimmed; clicks are ignored). |
 | `(ui:divider)` / `(ui:spacer)` | Separators. |
 
 ## Inputs
@@ -93,8 +94,10 @@ Input handlers receive the new value directly.
 | `(ui:slider label)` | `'min`, `'max`, `'step`, `'value`, `'format`, `'on-change`. Sends live (throttled) updates while dragging; `'live #f` sends only on release. |
 | `(ui:select label options)` | `options`: strings or `(value . label)` pairs. `'value`, `'on-change` (value string). |
 | `(ui:toggle label)` | `'value` (`#t`/`#f`), `'on-change` (boolean). |
+| `(ui:input label)` | `'value` (string), `'placeholder`, `'multiline`, `'rows`, `'on-change` (string, sent on Enter or leaving the field, only if changed). |
 | `(ui:tabs tabs)` | Tab bar over the active tab's content. `tabs`: ids or `(id . label)` pairs; `'value` (active id), `'on-change` (chosen id). Pass only the active tab's content as children, so only the tab on screen is built and sent. |
 | `(ui:file-button label)` | Opens the browser's file picker. `'accept` (e.g. `".csv"`), `'on-load` (called with the file name and its text). Files over 1 MB are refused in the browser. |
+| `(ui:download text filename [mime])` | Not a node: called from a handler, it offers `text` to the user as a file (the browser saves it, usually to Downloads). `mime` defaults to `"text/plain"`. Raises outside `ui:run`. |
 
 ## Tables
 

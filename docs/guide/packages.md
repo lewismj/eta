@@ -62,6 +62,32 @@ Default selection behavior:
   - aggregate commands follow workspace-root defaults,
   - single-target commands require `-p/--package`.
 
+## Eta version range
+
+Every package states which Eta releases it works with:
+
+```toml
+[compatibility]
+eta = ">=0.3, <0.4"
+```
+
+`eta run`, `test`, `build`, `bench` and the dependency commands refuse a
+project when it, or any package it depends on, excludes the running Eta
+(`eta --version`), naming the package, its range and the running version.
+Set `ETA_IGNORE_COMPATIBILITY=1` to run it anyway, e.g. to try a package on a
+newer Eta.
+
+A range is comparators separated by commas, all of which must hold:
+`>=V`, `>V`, `<=V`, `<V`, `=V` or a bare `V` (exact), `^V` (same major; for
+0.x, same minor), `~V` (same minor), and `*`. Missing minor or patch
+numbers are 0. A development build reports its `git describe` version
+(`v0.2.1-14-gabc1234`), which counts as the release it follows (0.2.1);
+pre-releases (`0.3.0-rc1`) sort before their release.
+
+`eta new` and `eta init` write a range from the running Eta to its next
+breaking release (`>=0.2.1, <0.3` on Eta 0.2.1). Before 1.0, each minor
+release may break packages, so state an upper bound.
+
 ## Dependency source forms
 
 ```toml
@@ -129,6 +155,13 @@ Notes:
 - Imports resolve normally; when an imported module depends on sidecar-backed
   primitives, those primitives must already be loadable through the current
   package or bundled context.
+- Spawned actors (`std.actor` `spawn`, `std.actor.pool` workers) run in their
+  own VM with their own heap, and get their own sidecar primitives: when an
+  actor starts, each sidecar loaded so far binds again to the actor's VM. So
+  `std.stats`, `std.torch` and other sidecar-backed modules work inside
+  actors exactly as on the main thread. A sidecar's entrypoint is therefore
+  called once per runtime, possibly from an actor's thread (see
+  `eta/core/src/eta/native/sdk.h`).
 
 ## Layout
 

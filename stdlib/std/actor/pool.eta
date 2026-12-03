@@ -37,6 +37,8 @@
     pool:await
     pool:map
     pool:result
+    pool:cancel!
+    pool:forget!
     pool:failed?
     pool:stats
     pool:size
@@ -247,6 +249,7 @@
                     'failed 0
                     'retried 0
                     'workers-lost 0
+                    'cancelled 0
                     'stopped #f))))
         (when (and (> local-count 0) (not (procedure? handler)))
           (error "pool:start: local workers need 'handler"))
@@ -409,6 +412,43 @@
 
     (defun pool:failed? (outcome) (and (pair? outcome) (not (car outcome))))
 
+    ;;@doc (pool:cancel! pool ids)
+    ;;@category Actor
+    ;;@module std.actor.pool
+    ;; Drop the jobs in `ids` that are still queued: they will not run, and
+    ;; their outcome is (#f . "cancelled"). Jobs already on a worker finish
+    ;; as usual. Returns how many were dropped. For work that a newer
+    ;; request has made obsolete (the user changed the model, say).
+    ;;@example
+    ;; (pool:cancel! p old-ids)
+    (defun pool:cancel! (p ids)
+      (let ((queued (filter (lambda (id)
+                              (let ((j (hash-map-ref (%get p 'jobs) id #f)))
+                                (and j (not (list-ref j 1)))))
+                            ids)))
+        (%put! p 'queue (filter (lambda (id) (not (member id queued))) (%get p 'queue)))
+        ;; Settled by hand: a cancelled job is not a failure.
+        (for-each
+          (lambda (id)
+            (%put! p 'jobs (hash-map-dissoc (%get p 'jobs) id))
+            (%put! p 'results (hash-map-assoc (%get p 'results) id (cons #f "cancelled"))))
+          queued)
+        (%put! p 'cancelled (+ (%get p 'cancelled) (length queued)))
+        (length queued)))
+
+    ;;@doc (pool:forget! pool ids)
+    ;;@category Actor
+    ;;@module std.actor.pool
+    ;; Drop the stored outcomes of those jobs in `ids` that have finished, so
+    ;; a long-running pool does not keep every result it ever produced.
+    ;; Pending jobs are left alone. Returns how many outcomes were dropped.
+    ;;@example
+    ;; (pool:forget! p (list id))
+    (defun pool:forget! (p ids)
+      (let ((done (filter (lambda (id) (hash-map-ref (%get p 'results) id #f)) ids)))
+        (%put! p 'results (foldl (lambda (acc id) (hash-map-dissoc acc id)) (%get p 'results) done))
+        (length done)))
+
     ;;@doc (pool:await pool ids [timeout-ms])
     ;;@category Actor
     ;;@module std.actor.pool
@@ -467,7 +507,8 @@
           'completed (%get p 'completed)
           'failed (%get p 'failed)
           'retried (%get p 'retried)
-          'workers-lost (%get p 'workers-lost))))
+          'workers-lost (%get p 'workers-lost)
+          'cancelled (%get p 'cancelled))))
 
     ;;@doc (pool:stop pool)
     ;;@category Actor

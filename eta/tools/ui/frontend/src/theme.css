@@ -60,15 +60,20 @@
   --dag-driver: var(--accent);
   --dag-outcome: var(--series-4);
 
-  /* Eta source in the info drawer's Code tab */
-  --code-comment: #7d8590;
-  --code-string: #7fc4a0;
-  --code-number: #e0a458;
-  --code-constant: #e0a458;
-  --code-symbol: #c7a0e8;
-  --code-special: #6fa8e8;
-  --code-def: #f0d080;
-  --code-paren: #5d6670;
+  /* Eta source in the info drawer's Code tab: the Eta Dark editor theme
+     (editors/vscode/themes/eta-dark-color-theme.json), scope for scope */
+  /* progress bars: lime green */
+  --progress: #9ccc3c;
+  --code-bg: #1d2128;
+  --code-fg: #e7e2dc;
+  --code-comment: #8a9099;
+  --code-string: #e6d3d8;
+  --code-number: #b89a78;
+  --code-constant: #e4c1ca;
+  --code-symbol: #9aa1ab;
+  --code-special: #b094a1;
+  --code-def: #c7ced8;
+  --code-paren: #9aa1ab;
 
   /* Shape & motion */
   --radius-s: 6px;
@@ -117,14 +122,18 @@
   --accent-ink: #000000;
   --accent-soft: rgba(149, 168, 184, 0.25);
   --highlight: #9e5b72;
-  --code-comment: #6f6d68;
-  --code-string: #18794e;
-  --code-number: #a35c00;
-  --code-constant: #a35c00;
-  --code-symbol: #7a3fb0;
-  --code-special: #1f5fb4;
-  --code-def: #8a5a00;
-  --code-paren: #a9a7a1;
+  /* the Eta Light editor theme (eta-light-color-theme.json) */
+  --progress: #6aa300;
+  --code-bg: #f5f5f4;
+  --code-fg: #000000;
+  --code-comment: #5b5b5b;
+  --code-string: #3f7d3f;
+  --code-number: #1f6fb5;
+  --code-constant: #5ba85b;
+  --code-symbol: #b76b84;
+  --code-special: #b76b84;
+  --code-def: #000000;
+  --code-paren: #5b5b5b;
   --dag-pos: #e34948;
   --dag-neg: #2a78d6;
 }
@@ -389,6 +398,12 @@ body {
 .field-error {
   font-size: var(--fs-xs);
   color: var(--critical);
+}
+.button:disabled {
+  opacity: 0.45;
+  cursor: default;
+  border-color: var(--border-strong);
+  transform: none;
 }
 .button:focus-visible {
   outline: 2px solid var(--accent);
@@ -757,6 +772,25 @@ body {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-s);
   padding: 6px 8px;
+}
+.text-input input,
+.text-input textarea {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  padding: 6px 8px;
+  min-width: 0;
+}
+.text-input textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+.text-input input:focus-visible,
+.text-input textarea:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .toggle {
   flex-direction: row;
@@ -1509,7 +1543,7 @@ body {
 }
 pre.code {
   margin: 0;
-  background: var(--surface-1);
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-s);
   padding: 10px 12px;
@@ -1517,16 +1551,16 @@ pre.code {
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--text-primary);
+  color: var(--code-fg);
   tab-size: 2;
 }
 .tok-comment { color: var(--code-comment); font-style: italic; }
 .tok-string { color: var(--code-string); }
 .tok-number { color: var(--code-number); }
 .tok-constant { color: var(--code-constant); }
-.tok-symbol { color: var(--code-symbol); }
-.tok-special { color: var(--code-special); font-weight: 600; }
-.tok-def { color: var(--code-def); font-weight: 600; }
+.tok-symbol { color: var(--code-symbol); font-style: italic; }
+.tok-special { color: var(--code-special); }
+.tok-def { color: var(--code-def); }
 .tok-paren { color: var(--code-paren); }
 .info-body {
   flex: 1;
@@ -1538,6 +1572,38 @@ pre.code {
   color: var(--text-secondary);
   line-height: 1.55;
 }
+/* ui:float: a box pinned to a corner of the window, over the page. */
+.float {
+  position: fixed;
+  z-index: 50;
+  width: 340px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  animation: float-in var(--t-med) var(--ease-out);
+}
+.float-bottom-right { right: 16px; bottom: 16px; }
+.float-bottom-left { left: 16px; bottom: 16px; }
+.float-top-right { right: 16px; top: 16px; }
+.float-top-left { left: 16px; top: 16px; }
+.float-title {
+  font-size: var(--fs-s);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+@keyframes float-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
 /* ui:progress: a computation under way. */
 .progress {
   display: flex;
@@ -1562,7 +1628,7 @@ pre.code {
 }
 .progress-track {
   position: relative;
-  height: 4px;
+  height: 6px;
   border-radius: 2px;
   background: var(--border);
   overflow: hidden;
@@ -1570,7 +1636,7 @@ pre.code {
 .progress-fill {
   height: 100%;
   border-radius: 2px;
-  background: var(--accent);
+  background: var(--progress);
   transition: width var(--t-med) var(--ease-out);
 }
 .progress.complete .progress-fill {

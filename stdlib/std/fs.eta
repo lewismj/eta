@@ -12,7 +12,8 @@
     fs:temp-file
     fs:temp-directory
     fs:file-modification-time
-    fs:file-size)
+    fs:file-size
+    fs:module-source-path)
   (begin
 
     ;;@doc (fs:file-exists?)
@@ -33,4 +34,15 @@
     (define fs:file-modification-time file-modification-time)
     (define fs:file-size file-size)
 
-    (defun fs:path-join args (apply path-join args))))
+    (defun fs:path-join args (apply path-join args))
+
+    ;;@doc (fs:module-source-path name)
+    ;;@category Fs
+    ;;@module std.fs
+    ;; The .eta source file of module `name` (a symbol such as 'std.causal or a
+    ;; string) as found on the module path: the file the loader would use,
+    ;; or the source beside the bytecode it would use. #f when no source is
+    ;; installed (bytecode-only) or the module is not on the path.
+    ;;@example
+    ;; (fs:module-source-path 'std.causal)
+    (defun fs:module-source-path (name) (%module-source-path name))))

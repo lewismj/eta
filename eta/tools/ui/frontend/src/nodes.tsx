@@ -7,7 +7,7 @@ import { Plot } from './chart/Plot';
 import { Heatmap } from './chart/Heatmap';
 import { Surface } from './chart/Surface';
 import { Dag } from './chart/Dag';
-import { FileButton, Slider, Select, Toggle } from './inputs';
+import { FileButton, Slider, Select, TextInput, Toggle } from './inputs';
 import { Table } from './Table';
 import { InfoButton, hasInfo } from './info';
 import { renderMarkdown, typesetMath } from './markdown';
@@ -114,6 +114,28 @@ const Panel: Component<NodeProps> = (props) => (
   </section>
 );
 
+/** A box floating over the page, pinned to a corner of the window. */
+const CORNERS = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
+const Float: Component<NodeProps> = (props) => {
+  const corner = () => {
+    const c = str(props.node.p.corner);
+    return CORNERS.includes(c) ? c : 'bottom-right';
+  };
+  return (
+    <aside
+      class={`float float-${corner()}`}
+      role="status"
+      aria-live="polite"
+      style={typeof props.node.p.width === 'number' ? { width: `${props.node.p.width}px` } : {}}
+    >
+      <Show when={str(props.node.p.title)}>
+        <div class="float-title">{str(props.node.p.title)}</div>
+      </Show>
+      <Children node={props.node} />
+    </aside>
+  );
+};
+
 const Heading: Component<NodeProps> = (props) => <h2 class="heading">{str(props.node.p.text)}</h2>;
 
 // 'muted dims the text; 'tone "critical" marks it as an error.
@@ -208,9 +230,10 @@ const Kv: Component<NodeProps> = (props) => {
 const Button: Component<NodeProps> = (props) => (
   <button
     class={props.node.p.variant === 'primary' ? 'button primary' : 'button'}
+    disabled={props.node.p.disabled === true}
     onClick={() => {
       const h = props.node.p['on-click'];
-      if (isHandler(h)) emitHandler(h);
+      if (props.node.p.disabled !== true && isHandler(h)) emitHandler(h);
     }}
   >
     {str(props.node.p.label)}
@@ -233,6 +256,7 @@ const registry: Record<string, Component<NodeProps>> = {
   text: Text,
   markdown: Markdown,
   progress: Progress,
+  float: Float,
   stat: Stat,
   kv: Kv,
   button: Button,
@@ -247,6 +271,7 @@ const registry: Record<string, Component<NodeProps>> = {
   select: Select,
   toggle: Toggle,
   'file-button': FileButton,
+  'text-input': TextInput,
   tabs: Tabs,
 };
 

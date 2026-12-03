@@ -40,6 +40,9 @@ struct Driver::SpawnedActorState {
     std::vector<std::uint8_t> funcs_bytes;
     std::vector<std::uint8_t> captures_bytes;
 
+    /// The child runtime as native sidecars see it; outlives the child VM.
+    std::unique_ptr<native::SidecarRuntimeBindingV1> child_sidecar_binding;
+
     std::unique_ptr<runtime::memory::heap::Heap> child_heap;
     std::unique_ptr<runtime::memory::intern::InternTable> child_intern;
     std::unique_ptr<runtime::vm::VM> child_vm;
@@ -184,6 +187,31 @@ Driver::Driver(ModulePathResolver resolver,
         vm_,
         command_line_arguments_);
 
+    /**
+     * `(module-source-path 'm)`: the .eta file of module `m` on this
+     * session's module path. Prefer the file the loader would use; when that
+     * is bytecode, the .eta beside it; failing that, the first .eta on the
+     * path. Bytecode-only installs give #f.
+     */
+    runtime::set_module_source_resolver(this, [this](const std::string& module_name)
+                                                  -> std::optional<std::string> {
+        const auto matches = resolver_.resolve_all(module_name);
+        if (matches.empty()) return std::nullopt;
+        const auto source_of = [](const std::filesystem::path& file) -> std::optional<std::filesystem::path> {
+            if (file.extension() == ".eta") return file;
+            auto beside = file;
+            beside.replace_extension(".eta");
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(beside, ec) && !ec) return beside;
+            return std::nullopt;
+        };
+        if (auto first = source_of(matches.front())) return first->string();
+        for (const auto& match : matches) {
+            if (match.extension() == ".eta") return match.string();
+        }
+        return std::nullopt;
+    });
+
     /// Detect etai binary path if not explicitly supplied
     if (etai_path.empty()) {
         etai_path = detect_etai_path();
@@ -244,6 +272,7 @@ Driver::Driver(ModulePathResolver resolver,
 }
 
 Driver::~Driver() {
+    runtime::clear_module_source_resolver(this);
     if (actor_system_) {
         actor_system_->shutdown();
     }
@@ -604,6 +633,7 @@ void Driver::emit_sidecar_error(std::string message) {
 }
 
 bool Driver::ensure_package_sidecars_loaded(std::optional<fs::path> start_dir) {
+    const std::lock_guard<std::mutex> lock(sidecar_mutex_);
     return sidecar_manager_.ensure_package_sidecars_loaded(
         std::move(start_dir), resolver_.dirs(), etai_path_);
 }
@@ -833,6 +863,71 @@ std::expected<runtime::types::Pid, runtime::error::RuntimeError> Driver::spawn_a
     return *spawned;
 }
 
+/**
+ * Give a spawned actor's VM its own native sidecar primitives.
+ *
+ * The primitives registered for the main runtime capture its heap, so they
+ * must not run on the actor's VM. Each loaded sidecar's entrypoint runs again
+ * against the child's heap, intern table and VM; sidecar symbols that are
+ * builtins overwrite the child's placeholders, and the rest fill extension
+ * slots in the parent's order, since the actor's bytecode was compiled
+ * against the parent's global layout. An extension primitive that did not
+ * come from a sidecar cannot be rebound and fails when called.
+ */
+std::expected<void, std::string> Driver::bind_sidecars_for_child(SpawnedActorState& state) {
+    state.child_sidecar_binding = std::make_unique<native::SidecarRuntimeBindingV1>();
+    auto& binding = *state.child_sidecar_binding;
+    binding.heap = state.child_heap.get();
+    binding.intern_table = state.child_intern.get();
+    binding.vm = state.child_vm.get();
+    binding.function_registry = state.child_registry.get();
+    binding.vm_globals = &state.child_vm->globals();
+    binding.mailbox_value = nullptr;
+    binding.etai_path = &etai_path_;
+    binding.module_search_path = &module_search_path_;
+    binding.actor_process_manager = sidecar_runtime_binding_.actor_process_manager;
+    binding.process_manager = sidecar_runtime_binding_.process_manager;
+
+    std::unordered_map<std::string, runtime::types::PrimitiveFunc> sidecar_funcs;
+    std::vector<runtime::ExtensionSpec> parent_extensions;
+    {
+        const std::lock_guard<std::mutex> lock(sidecar_mutex_);
+        auto bound = sidecar_manager_.bind_loaded_sidecars(&binding);
+        if (!bound) {
+            return std::unexpected("native sidecar binding failed: " + bound.error());
+        }
+        for (auto& primitive : *bound) {
+            sidecar_funcs.insert_or_assign(std::move(primitive.name), std::move(primitive.func));
+        }
+        parent_extensions = extensions_.specs();
+    }
+
+    for (auto& [name, func] : sidecar_funcs) {
+        if (state.child_builtins->lookup(name).has_value()) {
+            state.child_builtins->overwrite_func(name, std::move(func));
+            func = nullptr;
+        }
+    }
+
+    for (const auto& spec : parent_extensions) {
+        runtime::types::PrimitiveFunc func;
+        if (auto it = sidecar_funcs.find(spec.name); it != sidecar_funcs.end() && it->second) {
+            func = std::move(it->second);
+        } else {
+            func = [name = spec.name](runtime::types::PrimitiveArgs)
+                -> std::expected<runtime::nanbox::LispVal, runtime::error::RuntimeError> {
+                runtime::error::VMError error;
+                error.code = runtime::error::RuntimeErrorCode::NotImplemented;
+                error.message = "primitive '" + name
+                    + "' is registered by the host and cannot be called from a spawned actor";
+                return std::unexpected(runtime::error::RuntimeError{std::move(error)});
+            };
+        }
+        state.child_extensions->register_extension(spec.name, spec.arity, spec.has_rest, std::move(func));
+    }
+    return {};
+}
+
 void Driver::run_spawned_actor(runtime::types::Pid pid,
                                const std::shared_ptr<SpawnedActorState>& state) {
     (void)pid;
@@ -891,6 +986,16 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
         state->child_builtins->verify_all_patched();
 
         state->child_extensions = std::make_unique<runtime::ExtensionEnvironment>();
+        state->child_registry = std::make_unique<semantics::BytecodeFunctionRegistry>();
+
+        if (auto bound = bind_sidecars_for_child(*state); !bound) {
+            if (actor_system_) {
+                actor_system_->set_current_thread_last_yield_reason(
+                    runtime::actor::ActorSystem::YieldReason::Error);
+            }
+            std::cerr << "[actor-spawn] " << bound.error() << "\n";
+            return;
+        }
         state->child_primitive_installer = std::make_unique<RuntimePrimitiveInstaller>(
             *state->child_heap,
             *state->child_builtins,
@@ -914,7 +1019,6 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
             return;
         }
 
-        state->child_registry = std::make_unique<semantics::BytecodeFunctionRegistry>();
         runtime::vm::BytecodeSerializer serializer(*state->child_heap, *state->child_intern);
         std::istringstream bytecode_stream(
             std::string(state->funcs_bytes.begin(), state->funcs_bytes.end()),

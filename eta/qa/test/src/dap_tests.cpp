@@ -520,7 +520,7 @@ BOOST_AUTO_TEST_CASE(launch_uses_program_workspace_for_dependency_resolution) {
             << "version = \"1.0.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n"
             << "dep = { path = \"../dep\" }\n";
     }
@@ -742,7 +742,7 @@ BOOST_AUTO_TEST_CASE(launch_uses_workspace_member_context_with_mock_native_metad
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n"
             << "lib = { path = \"../lib\" }\n\n"
             << "[native]\n"
@@ -764,7 +764,7 @@ BOOST_AUTO_TEST_CASE(launch_uses_workspace_member_context_with_mock_native_metad
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n";
     }
     {

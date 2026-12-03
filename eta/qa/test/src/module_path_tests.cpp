@@ -392,7 +392,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 )toml");
 
     EnvVarGuard guard("ETA_MODULE_PATH");
@@ -482,7 +482,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 )toml");
     const auto duckdb_module =
         d.create_file("packages/db/native/duckdb/src/db/duckdb.eta", "(module db.duckdb)\n");
@@ -513,7 +513,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 )toml");
     d.create_file("second/eta.toml", R"toml(
 [package]
@@ -522,7 +522,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 )toml");
     const auto first_module =
         d.create_file("first/src/dup/shared.eta", "(module dup.shared (begin 1))\n");
@@ -560,7 +560,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 )toml");
     const auto module_file =
         d.create_file("norm/src/dup/norm.eta", "(module dup.norm (begin 1))\n");
@@ -648,7 +648,7 @@ version = "1.0.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 )toml");
@@ -715,7 +715,7 @@ version = "1.0.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 dep = { path = "../dep" }
@@ -776,7 +776,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 lib = { path = "../lib" }
@@ -789,7 +789,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 )toml");
@@ -857,7 +857,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 lib = { path = "../lib" }
@@ -881,7 +881,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 )toml");
@@ -944,7 +944,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 lib = { path = "../lib" }
@@ -956,7 +956,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 )toml");

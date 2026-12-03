@@ -55,6 +55,19 @@
                 (assert-true (fs:directory? child))
                 (assert-true (member "child" (fs:list-directory base))))))
           (make-test
+            "module-source-path finds stdlib sources and nothing else"
+            (lambda ()
+              (let ((causal (fs:module-source-path 'std.causal))
+                    (by-string (fs:module-source-path "std.fs")))
+                (assert-true (string? causal))
+                (assert-true (fs:file-exists? causal))
+                (assert-equal ".eta" (substring causal (- (string-length causal) 4) (string-length causal)))
+                (assert-true (string? by-string))
+                (assert-true (fs:file-exists? by-string)))
+              (assert-equal #f (fs:module-source-path 'no.such.module_xyz))
+              (let ((r (catch (cons 'ok (fs:module-source-path 42)))))
+                (assert-false (and (pair? r) (eq? (car r) 'ok))))))
+          (make-test
             "path operations produce expected shapes"
             (lambda ()
               (let ((joined (fs:path-join "a" "b" "c.txt")))

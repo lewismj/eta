@@ -13,6 +13,9 @@
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
+#include <functional>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
@@ -55,6 +58,50 @@ using namespace eta::runtime::nanbox;
 
 using Args = std::span<const LispVal>;
 namespace fs = std::filesystem;
+
+/**
+ * @brief Finds the source file of a module, for `%module-source-path`.
+ *
+ * The module path lives in the session (the Driver), which the runtime does
+ * not see; the Driver installs a resolver here and removes it when it goes.
+ * One hook serves the whole process, actors included.
+ */
+using ModuleSourceResolver = std::function<std::optional<std::string>(const std::string& module_name)>;
+
+struct ModuleSourceHook {
+    std::mutex mutex;
+    const void* owner{nullptr};
+    ModuleSourceResolver resolve;
+};
+
+inline ModuleSourceHook& module_source_hook() {
+    static ModuleSourceHook hook;
+    return hook;
+}
+
+inline void set_module_source_resolver(const void* owner, ModuleSourceResolver resolve) {
+    auto& hook = module_source_hook();
+    std::lock_guard lock(hook.mutex);
+    hook.owner = owner;
+    hook.resolve = std::move(resolve);
+}
+
+/// Remove the resolver if `owner` installed it (a later owner's stays).
+inline void clear_module_source_resolver(const void* owner) {
+    auto& hook = module_source_hook();
+    std::lock_guard lock(hook.mutex);
+    if (hook.owner != owner) return;
+    hook.owner = nullptr;
+    hook.resolve = nullptr;
+}
+
+inline std::optional<std::string> resolve_module_source(const std::string& module_name) {
+    auto& hook = module_source_hook();
+    // Held during the call so the owner cannot be destroyed under it.
+    std::lock_guard lock(hook.mutex);
+    if (!hook.resolve) return std::nullopt;
+    return hook.resolve(module_name);
+}
 
 inline RuntimeError os_type_error(std::string message) {
     return RuntimeError{VMError{RuntimeErrorCode::TypeError, std::move(message)}};
@@ -476,6 +523,20 @@ inline void register_os_primitives(
         const auto size = fs::file_size(*path, ec);
         if (ec) return std::unexpected(os_type_error("file-size: failed to query file size"));
         return make_fixnum(heap, static_cast<std::int64_t>(size));
+    });
+
+    env.register_builtin("%module-source-path", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        const LispVal value = args[0];
+        if (!ops::is_boxed(value) || (ops::tag(value) != Tag::Symbol && ops::tag(value) != Tag::String)) {
+            return std::unexpected(os_type_error("module-source-path: module name must be a symbol or string"));
+        }
+        auto name = intern_table.get_string(ops::payload(value));
+        if (!name.has_value() || name->empty()) {
+            return std::unexpected(os_type_error("module-source-path: module name must be a symbol or string"));
+        }
+        auto path = resolve_module_source(std::string(*name));
+        if (!path.has_value()) return False;
+        return make_string(heap, intern_table, *path);
     });
 }
 

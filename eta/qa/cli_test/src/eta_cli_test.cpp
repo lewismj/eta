@@ -6,6 +6,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -396,7 +397,7 @@ std::string make_manifest(const std::string& name,
     manifest += "version = \"" + version + "\"\n";
     manifest += "license = \"MIT\"\n\n";
     manifest += "[compatibility]\n";
-    manifest += "eta = \">=0.6, <0.8\"\n\n";
+    manifest += "eta = \">=0.2\"\n\n";
     manifest += "[dependencies]\n";
     manifest += deps_table;
     return manifest;
@@ -647,7 +648,7 @@ void configure_fixture_native_sidecar_dependency(
                  << "version = \"0.1.0\"\n"
                  << "license = \"MIT\"\n\n"
                  << "[compatibility]\n"
-                 << "eta = \">=0.6, <0.8\"\n\n"
+                 << "eta = \">=0.2\"\n\n"
                  << "[dependencies]\n\n"
                  << "[native]\n"
                  << "kind = \"sidecar\"\n"
@@ -1230,6 +1231,90 @@ BOOST_AUTO_TEST_CASE(repl_prof_rejects_invalid_hz) {
     const auto result = run_eta_repl(temp.path, ":prof --hz 0\n(exit)\n");
     BOOST_REQUIRE_MESSAGE(result.exit_code == 0, result.output);
     BOOST_TEST(result.output.find(":prof: --hz must be a positive integer") != std::string::npos);
+}
+
+/// A manifest whose [compatibility].eta is `range`.
+std::string make_manifest_with_range(const std::string& name,
+                                     const std::string& range,
+                                     const std::string& deps_table = "") {
+    std::string manifest = make_manifest(name, "0.1.0", deps_table);
+    const std::string placeholder = "eta = \">=0.2\"";
+    manifest.replace(manifest.find(placeholder), placeholder.size(), "eta = \"" + range + "\"");
+    return manifest;
+}
+
+void write_hello_app(TempDir& temp, const std::string& dir, const std::string& name) {
+    temp.write_file(dir + "/src/" + name + ".eta",
+                    "(module " + name + "\n  (import std.io)\n  (begin (display \"hello-compat\") (newline)))\n");
+}
+
+/// Sets an environment variable for the life of the object (children inherit it).
+struct ScopedEnv {
+    std::string name;
+    ScopedEnv(std::string n, const std::string& value) : name(std::move(n)) {
+#ifdef _WIN32
+        _putenv_s(name.c_str(), value.c_str());
+#else
+        setenv(name.c_str(), value.c_str(), 1);
+#endif
+    }
+    ~ScopedEnv() {
+#ifdef _WIN32
+        _putenv_s(name.c_str(), "");
+#else
+        unsetenv(name.c_str());
+#endif
+    }
+};
+
+BOOST_AUTO_TEST_CASE(new_scaffolds_a_range_that_admits_this_eta) {
+    TempDir temp;
+    const auto created = run_eta(temp.path, {"new", "compat_app", "--bin"});
+    BOOST_REQUIRE_MESSAGE(created.exit_code == 0, created.output);
+    const auto manifest = read_text_file(temp.path / "compat_app" / "eta.toml");
+    BOOST_TEST(manifest.find("eta = \">=") != std::string::npos);
+    const auto ran = run_eta(temp.path / "compat_app", {"run"});
+    BOOST_TEST_MESSAGE(ran.output);
+    BOOST_TEST(ran.output.find("requires Eta") == std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(run_refuses_a_package_whose_range_excludes_this_eta) {
+    TempDir temp;
+    temp.write_file("app/eta.toml", make_manifest_with_range("app", ">=0.0.1, <0.1"));
+    write_hello_app(temp, "app", "app");
+
+    const auto result = run_eta(temp.path / "app", {"run"});
+    BOOST_TEST(result.exit_code != 0);
+    BOOST_TEST(result.output.find("package 'app' requires Eta >=0.0.1, <0.1") != std::string::npos);
+    BOOST_TEST(result.output.find("but this is Eta") != std::string::npos);
+    BOOST_TEST(result.output.find("hello-compat") == std::string::npos);
+
+    const auto tested = run_eta(temp.path / "app", {"test"});
+    BOOST_TEST(tested.exit_code != 0);
+    BOOST_TEST(tested.output.find("requires Eta") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(run_refuses_a_dependency_whose_range_excludes_this_eta) {
+    TempDir temp;
+    temp.write_file("app/eta.toml", make_manifest("app", "0.1.0", "dep = { path = \"../dep\" }\n"));
+    temp.write_file("dep/eta.toml", make_manifest_with_range("dep", ">=99.0"));
+    write_hello_app(temp, "app", "app");
+    temp.write_file("dep/src/dep.eta", "(module dep (begin))\n");
+
+    const auto result = run_eta(temp.path / "app", {"run"});
+    BOOST_TEST(result.exit_code != 0);
+    BOOST_TEST(result.output.find("package 'dep' requires Eta >=99.0") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(ignore_compatibility_runs_an_excluded_package) {
+    TempDir temp;
+    temp.write_file("app/eta.toml", make_manifest_with_range("app", "<0.1"));
+    write_hello_app(temp, "app", "app");
+
+    ScopedEnv skip("ETA_IGNORE_COMPATIBILITY", "1");
+    const auto result = run_eta(temp.path / "app", {"run"});
+    BOOST_REQUIRE_MESSAGE(result.exit_code == 0, result.output);
+    BOOST_TEST(result.output.find("hello-compat") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(run_manifest_mode_keeps_first_hit_semantics_by_default) {

@@ -20,4 +20,5 @@ Filesystem and path primitives. Re-exports of the runtime `%fs-*` built-ins.
 | `(fs:temp-directory [prefix])` | Create a unique temporary directory. |
 | `(fs:file-modification-time path)` | Modification time as Unix epoch seconds. |
 | `(fs:file-size path)` | Size in bytes. |
+| `(fs:module-source-path module)` | The `.eta` source of a module (`'std.causal` or `"std.causal"`) on the module path, or `#f` (not found, or installed as bytecode only). |
 

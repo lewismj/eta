@@ -7,11 +7,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "eta/native/extension_registry.h"
 #include "eta/native/sidecar_loader.h"
@@ -49,6 +51,16 @@ public:
         virtual void emit_sidecar_error(std::string message) = 0;
     };
 
+    /**
+     * @brief One sidecar primitive bound to a particular runtime.
+     */
+    struct BoundPrimitive {
+        std::string name;
+        uint32_t arity{0};
+        bool has_rest{false};
+        runtime::types::PrimitiveFunc func;
+    };
+
     explicit NativeSidecarManager(Host& host)
         : host_(host),
           loader_(registry_) {}
@@ -72,6 +84,20 @@ public:
     bool ensure_package_sidecars_loaded(std::optional<fs::path> start_dir,
                                         std::span<const fs::path> module_dirs,
                                         std::string_view etai_path);
+
+    /**
+     * @brief Bind every sidecar loaded so far to another runtime.
+     *
+     * Runs each loaded sidecar's entrypoint again with @p runtime_context (a
+     * SidecarRuntimeBindingV1 for that runtime) and returns its primitives,
+     * ready to install there. Used for spawned actor VMs: the primitives
+     * registered for the main runtime hold its heap and must not run on
+     * another thread's VM. Nothing is registered with the host.
+     *
+     * Not synchronised: the caller serialises it with sidecar loading.
+     */
+    [[nodiscard]] std::expected<std::vector<BoundPrimitive>, std::string>
+    bind_loaded_sidecars(void* runtime_context) const;
 
 private:
     static runtime::types::PrimitiveFunc make_sidecar_placeholder_primitive(

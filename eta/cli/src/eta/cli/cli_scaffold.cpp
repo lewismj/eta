@@ -6,6 +6,7 @@
 #include <system_error>
 
 #include "eta/cli/cli_internal.h"
+#include "eta/package/semver.h"
 
 namespace eta::cli {
 
@@ -30,6 +31,19 @@ ErrorResult write_text_file(const fs::path& path, std::string_view content) {
     return {};
 }
 
+/// The range a new package states: this Eta up to its next breaking release
+/// (next minor for 0.x, next major after 1.0).
+[[nodiscard]] std::string default_compatibility_range() {
+    const auto running = eta::package::semver::parse_version(ETA_CLI_VERSION);
+    if (!running) return "*";
+    const auto lower = std::to_string(running->major) + "." + std::to_string(running->minor) + "."
+        + std::to_string(running->patch);
+    const auto upper = running->major == 0
+        ? "0." + std::to_string(running->minor + 1)
+        : std::to_string(running->major + 1) + ".0";
+    return ">=" + lower + ", <" + upper;
+}
+
 [[nodiscard]] std::string render_manifest(std::string_view package_name) {
     std::ostringstream out;
     out << "[package]\n"
@@ -38,7 +52,7 @@ ErrorResult write_text_file(const fs::path& path, std::string_view content) {
         << "license = \"MIT\"\n"
         << "\n"
         << "[compatibility]\n"
-        << "eta = \">=0.6, <0.8\"\n"
+        << "eta = \"" << default_compatibility_range() << "\"\n"
         << "\n"
         << "[dependencies]\n";
     return out.str();

@@ -170,3 +170,60 @@ export function FileButton(props: NodeProps) {
     </div>
   );
 }
+
+/**
+ * A text field. It sends `on-change` when the text is committed (Enter, or
+ * leaving the field), not on every keystroke, and only if it changed.
+ * Escape puts back the server's value. With `multiline` it is a text area,
+ * where Enter starts a new line and Ctrl/Cmd+Enter commits.
+ */
+export function TextInput(props: NodeProps) {
+  const id = `eta-input-${++inputSeq}`;
+  const server = () => str(props.node.p.value);
+  const [local, setLocal] = createSignal(server());
+  const [editing, setEditing] = createSignal(false);
+
+  // Follow the server value unless the user is typing.
+  createEffect(() => {
+    const v = server();
+    if (!editing()) setLocal(v);
+  });
+
+  const commit = (v: string) => {
+    setEditing(false);
+    if (v !== server()) send(props.node, 'on-change', v);
+  };
+  const onKeyDown = (ev: KeyboardEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
+    if (ev.key === 'Escape') {
+      setEditing(false);
+      setLocal(server());
+      ev.currentTarget.value = server();
+    } else if (ev.key === 'Enter' && (!props.node.p.multiline || ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      commit(ev.currentTarget.value);
+    }
+  };
+  const common = {
+    id,
+    placeholder: str(props.node.p.placeholder),
+    onInput: (ev: InputEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
+      setEditing(true);
+      setLocal(ev.currentTarget.value);
+    },
+    onBlur: (ev: FocusEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
+      if (editing()) commit(ev.currentTarget.value);
+    },
+    onKeyDown,
+  };
+
+  return (
+    <div class="field text-input">
+      <label for={id} class="field-label">{str(props.node.p.label)}</label>
+      {props.node.p.multiline ? (
+        <textarea {...common} rows={num(props.node.p.rows, 4)} value={local()} />
+      ) : (
+        <input {...common} type="text" value={local()} />
+      )}
+    </div>
+  );
+}

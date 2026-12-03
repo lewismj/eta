@@ -82,6 +82,14 @@ using NativeSidecarResolutionResult =
     std::expected<std::vector<ResolvedNativeSidecar>, SidecarLoaderError>;
 
 /**
+ * @brief The symbols one loaded sidecar registered for one runtime binding.
+ */
+struct BoundSidecarExtension {
+    std::string extension_id;
+    std::vector<ExtensionSymbolDescriptor> symbols;
+};
+
+/**
  * @brief Build a sidecar load context using package/workspace discovery rules.
  */
 NativeLoadContextResult build_native_load_context(const fs::path& start_dir);
@@ -123,6 +131,20 @@ public:
      * @brief Load one sidecar and register its extension symbols.
      */
     std::expected<void, SidecarLoaderError> load(const ResolvedNativeSidecar& sidecar);
+
+    /**
+     * @brief Run every loaded sidecar's entrypoint again for another runtime.
+     *
+     * A sidecar's primitives are bound to the runtime (heap, intern table,
+     * VM) named by the runtime context its entrypoint receives. A second
+     * runtime in the same process, such as a spawned actor's VM, needs its
+     * own: this calls each entrypoint, in load order, with
+     * @p runtime_context and returns what it registered. The registry is not
+     * changed. Entrypoints must therefore accept being called once per
+     * runtime (see sdk.h).
+     */
+    [[nodiscard]] std::expected<std::vector<BoundSidecarExtension>, SidecarLoaderError>
+    bind_loaded(void* runtime_context) const;
 
     /**
      * @brief Return number of libraries currently retained by the loader.

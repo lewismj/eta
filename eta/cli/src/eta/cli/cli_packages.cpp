@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <sstream>
 #include <system_error>
 
 #include "eta/cli/cli_internal.h"
+#include "eta/package/semver.h"
 
 namespace eta::cli {
 
@@ -445,6 +447,35 @@ ErrorResult materialize_modules_from_lockfile(const fs::path& lockfile_root,
     return {};
 }
 
+#ifndef ETA_CLI_VERSION
+#error ETA_CLI_VERSION must be defined by CMake
+#endif
+
+/**
+ * Refuse a project when it, or any package it depends on, states a
+ * `[compatibility].eta` range that excludes this Eta. ETA_IGNORE_COMPATIBILITY=1
+ * skips the check (for trying a package on a newer Eta).
+ */
+[[nodiscard]] static CliResult<void> check_eta_compatibility(const eta::package::Manifest& root,
+                                                      const eta::package::ResolvedGraph& graph) {
+    if (const char* skip = std::getenv("ETA_IGNORE_COMPATIBILITY"); skip && std::string_view(skip) == "1") {
+        return {};
+    }
+    if (auto error = eta::package::semver::check_compatibility(root.name, root.compatibility_eta, ETA_CLI_VERSION)) {
+        return std::unexpected(*error);
+    }
+    for (const auto& package : graph.packages) {
+        if (package.name == root.name) continue;
+        auto manifest = eta::package::read_manifest(package.manifest_path);
+        if (!manifest) continue;  // the resolver already read it; nothing new to report
+        if (auto error = eta::package::semver::check_compatibility(
+                manifest->name, manifest->compatibility_eta, ETA_CLI_VERSION)) {
+            return std::unexpected(*error);
+        }
+    }
+    return {};
+}
+
 CliResult<ResolvedProjectState> resolve_project_state(const fs::path& manifest_path,
                                                       bool include_dev_dependencies,
                                                       bool write_lockfile,
@@ -515,6 +546,9 @@ CliResult<ResolvedProjectState> resolve_project_state(const fs::path& manifest_p
 
     auto graph = eta::package::resolve_dependencies(canonical_manifest, options);
     if (!graph) return std::unexpected(graph.error().message);
+    if (auto compatible = check_eta_compatibility(*manifest, *graph); !compatible) {
+        return std::unexpected(compatible.error());
+    }
 
     eta::package::Lockfile lockfile;
     if (workspace.has_value()) {

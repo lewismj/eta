@@ -5,6 +5,7 @@ import { For, Show, createEffect } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { render } from 'solid-js/web';
 import { Connection, Message, Status } from './protocol';
+import { downloadText } from './download';
 import type { UiNode } from './model';
 import { setSender, str } from './model';
 import { Children } from './nodes';
@@ -66,6 +67,9 @@ function onMessage(msg: Message): void {
     }
     case 'error':
       pushToast('Handler error', String(msg.message ?? ''));
+      break;
+    case 'download':
+      downloadText(String(msg.text ?? ''), String(msg.filename ?? ''), String(msg.mime ?? ''));
       break;
     default:
       break;

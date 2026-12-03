@@ -60,7 +60,7 @@ std::string make_manifest(const std::string& name,
     manifest += "version = \"" + version + "\"\n";
     manifest += "license = \"MIT\"\n\n";
     manifest += "[compatibility]\n";
-    manifest += "eta = \">=0.6, <0.8\"\n\n";
+    manifest += "eta = \">=0.2\"\n\n";
     manifest += "[dependencies]\n";
     manifest += deps_table;
     return manifest;
@@ -155,7 +155,7 @@ name = "mathx"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 )toml");
 
     BOOST_REQUIRE(!parsed);
@@ -172,7 +172,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 mathx = { git = "https://example.com/mathx.git", rev = "0123456789abcdef0123456789abcdef01234567" }
@@ -229,7 +229,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 evil = { git = "--upload-pack=touch /tmp/pwned", rev = "0123456789abcdef0123456789abcdef01234567" }
@@ -249,7 +249,7 @@ version = "0.1.0"
 license = "MIT OR Apache-2.0"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 zeta = { path = "../zeta" }
@@ -272,7 +272,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 alpha = { path = "../alpha" }
@@ -295,7 +295,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 
@@ -361,7 +361,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 
@@ -390,7 +390,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 
@@ -599,7 +599,7 @@ BOOST_AUTO_TEST_CASE(workspace_rooted_fixture_parses_as_package_manifest) {
     BOOST_TEST(parsed->name == "root_tools");
     BOOST_TEST(parsed->version == "0.1.0");
     BOOST_TEST(parsed->license == "MIT");
-    BOOST_TEST(parsed->compatibility_eta == ">=0.6, <0.8");
+    BOOST_TEST(parsed->compatibility_eta == ">=0.2");
     BOOST_TEST(parsed->dependencies.empty());
     BOOST_TEST(parsed->dev_dependencies.empty());
 }
@@ -612,7 +612,7 @@ BOOST_AUTO_TEST_CASE(standalone_native_sidecar_fixture_parses_as_package_manifes
     BOOST_TEST(parsed->name == "standalone_app");
     BOOST_TEST(parsed->version == "0.1.0");
     BOOST_TEST(parsed->license == "MIT");
-    BOOST_TEST(parsed->compatibility_eta == ">=0.6, <0.8");
+    BOOST_TEST(parsed->compatibility_eta == ">=0.2");
     BOOST_REQUIRE_EQUAL(parsed->dependencies.size(), 1u);
     BOOST_TEST(parsed->dependencies[0].name == "standalone_lib");
     BOOST_REQUIRE(parsed->native.has_value());

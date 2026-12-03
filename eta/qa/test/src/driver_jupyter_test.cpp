@@ -208,7 +208,7 @@ struct SidecarPackageFixture {
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n"
             << sidecar_package_name << " = { path = \"../" << sidecar_package_name << "\" }\n";
     }
@@ -222,7 +222,7 @@ struct SidecarPackageFixture {
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[native]\n"
             << "kind = \"sidecar\"\n"
             << "abi = \"eta-native-v1\"\n"
@@ -286,7 +286,7 @@ BOOST_AUTO_TEST_CASE(startup_resolver_discovers_project_modules_from_lockfile) {
             << "version = \"1.0.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n"
             << "dep = { path = \"../dep\" }\n";
     }
@@ -375,7 +375,7 @@ BOOST_AUTO_TEST_CASE(
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n"
             << "lib = { path = \"../lib\" }\n";
     }
@@ -388,7 +388,7 @@ BOOST_AUTO_TEST_CASE(
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n";
     }
     {
@@ -400,7 +400,7 @@ BOOST_AUTO_TEST_CASE(
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n";
     }
     {
@@ -512,7 +512,7 @@ BOOST_AUTO_TEST_CASE(workspace_virtual_root_runs_core_only_without_selected_pack
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n";
     }
     {

@@ -5,6 +5,6 @@ license = "MIT"
 description = "Linear-algebra helpers."
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]

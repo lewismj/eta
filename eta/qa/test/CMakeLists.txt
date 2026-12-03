@@ -38,6 +38,7 @@ set(SOURCES
         src/native_sidecar_loader_tests.cpp
         src/native_sidecar_manager_tests.cpp
         src/packaging_contract_tests.cpp
+        src/semver_tests.cpp
         src/repl_redefine_tests.cpp
         src/higher_order_tests.cpp
         src/cookbook/example_runner_tests.cpp

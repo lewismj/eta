@@ -210,6 +210,19 @@
             (assert-equal "book.csv" (vector-ref got 0))
             (assert-equal "name,hazard" (vector-ref got 1))))))
 
+    (define test-download-needs-an-app
+      (make-test
+        "ui:download checks its arguments and needs a running app"
+        (lambda ()
+          (let ((refused? (lambda (thunk)
+                            (let ((r (catch (cons 'ok (thunk)))))
+                              (not (and (pair? r) (eq? (car r) 'ok)))))))
+            (assert-true (refused? (lambda () (ui:download 42 "x.txt"))))
+            (assert-true (refused? (lambda () (ui:download "text" 'x))))
+            ;; No ui:run in progress: nowhere to send the file.
+            (assert-equal #f (ui:url))
+            (assert-true (refused? (lambda () (ui:download "text" "x.txt" "text/markdown"))))))))
+
     (define test-toggle
       (make-test
         "ui:toggle passes booleans through"
@@ -225,6 +238,28 @@
             (assert-equal #t (hash-map-ref (wire-props t) "value"))
             ((handler-of t "on-change") (hash-map "value" #f))
             (assert-equal #f (vector-ref got 0))))))
+
+    (define test-input
+      (make-test
+        "ui:input passes text through"
+        (lambda ()
+          (let* ((got (vector 'unset))
+                 (t (ui:input "Name" 'value "x1" 'multiline #t 'on-change (lambda (v) (vector-set! got 0 v)))))
+            (assert-equal "x1" (hash-map-ref (wire-props t) "value"))
+            (assert-equal #t (hash-map-ref (wire-props t) "multiline"))
+            ((handler-of t "on-change") (hash-map "value" "smoking"))
+            (assert-equal "smoking" (vector-ref got 0))))))
+
+    (define test-float
+      (make-test
+        "ui:float carries its corner and children"
+        (lambda ()
+          (let ((f (ui:float 'title "Working" 'corner "top-left" (ui:progress "a" 'value 0.5))))
+            (assert-equal "float" (hash-map-ref (car (ui:render f)) "t"))
+            (assert-equal "top-left" (hash-map-ref (wire-props f) "corner"))
+            (assert-equal "Working" (hash-map-ref (wire-props f) "title"))
+            (let ((c (hash-map-ref (car (ui:render f)) "c")))
+              (assert-equal 1 (if (vector? c) (vector-length c) (length c))))))))
 
     ;; ---------------------------------------------------------------
     ;; Fields and tables
@@ -565,7 +600,10 @@
           test-slider
           test-slider-without-handler
           test-select
+          test-download-needs-an-app
           test-toggle
+          test-input
+          test-float
           test-file-button
           test-tabs
           test-ui-field

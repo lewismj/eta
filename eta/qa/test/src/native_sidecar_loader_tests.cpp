@@ -77,7 +77,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 lib = { path = "../lib" }
@@ -89,7 +89,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 )toml");
@@ -117,7 +117,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 lib = { path = "../lib" }
@@ -129,7 +129,7 @@ version = "0.1.0"
 license = "MIT"
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 )toml");

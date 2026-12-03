@@ -117,7 +117,7 @@ struct ModulePathSidecarFixture {
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n"
             << "lib = { path = \"../lib\" }\n";
     }
@@ -185,7 +185,7 @@ struct ModulePathSidecarFixture {
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n"
             << "lib_a = { path = \"../lib_a\" }\n"
             << "lib_b = { path = \"../lib_b\" }\n";
@@ -261,7 +261,7 @@ struct ModulePathSidecarFixture {
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[native]\n"
             << "kind = \"sidecar\"\n"
             << "abi = \"eta-native-v1\"\n"
@@ -458,6 +458,51 @@ BOOST_AUTO_TEST_CASE(module_path_sidecars_preload_supports_late_module_imports) 
     BOOST_TEST(host.extension_registrations.size() == 2u);
     BOOST_TEST(host.invalidate_calls == 1u);
     BOOST_TEST(host.diagnostics.empty());
+}
+
+BOOST_AUTO_TEST_CASE(loaded_sidecars_bind_again_for_another_runtime) {
+    const auto fixture_path = sidecar_fixture_path();
+    BOOST_REQUIRE_MESSAGE(
+        fs::is_regular_file(fixture_path), "missing sidecar fixture binary: " + fixture_path.string());
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE_MESSAGE(
+        fixture_sha.has_value(), "failed to hash sidecar fixture: " + fixture_path.string());
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+
+    // Nothing loaded: nothing to bind.
+    const auto before = manager.bind_loaded_sidecars(nullptr);
+    BOOST_REQUIRE(before.has_value());
+    BOOST_TEST(before->empty());
+
+    TempDir temp;
+    const auto lockfile_fixture = create_lockfile_fixture(temp, fixture_path, *fixture_sha);
+    const std::vector<fs::path> module_dirs;
+    const bool ok = manager.ensure_package_sidecars_loaded(
+        lockfile_fixture.start_dir, module_dirs, "");
+    BOOST_REQUIRE_MESSAGE(ok, join_lines(host.diagnostics));
+    BOOST_REQUIRE(host.extension_registrations.size() == 2u);
+
+    // Each binding (one per spawned actor VM) gets the same symbols, callable,
+    // and registers nothing more with the host.
+    for (int round = 0; round < 2; ++round) {
+        const auto bound = manager.bind_loaded_sidecars(nullptr);
+        if (!bound.has_value()) BOOST_FAIL(bound.error());
+        BOOST_REQUIRE(bound->size() == host.extension_registrations.size());
+        for (std::size_t i = 0; i < bound->size(); ++i) {
+            const auto& primitive = (*bound)[i];
+            const auto& registered = host.extension_registrations[i];
+            BOOST_TEST(primitive.name == registered.name);
+            BOOST_TEST(primitive.arity == registered.arity);
+            BOOST_TEST(primitive.has_rest == registered.has_rest);
+            BOOST_REQUIRE(static_cast<bool>(primitive.func));
+            const auto result = primitive.func({});
+            BOOST_TEST(result.has_value());
+        }
+    }
+    BOOST_TEST(host.extension_registrations.size() == 2u);
+    BOOST_TEST(host.invalidate_calls == 1u);
 }
 
 BOOST_AUTO_TEST_CASE(package_sidecar_loading_reports_duplicate_extension_conflict) {

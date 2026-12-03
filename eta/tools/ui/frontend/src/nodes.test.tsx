@@ -52,6 +52,17 @@ describe('element registry', () => {
     expect(sent.at(-1)).toEqual({ type: 'event', h: 'r/b#on-click', data: {} });
   });
 
+  it('a disabled button is inert', () => {
+    const sent = captureSent();
+    render(() => (
+      <NodeView node={n('button', { label: 'Undo', disabled: true, 'on-click': { $h: 'r/b#on-click' } })} />
+    ));
+    const b = screen.getByText('Undo') as HTMLButtonElement;
+    expect(b.disabled).toBe(true);
+    fireEvent.click(b);
+    expect(sent).toHaveLength(0);
+  });
+
   it('unknown element types render a visible placeholder', () => {
     render(() => <NodeView node={n('hologram')} />);
     expect(screen.getByText(/Unknown element: hologram/)).toBeTruthy();
@@ -111,6 +122,20 @@ describe('markdown', () => {
     const el = document.querySelector('.inline-markdown') as HTMLElement;
     expect(el.querySelector('strong')!.textContent).toBe('biased');
     expect(el.classList.contains('tone-critical')).toBe(true);
+  });
+});
+
+describe('float', () => {
+  it('pins its children to a corner, bottom-right by default', () => {
+    render(() => <NodeView node={n('float', { title: 'Working' }, [n('progress', { label: 'a', value: 0.5 }, [], 'f/a')])} />);
+    const box = document.querySelector('.float')!;
+    expect(box.classList.contains('float-bottom-right')).toBe(true);
+    expect(screen.getByText('Working')).toBeTruthy();
+    expect(screen.getByRole('progressbar')).toBeTruthy();
+  });
+  it('takes another corner', () => {
+    render(() => <NodeView node={n('float', { corner: 'top-left' })} />);
+    expect(document.querySelector('.float')!.classList.contains('float-top-left')).toBe(true);
   });
 });
 

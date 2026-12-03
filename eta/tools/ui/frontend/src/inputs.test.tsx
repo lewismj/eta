@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FILE_MAX_BYTES, FileButton, Select, Slider, Toggle, parseOptions } from './inputs';
+import { FILE_MAX_BYTES, FileButton, Select, Slider, TextInput, Toggle, parseOptions } from './inputs';
 import { captureSent, n } from './testing';
 
 afterEach(cleanup);
@@ -135,5 +135,68 @@ describe('FileButton', () => {
     pick(new File(['x'.repeat(FILE_MAX_BYTES + 1)], 'huge.csv'));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('huge.csv'));
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('TextInput', () => {
+  const node = n('text-input', { label: 'Name', value: 'smoking', 'on-change': { $h: 'r/t#on-change' } });
+
+  it('shows the value and sends nothing while typing', () => {
+    const sent = captureSent();
+    render(() => <TextInput node={node} />);
+    const input = screen.getByLabelText('Name') as HTMLInputElement;
+    expect(input.value).toBe('smoking');
+    input.value = 'smoke';
+    fireEvent.input(input);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('commits on Enter, once', () => {
+    const sent = captureSent();
+    render(() => <TextInput node={node} />);
+    const input = screen.getByLabelText('Name') as HTMLInputElement;
+    input.value = 'tobacco';
+    fireEvent.input(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
+    expect(sent).toEqual([{ type: 'event', h: 'r/t#on-change', data: { value: 'tobacco' } }]);
+  });
+
+  it('commits on blur; an unchanged value is not sent', () => {
+    const sent = captureSent();
+    render(() => <TextInput node={node} />);
+    const input = screen.getByLabelText('Name') as HTMLInputElement;
+    fireEvent.input(input);
+    fireEvent.blur(input);
+    expect(sent).toHaveLength(0);
+    input.value = 'tar';
+    fireEvent.input(input);
+    fireEvent.blur(input);
+    expect(sent.at(-1)?.data).toEqual({ value: 'tar' });
+  });
+
+  it('Escape restores the server value', () => {
+    const sent = captureSent();
+    render(() => <TextInput node={node} />);
+    const input = screen.getByLabelText('Name') as HTMLInputElement;
+    input.value = 'oops';
+    fireEvent.input(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('smoking');
+    fireEvent.blur(input);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('multiline: Enter is a new line, Ctrl+Enter commits', () => {
+    const sent = captureSent();
+    render(() => <TextInput node={{ ...node, p: { ...node.p, multiline: true } }} />);
+    const area = screen.getByLabelText('Name') as HTMLTextAreaElement;
+    expect(area.tagName).toBe('TEXTAREA');
+    area.value = 'line one';
+    fireEvent.input(area);
+    fireEvent.keyDown(area, { key: 'Enter' });
+    expect(sent).toHaveLength(0);
+    fireEvent.keyDown(area, { key: 'Enter', ctrlKey: true });
+    expect(sent.at(-1)?.data).toEqual({ value: 'line one' });
   });
 });

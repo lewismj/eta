@@ -161,7 +161,7 @@ struct SidecarSpec {
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[dependencies]\n";
         for (const auto& spec : specs) {
             out << spec.package_name << " = { path = \"../" << spec.package_name << "\" }\n";
@@ -181,7 +181,7 @@ struct SidecarSpec {
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
-            << "eta = \">=0.6, <0.8\"\n\n"
+            << "eta = \">=0.2\"\n\n"
             << "[native]\n"
             << "kind = \"sidecar\"\n"
             << "abi = \"eta-native-v1\"\n"

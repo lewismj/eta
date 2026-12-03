@@ -2,9 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <set>
@@ -398,6 +400,7 @@ private:
         const semantics::BytecodeFunctionRegistry& source_registry,
         std::size_t primitive_global_ref_slot_limit);
     struct SpawnedActorState;
+    std::expected<void, std::string> bind_sidecars_for_child(SpawnedActorState& state);
     void run_spawned_actor(
         runtime::types::Pid pid,
         const std::shared_ptr<SpawnedActorState>& state);
@@ -434,6 +437,9 @@ private:
     RuntimePrimitiveInstaller primitive_installer_;
     native::NativeSidecarManager sidecar_manager_;
     native::SidecarRuntimeBindingV1 sidecar_runtime_binding_{};
+    /// Serialises sidecar loading (main thread) with binding loaded sidecars
+    /// into spawned actor VMs (actor threads).
+    mutable std::mutex sidecar_mutex_;
     runtime::vm::VM vm_;
     std::shared_ptr<runtime::actor::ActorSystem> actor_system_;
     ActorSchedulerMode actor_scheduler_mode_{ActorSchedulerMode::Pool};

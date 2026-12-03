@@ -155,6 +155,15 @@ typedef struct EtaExtensionInfoV1 {
 
 /**
  * @brief Native sidecar entrypoint function signature.
+ *
+ * The host calls the entrypoint once for each runtime in the process: first
+ * for the main runtime when the sidecar loads, then again for every spawned
+ * actor VM, each time with that runtime's `runtime_context`. Each call must
+ * register the same symbols, bound to the runtime it was given, and may run
+ * on any thread (calls from one host are serialised). The host copies each
+ * registered callable before its next call to the entrypoint, so a sidecar
+ * may release what it registered for a runtime context when it is called
+ * again with the same context.
  */
 typedef int (*EtaRegisterExtensionFnV1)(const EtaNativeApiV1* api,
                                         EtaExtensionInfoV1* out_info);

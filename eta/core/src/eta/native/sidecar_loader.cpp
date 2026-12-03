@@ -580,6 +580,9 @@ struct SidecarLoader::LoadedLibrary {
     void* handle{nullptr};
 #endif
     fs::path path;
+    EtaRegisterExtensionFnV1 entry{nullptr};
+    std::string extension_id;
+    std::string abi;
 
     LoadedLibrary() = default;
     LoadedLibrary(const LoadedLibrary&) = delete;
@@ -759,8 +762,58 @@ std::expected<void, SidecarLoaderError> SidecarLoader::load(
         }
     }
 
+    library->entry = entry;
+    library->extension_id = extension_id;
+    library->abi = reported_abi;
     loaded_libraries_.push_back(std::move(library));
     return {};
+}
+
+std::expected<std::vector<BoundSidecarExtension>, SidecarLoaderError>
+SidecarLoader::bind_loaded(void* runtime_context) const {
+    std::vector<BoundSidecarExtension> bound;
+    bound.reserve(loaded_libraries_.size());
+    for (const auto& library : loaded_libraries_) {
+        if (library->entry == nullptr) continue;
+
+        PendingRegistration pending;
+        EtaNativeApiV1 api{};
+        api.struct_size = sizeof(EtaNativeApiV1);
+        api.abi_id = ETA_NATIVE_ABI_ID_V1;
+        api.user_data = &pending;
+        api.runtime_context = runtime_context;
+        api.register_primitive = &register_primitive_bridge;
+        api.report_error = &report_error_bridge;
+        api.alloc_native_object = &alloc_native_object_bridge;
+        api.get_native_object = &get_native_object_bridge;
+
+        EtaExtensionInfoV1 info{};
+        info.struct_size = sizeof(EtaExtensionInfoV1);
+
+        const int status = library->entry(&api, &info);
+        if (status != ETA_NATIVE_STATUS_OK) {
+            std::string message = "sidecar '" + library->extension_id
+                + "' failed to bind to a new runtime";
+            if (!pending.reported_error.empty()) {
+                message += ": ";
+                message += pending.reported_error;
+            }
+            return std::unexpected(SidecarLoaderError{
+                SidecarLoaderError::Code::ExtensionRegistrationFailed,
+                std::move(message),
+            });
+        }
+        if (info.extension_id == nullptr || library->extension_id != info.extension_id) {
+            return std::unexpected(SidecarLoaderError{
+                SidecarLoaderError::Code::InvalidExtensionMetadata,
+                "sidecar '" + library->path.string()
+                    + "' reported a different extension id when bound to a new runtime",
+            });
+        }
+
+        bound.push_back(BoundSidecarExtension{library->extension_id, std::move(pending.symbols)});
+    }
+    return bound;
 }
 
 std::size_t SidecarLoader::loaded_library_count() const noexcept {

@@ -341,6 +341,25 @@ runtime::types::PrimitiveFunc NativeSidecarManager::make_registered_sidecar_prim
     };
 }
 
+std::expected<std::vector<NativeSidecarManager::BoundPrimitive>, std::string>
+NativeSidecarManager::bind_loaded_sidecars(void* runtime_context) const {
+    auto bound = loader_.bind_loaded(runtime_context);
+    if (!bound) return std::unexpected(bound.error().message);
+
+    std::vector<BoundPrimitive> primitives;
+    for (auto& extension : *bound) {
+        for (auto& symbol : extension.symbols) {
+            primitives.push_back(BoundPrimitive{
+                symbol.name,
+                symbol.arity,
+                symbol.has_rest,
+                make_registered_sidecar_primitive(extension.extension_id, symbol.name, symbol.callable),
+            });
+        }
+    }
+    return primitives;
+}
+
 bool NativeSidecarManager::ensure_module_path_sidecars_loaded(
     std::span<const fs::path> module_dirs) {
     if (module_path_sidecars_attempted_) return true;

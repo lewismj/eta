@@ -33,7 +33,9 @@ Every worker runs the same handler, `(handler job) -> result`. Workers can be
 | `(pool:poll! pool)` | Collect arrived results and dispatch queued jobs without waiting (for UI loops). Returns how many messages it handled. |
 | `(pool:result pool id)` | The outcome of one job, or `#f` while pending. |
 | `(pool:failed? outcome)` | `#t` for a failed outcome. |
-| `(pool:stats pool)` | Hash map: `'workers` `((node outstanding completed) ...)`, `'queued`, `'in-flight`, `'sent`, `'completed`, `'failed`, `'retried`, `'workers-lost`. |
+| `(pool:cancel! pool ids)` | Drop those jobs still queued (outcome `(#f . "cancelled")`); jobs already on a worker finish. Returns how many were dropped. |
+| `(pool:forget! pool ids)` | Drop the stored outcomes of finished jobs among `ids` (pending ones stay). Returns how many were dropped. |
+| `(pool:stats pool)` | Hash map: `'workers` `((node outstanding completed) ...)`, `'queued`, `'in-flight`, `'sent`, `'completed`, `'failed`, `'retried`, `'workers-lost`, `'cancelled`. |
 | `(pool:size pool)` | Live workers. |
 | `(pool:add-node! pool node [count])` | Add workers on a connected node. |
 | `(pool:stop pool)` | Stop workers and launched processes; remove temp files. |

@@ -469,6 +469,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("temp-directory",          0, false);
     r("file-modification-time",  1, false);
     r("file-size",               1, false);
+    r("%module-source-path",     1, false);
 
     /**
      * process_primitives.h  (must match registration order exactly)

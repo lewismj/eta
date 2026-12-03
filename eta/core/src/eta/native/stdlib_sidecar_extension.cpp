@@ -13,9 +13,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -31,11 +33,20 @@ struct RegisteredPrimitive {
 
 using PrimitiveBatch = std::vector<RegisteredPrimitive>;
 
-std::vector<std::unique_ptr<PrimitiveBatch>> g_log_primitive_batches;
-std::vector<std::unique_ptr<PrimitiveBatch>> g_stats_primitive_batches;
-std::vector<std::unique_ptr<PrimitiveBatch>> g_torch_primitive_batches;
-std::vector<std::unique_ptr<PrimitiveBatch>> g_nng_primitive_batches;
-std::vector<std::unique_ptr<PrimitiveBatch>> g_ui_primitive_batches;
+/**
+ * One batch per runtime binding. The host calls an entrypoint once per
+ * runtime (the main VM, then each spawned actor's VM) and copies the
+ * callables it is given, so a later binding at the same address (an actor
+ * VM that has since exited) simply replaces the earlier batch.
+ */
+using PrimitiveBatches = std::unordered_map<const void*, std::unique_ptr<PrimitiveBatch>>;
+
+std::mutex g_batches_mutex;
+PrimitiveBatches g_log_primitive_batches;
+PrimitiveBatches g_stats_primitive_batches;
+PrimitiveBatches g_torch_primitive_batches;
+PrimitiveBatches g_nng_primitive_batches;
+PrimitiveBatches g_ui_primitive_batches;
 
 void fill_extension_info(EtaExtensionInfoV1* out_info,
                          const char* abi,
@@ -121,10 +132,12 @@ template <typename PopulateEnvironmentFn, typename PredicateFn>
 int register_bound_symbol_set(const EtaNativeApiV1* api,
                               PopulateEnvironmentFn&& populate_environment,
                               PredicateFn&& predicate,
-                              std::vector<std::unique_ptr<PrimitiveBatch>>& batches) {
+                              PrimitiveBatches& batches) {
     if (api == nullptr || api->register_primitive == nullptr) {
         return ETA_NATIVE_STATUS_ERROR;
     }
+
+    const std::lock_guard<std::mutex> lock(g_batches_mutex);
 
     eta::runtime::BuiltinEnvironment env;
     populate_environment(env);
@@ -151,7 +164,7 @@ int register_bound_symbol_set(const EtaNativeApiV1* api,
         if (status != ETA_NATIVE_STATUS_OK) return status;
     }
 
-    batches.push_back(std::move(batch));
+    batches[api->runtime_context] = std::move(batch);
     return ETA_NATIVE_STATUS_OK;
 }
 

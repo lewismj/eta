@@ -169,6 +169,7 @@ namespace {
     if (name == "%actor-disconnect-node") return "(%actor-disconnect-node node-name)";
     if (name == "%actor-whereis-on") return "(%actor-whereis-on node-name name [timeout-ms])";
     if (name == "%actor-node-endpoints") return "(%actor-node-endpoints)";
+    if (name == "%module-source-path") return "(%module-source-path module-name)";
     return {};
 }
 
@@ -208,6 +209,7 @@ namespace {
     if (name == "%actor-disconnect-node") return "Disconnect one remote distributed actor node.";
     if (name == "%actor-whereis-on") return "Resolve a name registered on another node to a PID, #f, or (error why).";
     if (name == "%actor-node-endpoints") return "List the endpoints this node listens on, as peers should dial them.";
+    if (name == "%module-source-path") return "The .eta source file of a module as found on the module path, or #f.";
     if (is_actor_builtin(name)) return "Local actor runtime primitive.";
     if (is_nng_builtin(name)) return "NNG/message-passing primitive.";
     if (is_ui_builtin(name)) return "Visual environment (std.ui) primitive.";

@@ -5,7 +5,7 @@ license = "MIT"
 description = "Example app consuming a local path dependency."
 
 [compatibility]
-eta = ">=0.6, <0.8"
+eta = ">=0.2"
 
 [dependencies]
 mathx = { path = "../mathx" }
