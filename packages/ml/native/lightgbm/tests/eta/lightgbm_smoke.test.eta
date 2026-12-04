@@ -2,6 +2,9 @@
   (import std.test)
   (import std.fs)
   (import std.fact_table)
+  (import std.collections)
+  (import std.actor.pool)
+  (import std.time)
   (import ml.lightgbm)
   (begin
     (define dataset
@@ -29,6 +32,63 @@
     (save booster "lightgbm_scaffold.model")
     (define reloaded (load "lightgbm_scaffold.model"))
 
+    ;; Tuned parameters, batch prediction, SHAP, iterations and metrics.
+    (define (%ok? r) (and (pair? r) (eq? (car r) '%ok)))
+    (define (%range n)
+      (let loop ((i (- n 1)) (acc '()))
+        (if (< i 0) acc (loop (- i 1) (cons i acc)))))
+    (define (%train-rounds! b ds n)
+      (let loop ((i 0))
+        (if (< i n) (begin (train! b ds) (loop (+ i 1))) b)))
+    (define (%vsum v)
+      (let loop ((i 0) (acc 0.0))
+        (if (< i (vector-length v)) (loop (+ i 1) (+ acc (vector-ref v i))) acc)))
+
+    ;; 8 dates x 5 assets; the label is the first feature's grade 0..4.
+    (define grid-rows
+      (map (lambda (i) (list (* 1.0 (modulo i 5)) (* 0.1 i))) (%range 40)))
+    (define grid-labels
+      (map (lambda (i) (* 1.0 (modulo i 5))) (%range 40)))
+    (define probe-rows '((1.0 2.0) (3.0 0.5) (4.0 1.5)))
+
+    (define tuned-ds (dataset-from-list grid-rows grid-labels))
+    (define tuned
+      (booster-create tuned-ds
+                      'learning-rate 0.2 'num-leaves 4 'min-data-in-leaf 2
+                      'lambda-l2 0.5 'feature-fraction 1.0 'bagging-freq 0))
+    (%train-rounds! tuned tuned-ds 10)
+    (define tuned-l2 (eval tuned tuned-ds))
+    (define tuned-l2-at-3 (eval tuned tuned-ds 'num-iteration 3))
+    (define batch (predict-batch tuned probe-rows))
+    (define batch-at-3 (predict-batch tuned probe-rows 'num-iteration 3))
+    (define raw-batch (predict-batch tuned probe-rows 'raw-score #t))
+    (define shap (shap-values tuned probe-rows))
+
+    (define rank-ds (dataset-from-list (list->vector grid-rows) (list->vector grid-labels)))
+    (dataset-set-group! rank-ds '(5 5 5 5 5 5 5 5))
+    (define ranker
+      (booster-create rank-ds 'objective 'lambdarank 'min-data-in-leaf 1))
+    (%train-rounds! ranker rank-ds 10)
+    (define ranker-ndcg (eval ranker rank-ds 'metric "ndcg@3"))
+    (define ranker-spearman (eval ranker rank-ds 'metric 'spearman))
+
+    ;; Training inside a pool worker: the job's closure calls sidecar
+    ;; primitives, which must travel to the worker actor and run there.
+    (defun %worker-train (n)
+      (let* ((ds (dataset-from-list grid-rows grid-labels))
+             (b (booster-create ds 'min-data-in-leaf 1)))
+        (%train-rounds! b ds n)
+        (list (current-iteration b) (eval b ds))))
+    (define worker-pool (pool:start 'handler %worker-train 'local 1))
+    (define worker-job (pool:submit worker-pool 4))
+    (define worker-outcome
+      (let ((deadline (+ (time:monotonic-ms) 30000)))
+        (let loop ()
+          (pool:poll! worker-pool)
+          (cond ((pool:result worker-pool worker-job) (pool:result worker-pool worker-job))
+                ((> (time:monotonic-ms) deadline) (list #f "timed out"))
+                (else (time:sleep-ms 10) (loop))))))
+
     (define suite
       (make-group "lightgbm"
         (list
@@ -51,6 +111,48 @@
               (assert-true (and (= importance importance) (>= importance 0.0)))))
           (make-test "dataset-from-facttable-trains"
             (lambda ()
-              (assert-true (= fact-table-prediction fact-table-prediction)))))))
+              (assert-true (= fact-table-prediction fact-table-prediction))))
+          (make-test "current-iteration-counts-rounds"
+            (lambda ()
+              (assert-equal 10 (current-iteration tuned))))
+          (make-test "num-iteration-limits-eval"
+            (lambda ()
+              (assert-true (< tuned-l2 tuned-l2-at-3))))
+          (make-test "predict-batch-one-score-per-row"
+            (lambda ()
+              (assert-equal 3 (vector-length batch))))
+          (make-test "predict-matches-predict-batch"
+            (lambda ()
+              (assert-approx-equal (vector-ref batch 1) (predict tuned '(3.0 0.5)) 1e-12)
+              (assert-approx-equal (vector-ref batch-at-3 1)
+                                   (predict tuned '(3.0 0.5) 'num-iteration 3)
+                                   1e-12)))
+          (make-test "shap-row-has-features-plus-expected-value"
+            (lambda ()
+              (assert-equal 3 (vector-length shap))
+              (assert-equal 3 (vector-length (vector-ref shap 0)))))
+          (make-test "shap-sums-to-raw-score"
+            (lambda ()
+              (assert-approx-equal (vector-ref raw-batch 0) (%vsum (vector-ref shap 0)) 1e-6)
+              (assert-approx-equal (vector-ref raw-batch 2) (%vsum (vector-ref shap 2)) 1e-6)))
+          (make-test "lambdarank-ndcg"
+            (lambda ()
+              (assert-true (and (> ranker-ndcg 0.5) (<= ranker-ndcg 1.0)))))
+          (make-test "lambdarank-spearman"
+            (lambda ()
+              (assert-true (> ranker-spearman 0.0))))
+          (make-test "unknown-parameter-refused"
+            (lambda ()
+              (assert-false (%ok? (catch (cons '%ok (booster-create tuned-ds 'learnin-rate 0.1)))))))
+          (make-test "ndcg-needs-groups"
+            (lambda ()
+              (assert-false (%ok? (catch (cons '%ok (eval tuned tuned-ds 'metric "ndcg@3")))))))
+          (make-test "trains-in-a-pool-worker"
+            (lambda ()
+              (assert-true (car worker-outcome))
+              (assert-equal 4 (car (cdr worker-outcome)))))
+          (make-test "unknown-option-refused"
+            (lambda ()
+              (assert-false (%ok? (catch (cons '%ok (predict-batch tuned probe-rows 'iterations 3))))))))))
 
     (print-tap (run suite))))

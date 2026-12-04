@@ -25,32 +25,82 @@ The CMake fetch helper is pinned to LightGBM tag `v4.6.0`:
 
 The package exports the `ml.lightgbm` module with these bindings:
 
-- `dataset-from-list features labels`
-- `dataset-from-facttable fact-table feature-cols label-col`
-- `booster-create dataset`
-- `train! booster dataset`
-- `predict booster feature-row`
-- `save booster path`
-- `load path`
-- `eval booster dataset`
-- `num-trees booster`
-- `feature-importance booster`
+| Binding | What it does |
+|---|---|
+| `dataset-from-list features labels` | A dataset from rows (a list or vector of lists or vectors of numbers) and one label per row |
+| `dataset-from-facttable fact-table feature-cols label-col` | A dataset from fact-table columns |
+| `dataset-set-group! dataset sizes` | Query groups for ranking: consecutive runs of rows, summing to the row count; set them before `booster-create` |
+| `booster-create dataset . params` | A booster, with LightGBM parameters as `'name value` pairs |
+| `train! booster dataset` | One boosting iteration |
+| `predict booster feature-row . options` | The score for one row |
+| `predict-batch booster rows . options` | A vector of scores, one per row |
+| `shap-values booster rows . options` | SHAP values per row: one per feature, then the expected value |
+| `eval booster dataset . options` | One metric on a dataset |
+| `current-iteration booster` | Iterations completed |
+| `num-trees booster` | Trees in the model |
+| `feature-importance booster` | Total gain importance (a scalar) |
+| `save booster path` / `load path` | LightGBM model text on disk |
 
-## Runtime behavior
+### Parameters
 
-- `dataset-from-list` and `dataset-from-facttable` build real LightGBM datasets
-  from dense numeric values.
-- `booster-create`, `train!`, `predict`, `eval`, `num-trees`, and
-  `feature-importance` call LightGBM through the C API.
-- `eval` returns mean-squared error over the supplied dataset.
-- `save` writes LightGBM model text to the requested filesystem path.
-- `load` reads model text from the requested filesystem path.
+`booster-create` takes any LightGBM parameter or alias; `-` in a name reads
+as `_`, so `'learning-rate` is `learning_rate`. Values may be numbers,
+`#t`/`#f`, symbols, strings, or lists (joined with commas, for `'label-gain`).
+A name LightGBM does not know is an error, so a typo is not silently ignored.
 
-Current defaults and scope:
+Defaults, which any parameter overrides: `objective=regression metric=l2
+min_data_in_leaf=1 num_leaves=8 verbosity=-1`. Datasets are built with
+`feature_pre_filter=false`, so boosters on the same data may use different
+`min_data_in_leaf` values.
 
-- Booster creation currently uses fixed defaults:
-  `objective=regression metric=l2 min_data_in_leaf=1 num_leaves=8 verbosity=-1`
-- Hyperparameter configuration is not exposed yet.
+```scheme
+(booster-create train
+  'learning-rate 0.05 'num-leaves 31 'min-data-in-leaf 20
+  'feature-fraction 0.8 'bagging-fraction 0.8 'bagging-freq 1
+  'lambda-l2 1.0 'seed 7)
+```
+
+For ranking (a cross-section of assets per date, say), use integer relevance
+labels 0..30 (or pass `'label-gain`), set a group per date, and pass
+`'objective 'lambdarank`.
+
+### Options
+
+- `'num-iteration n` (`predict`, `predict-batch`, `shap-values`, `eval`):
+  use only the first `n` iterations; 0, the default, uses all. Pass the best
+  iteration found by early stopping.
+- `'raw-score #t` (`predict`, `predict-batch`): skip the objective's
+  transform (the sigmoid for `binary`, say). SHAP values sum to the raw score.
+- `'metric` (`eval`): `"l2"` (mean squared error, the default), `"rmse"`,
+  `"l1"`, `"spearman"` (rank correlation of predictions with labels,
+  averaged over groups when the dataset has them: a per-date rank IC), or
+  `"ndcg@k"` (needs groups; LightGBM's gain 2^label - 1).
+
+Metrics are computed from predictions on the dataset's stored features, so
+any dataset works as a validation set; it does not need to share bins with
+the training set.
+
+### Learning curves and early stopping
+
+`train!` runs one iteration, so evaluating after each gives training and
+validation curves:
+
+```scheme
+(define (fit! booster train valid rounds patience)
+  ;; Returns (best-iteration . best-validation-l2).
+  (let loop ((i 1) (best-i 0) (best #f))
+    (if (or (> i rounds) (> (- i best-i) patience))
+        (cons best-i best)
+        (begin
+          (train! booster train)
+          (let ((v (eval booster valid)))
+            (if (or (not best) (< v best))
+                (loop (+ i 1) i v)
+                (loop (+ i 1) best-i best)))))))
+
+(define best (fit! booster train valid 500 50))
+(predict-batch booster test-rows 'num-iteration (car best))
+```
 
 ## Usage example
 

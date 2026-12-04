@@ -4,6 +4,26 @@
 
 ---
 
+## Unreleased
+
+### Added
+
+- `ml.lightgbm`: LightGBM parameters on `booster-create` as `'name value`
+  pairs (`'learning-rate`, `'num-leaves`, `'min-data-in-leaf`,
+  `'feature-fraction`, `'bagging-fraction`, `'lambda-l2`, `'objective
+  'lambdarank`, ...; unknown names are an error); `dataset-set-group!` for
+  ranking; `predict-batch`; `shap-values` (TreeSHAP); `current-iteration`;
+  `'num-iteration` on `predict`, `predict-batch`, `shap-values` and `eval`;
+  `eval` metrics `rmse`, `l1`, `spearman` and `ndcg@k`.
+
+### Changed
+
+- `ml.lightgbm`: `dataset-from-list` accepts vectors as well as lists and
+  passes rows to the sidecar in one call; datasets are built with
+  `feature_pre_filter=false` and LightGBM's logging off.
+
+---
+
 ## 0.3.0 (2026-12-04)
 
 Stdlib API changes are listed so that packages can move their

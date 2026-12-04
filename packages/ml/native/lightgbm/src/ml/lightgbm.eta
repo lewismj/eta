@@ -1,13 +1,17 @@
 ;;; ml/lightgbm.eta
-;;; Sidecar-backed LightGBM package scaffold.
+;;; Gradient boosting with LightGBM, through the eta-lightgbm sidecar.
 
 (module ml.lightgbm
   (export
     dataset-from-list
     dataset-from-facttable
+    dataset-set-group!
     booster-create
     train!
     predict
+    predict-batch
+    shap-values
+    current-iteration
     save
     load
     eval
@@ -18,34 +22,12 @@
     ;;@category ML
     ;;@module ml.lightgbm
     ;; Construct an `lgbm-dataset` handle from feature rows and labels.
+    ;; `features` is a list or vector of rows, each a list or vector of
+    ;; numbers of one width; `labels` holds one number per row.
     ;;@example
     ;; (dataset-from-list '((1.0 2.0) (2.0 1.0)) '(0.0 1.0))
     (define (dataset-from-list features labels)
-      (if (null? features)
-          (error "dataset-from-list: features must contain at least one row")
-          #t)
-      (let* ((row-count (length features))
-             (label-count (length labels)))
-        (if (not (= row-count label-count))
-            (error "dataset-from-list: feature row count must match label count")
-            #t)
-        (let ((feature-count (length (car features))))
-          (if (= feature-count 0)
-              (error "dataset-from-list: feature rows must not be empty")
-              #t)
-          (letrec ((validate-rows
-                     (lambda (rows)
-                       (if (null? rows)
-                           #t
-                           (if (not (= (length (car rows)) feature-count))
-                               (error "dataset-from-list: all feature rows must have equal width")
-                               (validate-rows (cdr rows)))))))
-            (validate-rows features))
-          (apply lgbm/dataset-from-list
-                 (append
-                   (list row-count feature-count)
-                   labels
-                   (apply append features))))))
+      (lgbm/dataset-from-rows features labels))
 
     ;;@doc (dataset-from-facttable fact-table feature-cols label-col)
     ;;@category ML
@@ -85,12 +67,30 @@
                             row-ids)))
           (dataset-from-list features labels))))
 
-    ;;@doc (booster-create dataset)
+    ;;@doc (dataset-set-group! dataset sizes)
     ;;@category ML
     ;;@module ml.lightgbm
-    ;; Construct an `lgbm-booster` handle bound to `dataset`.
+    ;; Attach query groups for ranking: `sizes` are consecutive runs of rows
+    ;; (one per date in a cross-sectional ranking, say), positive and summing
+    ;; to the row count. Call it before `booster-create`. Returns `dataset`.
     ;;@example
-    ;; (booster-create ds)
+    ;; (dataset-set-group! ds '(10 10 10))
+    (define dataset-set-group! lgbm/dataset-set-group!)
+
+    ;;@doc (booster-create dataset . params)
+    ;;@category ML
+    ;;@module ml.lightgbm
+    ;; Construct an `lgbm-booster` handle bound to `dataset`. `params` are
+    ;; LightGBM parameters as `'name value` pairs; `-` in a name reads as `_`.
+    ;; Values may be numbers, #t/#f, symbols, strings, or lists (joined with
+    ;; commas, as `'label-gain` expects). Unknown names are an error. The
+    ;; defaults are objective=regression, num_leaves=8, min_data_in_leaf=1,
+    ;; verbosity=-1; for ranking pass `'objective 'lambdarank` with integer
+    ;; relevance labels (0..30 unless `'label-gain` is given) and groups.
+    ;;@example
+    ;; (booster-create ds 'learning-rate 0.05 'num-leaves 31
+    ;;                    'min-data-in-leaf 20 'feature-fraction 0.8
+    ;;                    'bagging-fraction 0.8 'bagging-freq 1 'lambda-l2 1.0)
     (define booster-create lgbm/booster-create)
 
     ;;@doc (train! booster dataset)
@@ -101,16 +101,42 @@
     ;; (train! booster ds)
     (define train! lgbm/train!)
 
-    ;;@doc (predict booster feature-row)
+    ;;@doc (predict booster feature-row . options)
     ;;@category ML
     ;;@module ml.lightgbm
-    ;; Predict a scalar score for one feature row.
+    ;; Predict a scalar score for one feature row (a vector of scores for a
+    ;; multi-output model). Options as for `predict-batch`.
     ;;@example
     ;; (predict booster '(1.0 2.0))
-    (define (predict booster feature-row)
+    ;; (predict booster '(1.0 2.0) 'num-iteration 50)
+    (define (predict booster feature-row . options)
       (if (null? feature-row)
           (error "predict: feature-row must contain at least one value")
-          (apply lgbm/predict (cons booster feature-row))))
+          (vector-ref
+            (apply lgbm/predict-batch (cons booster (cons (list feature-row) options)))
+            0)))
+
+    ;;@doc (predict-batch booster rows . options)
+    ;;@category ML
+    ;;@module ml.lightgbm
+    ;; Predict many rows in one call: a vector with one score per row (a
+    ;; vector of row vectors for a multi-output model). Options:
+    ;; `'num-iteration n` uses only the first n iterations (0, the default,
+    ;; uses all; pass the best iteration found by early stopping);
+    ;; `'raw-score #t` skips the objective's transform (e.g. the sigmoid).
+    ;;@example
+    ;; (predict-batch booster '((1.0 2.0) (2.0 1.0)) 'num-iteration 120)
+    (define predict-batch lgbm/predict-batch)
+
+    ;;@doc (shap-values booster rows . options)
+    ;;@category ML
+    ;;@module ml.lightgbm
+    ;; SHAP values (TreeSHAP feature contributions) for each row: a vector of
+    ;; row vectors, each with one value per feature followed by the expected
+    ;; value. A row's entries sum to its raw score. Options: `'num-iteration n`.
+    ;;@example
+    ;; (shap-values booster '((1.0 2.0)))
+    (define shap-values lgbm/predict-contrib)
 
     ;;@doc (save booster path)
     ;;@category ML
@@ -128,13 +154,26 @@
     ;; (load "model.txt")
     (define load lgbm/load)
 
-    ;;@doc (eval booster dataset)
+    ;;@doc (eval booster dataset . options)
     ;;@category ML
     ;;@module ml.lightgbm
-    ;; Evaluate `booster` against `dataset`.
+    ;; Evaluate `booster` against `dataset` (mean squared error by default).
+    ;; Options: `'metric` one of "l2", "rmse", "l1", "spearman" (rank
+    ;; correlation of predictions with labels, averaged over groups when the
+    ;; dataset has them) or "ndcg@k" (needs groups); `'num-iteration n` as
+    ;; for `predict-batch`. Calling it after each `train!` on a training and
+    ;; a validation dataset gives the learning curves.
     ;;@example
-    ;; (eval booster ds)
+    ;; (eval booster valid 'metric "ndcg@5" 'num-iteration 80)
     (define eval lgbm/eval)
+
+    ;;@doc (current-iteration booster)
+    ;;@category ML
+    ;;@module ml.lightgbm
+    ;; The number of boosting iterations completed so far.
+    ;;@example
+    ;; (current-iteration booster)
+    (define current-iteration lgbm/current-iteration)
 
     ;;@doc (num-trees booster)
     ;;@category ML

@@ -3,10 +3,15 @@
 #include "eta/lightgbm/lightgbm_model.h"
 #include "eta/native/runtime_binding.h"
 #include "eta/runtime/error.h"
+#include "eta/runtime/factory.h"
 #include "eta/runtime/nanbox.h"
 #include "eta/runtime/string_view.h"
+#include "eta/runtime/types/cons.h"
 #include "eta/runtime/types/primitive.h"
+#include "eta/runtime/types/vector.h"
 
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +19,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,8 +34,12 @@ using PrimitiveResult = std::expected<eta::runtime::nanbox::LispVal, eta::runtim
 using eta::runtime::error::RuntimeError;
 using eta::runtime::error::RuntimeErrorCode;
 using eta::runtime::error::VMError;
+using eta::runtime::memory::heap::Heap;
+using eta::runtime::memory::heap::ObjectKind;
+using eta::runtime::nanbox::False;
 using eta::runtime::nanbox::LispVal;
 using eta::runtime::nanbox::Nil;
+using eta::runtime::nanbox::True;
 using eta::runtime::nanbox::Tag;
 using eta::runtime::nanbox::ops::decode;
 using eta::runtime::nanbox::ops::encode;
@@ -43,6 +53,7 @@ struct NativeRuntime {
     EtaAllocNativeObjectFnV1 alloc_native_object{nullptr};
     EtaGetNativeObjectFnV1 get_native_object{nullptr};
     eta::runtime::memory::intern::InternTable* intern_table{nullptr};
+    Heap* heap{nullptr};
 };
 
 NativeRuntime g_runtime{};
@@ -190,6 +201,236 @@ template <typename Payload>
     return std::string(path->view());
 }
 
+/// The elements of a vector or proper list, in order.
+[[nodiscard]] std::expected<std::vector<LispVal>, RuntimeError> sequence_elements(
+    const LispVal value,
+    const char* who,
+    const char* what) {
+    std::vector<LispVal> out;
+    if (value == Nil) return out;
+    if (g_runtime.heap == nullptr) {
+        return std::unexpected(internal_error("lgbm: runtime heap unavailable"));
+    }
+    if (!is_boxed(value) || tag(value) != Tag::HeapObject) {
+        return std::unexpected(type_error(
+            std::string(who) + ": " + what + " must be a list or vector"));
+    }
+    if (auto* vec = g_runtime.heap->try_get_as<ObjectKind::Vector, eta::runtime::types::Vector>(
+            payload(value))) {
+        out = vec->elements;
+        return out;
+    }
+    LispVal cur = value;
+    while (cur != Nil) {
+        auto* cons = (is_boxed(cur) && tag(cur) == Tag::HeapObject)
+            ? g_runtime.heap->try_get_as<ObjectKind::Cons, eta::runtime::types::Cons>(payload(cur))
+            : nullptr;
+        if (cons == nullptr) {
+            return std::unexpected(type_error(
+                std::string(who) + ": " + what + " must be a proper list or a vector"));
+        }
+        out.push_back(cons->car);
+        cur = cons->cdr;
+    }
+    return out;
+}
+
+[[nodiscard]] std::expected<std::vector<double>, RuntimeError> decode_numbers(
+    const LispVal value,
+    const char* who,
+    const char* what) {
+    auto elems = sequence_elements(value, who, what);
+    if (!elems) return std::unexpected(elems.error());
+    std::vector<double> out;
+    out.reserve(elems->size());
+    for (const auto elem : *elems) {
+        auto number = decode_scalar(elem, who, what);
+        if (!number) return std::unexpected(number.error());
+        out.push_back(*number);
+    }
+    return out;
+}
+
+/**
+ * A dense row-major matrix decoded from a list or vector of rows, each a
+ * list or vector of numbers of one width.
+ */
+struct DecodedMatrix {
+    std::vector<double> values{};
+    std::int32_t rows{0};
+    std::int32_t cols{0};
+};
+
+[[nodiscard]] std::expected<DecodedMatrix, RuntimeError> decode_matrix(
+    const LispVal value,
+    const char* who) {
+    auto rows = sequence_elements(value, who, "rows");
+    if (!rows) return std::unexpected(rows.error());
+    if (rows->empty()) {
+        return std::unexpected(type_error(std::string(who) + ": rows must not be empty"));
+    }
+    if (rows->size() > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+        return std::unexpected(type_error(std::string(who) + ": row count exceeds int32 limit"));
+    }
+
+    DecodedMatrix matrix;
+    for (std::size_t i = 0; i < rows->size(); ++i) {
+        auto row = decode_numbers((*rows)[i], who, "feature value");
+        if (!row) return std::unexpected(row.error());
+        if (i == 0) {
+            if (row->empty()) {
+                return std::unexpected(type_error(std::string(who) + ": feature rows must not be empty"));
+            }
+            if (row->size() > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+                return std::unexpected(type_error(std::string(who) + ": feature count exceeds int32 limit"));
+            }
+            matrix.cols = static_cast<std::int32_t>(row->size());
+            matrix.values.reserve(rows->size() * row->size());
+        } else if (row->size() != static_cast<std::size_t>(matrix.cols)) {
+            return std::unexpected(type_error(
+                std::string(who) + ": all feature rows must have equal width (row "
+                + std::to_string(i) + " has " + std::to_string(row->size()) + ", expected "
+                + std::to_string(matrix.cols) + ")"));
+        }
+        matrix.values.insert(matrix.values.end(), row->begin(), row->end());
+    }
+    matrix.rows = static_cast<std::int32_t>(rows->size());
+    return matrix;
+}
+
+/// The text of a symbol or string, or nullopt for any other value.
+[[nodiscard]] std::optional<std::string> symbol_or_string_text(const LispVal value) {
+    if (!is_boxed(value) || g_runtime.intern_table == nullptr) return std::nullopt;
+    if (tag(value) == Tag::Symbol) {
+        auto interned = g_runtime.intern_table->get_string(payload(value));
+        if (!interned) return std::nullopt;
+        return std::string(*interned);
+    }
+    if (tag(value) == Tag::String) {
+        auto text = eta::runtime::StringView::try_from(value, *g_runtime.intern_table);
+        if (!text) return std::nullopt;
+        return std::string(text->view());
+    }
+    return std::nullopt;
+}
+
+/// Trailing `'key value` pairs, keys as text.
+[[nodiscard]] std::expected<std::vector<std::pair<std::string, LispVal>>, RuntimeError>
+decode_options(const PrimitiveArgs args, const std::size_t first, const char* who) {
+    std::vector<std::pair<std::string, LispVal>> options;
+    if (args.size() <= first) return options;
+    if ((args.size() - first) % 2u != 0u) {
+        return std::unexpected(type_error(
+            std::string(who) + ": options must be 'name value pairs"));
+    }
+    for (std::size_t i = first; i < args.size(); i += 2u) {
+        auto key = symbol_or_string_text(args[i]);
+        if (!key) {
+            return std::unexpected(type_error(
+                std::string(who) + ": option names must be symbols, as in 'num-iteration"));
+        }
+        options.emplace_back(std::move(*key), args[i + 1u]);
+    }
+    return options;
+}
+
+[[nodiscard]] std::expected<int, RuntimeError> decode_num_iteration(
+    const LispVal value,
+    const char* who) {
+    auto n = decode_non_negative_int(value, who, "'num-iteration");
+    if (!n) return std::unexpected(n.error());
+    if (*n > static_cast<std::int64_t>((std::numeric_limits<int>::max)())) {
+        return std::unexpected(type_error(std::string(who) + ": 'num-iteration exceeds int range"));
+    }
+    return static_cast<int>(*n);
+}
+
+[[nodiscard]] RuntimeError unknown_option(const char* who, const std::string& name, const char* known) {
+    return type_error(
+        std::string(who) + ": unknown option '" + name + "' (expected " + known + ")");
+}
+
+[[nodiscard]] std::string number_text(const double value) {
+    std::array<char, 64> buffer{};
+    const auto [ptr, ec] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+    if (ec != std::errc{}) return std::to_string(value);
+    return std::string(buffer.data(), ptr);
+}
+
+/// One parameter value as LightGBM text: numbers, #t/#f, symbols, strings,
+/// or a list/vector of those joined with commas (e.g. label_gain).
+[[nodiscard]] std::expected<std::string, RuntimeError> parameter_value_text(
+    const LispVal value,
+    const std::string& key,
+    const bool allow_sequence = true) {
+    if (value == True) return std::string("true");
+    if (value == False) return std::string("false");
+    if (auto text = symbol_or_string_text(value)) return *text;
+    if (is_boxed(value) && tag(value) == Tag::Fixnum) {
+        return std::to_string(sign_extend_fixnum(payload(value)));
+    }
+    if (!is_boxed(value)) {
+        auto number = decode_scalar(value, "lgbm/booster-create", "parameter value");
+        if (!number) return std::unexpected(number.error());
+        return number_text(*number);
+    }
+    if (allow_sequence && tag(value) == Tag::HeapObject) {
+        auto elems = sequence_elements(value, "lgbm/booster-create", "parameter value");
+        if (!elems) return std::unexpected(elems.error());
+        std::string joined;
+        for (const auto elem : *elems) {
+            auto part = parameter_value_text(elem, key, false);
+            if (!part) return std::unexpected(part.error());
+            if (!joined.empty()) joined.push_back(',');
+            joined.append(*part);
+        }
+        return joined;
+    }
+    return std::unexpected(type_error(
+        "lgbm/booster-create: parameter '" + key
+        + "' must be a number, boolean, symbol, string or list of those"));
+}
+
+[[nodiscard]] PrimitiveResult make_number_vector(const std::vector<double>& values,
+                                                 const std::size_t begin,
+                                                 const std::size_t count) {
+    std::vector<LispVal> elems;
+    elems.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        auto boxed = encode(values[begin + i]);
+        if (!boxed) return std::unexpected(RuntimeError{boxed.error()});
+        elems.push_back(*boxed);
+    }
+    auto vec = eta::runtime::memory::factory::make_vector(*g_runtime.heap, std::move(elems));
+    if (!vec) return std::unexpected(vec.error());
+    return *vec;
+}
+
+/// A vector of row vectors, the matrix shape std.linalg uses.
+[[nodiscard]] PrimitiveResult make_row_matrix(const PredictBatch& batch) {
+    auto roots = g_runtime.heap->make_external_root_frame();
+    std::vector<LispVal> rows;
+    rows.reserve(static_cast<std::size_t>(batch.rows));
+    const auto width = static_cast<std::size_t>(batch.width);
+    for (std::size_t r = 0; r < static_cast<std::size_t>(batch.rows); ++r) {
+        auto row = make_number_vector(batch.values, r * width, width);
+        if (!row) return row;
+        roots.push(*row);
+        rows.push_back(*row);
+    }
+    auto vec = eta::runtime::memory::factory::make_vector(*g_runtime.heap, std::move(rows));
+    if (!vec) return std::unexpected(vec.error());
+    return *vec;
+}
+
+[[nodiscard]] PrimitiveResult box_dataset(DatasetModel dataset) {
+    auto payload_ptr = std::make_unique<DatasetModel>(std::move(dataset));
+    auto boxed = alloc_payload(&kDatasetVTable, payload_ptr.get());
+    if (!boxed) return boxed;
+    payload_ptr.release();
+    return boxed;
+}
+
 [[nodiscard]] std::expected<std::pair<std::int32_t, std::int32_t>, RuntimeError>
 decode_dataset_shape(const PrimitiveArgs args) {
     auto rows = decode_non_negative_int(args[0], "lgbm/dataset-from-list", "row count");
@@ -273,8 +514,62 @@ PrimitiveResult primitive_dataset_from_list(const PrimitiveArgs args) {
     return boxed;
 }
 
+PrimitiveResult primitive_dataset_from_rows(const PrimitiveArgs args) {
+    constexpr const char* who = "lgbm/dataset-from-rows";
+    if (args.size() != 2u) {
+        return std::unexpected(type_error(std::string(who) + ": expected feature rows and labels"));
+    }
+    auto matrix = decode_matrix(args[0], who);
+    if (!matrix) return std::unexpected(matrix.error());
+    auto labels = decode_numbers(args[1], who, "label");
+    if (!labels) return std::unexpected(labels.error());
+    if (labels->size() != static_cast<std::size_t>(matrix->rows)) {
+        return std::unexpected(type_error(
+            std::string(who) + ": " + std::to_string(matrix->rows) + " feature rows but "
+            + std::to_string(labels->size()) + " labels"));
+    }
+
+    std::vector<float> float_labels(labels->begin(), labels->end());
+    auto dataset = make_dataset_from_lists(
+        std::move(matrix->values),
+        std::move(float_labels),
+        matrix->rows,
+        matrix->cols);
+    if (!dataset) {
+        return std::unexpected(internal_error(std::string(who) + ": " + dataset.error()));
+    }
+    return box_dataset(std::move(*dataset));
+}
+
+PrimitiveResult primitive_dataset_set_group(const PrimitiveArgs args) {
+    constexpr const char* who = "lgbm/dataset-set-group!";
+    if (args.size() != 2u) {
+        return std::unexpected(type_error(std::string(who) + ": expected dataset and group sizes"));
+    }
+    auto* dataset = get_payload<DatasetModel>(args[0], &kDatasetVTable);
+    if (dataset == nullptr) {
+        return std::unexpected(type_error(std::string(who) + ": expected lgbm dataset"));
+    }
+    auto elems = sequence_elements(args[1], who, "group sizes");
+    if (!elems) return std::unexpected(elems.error());
+    std::vector<std::int32_t> sizes;
+    sizes.reserve(elems->size());
+    for (const auto elem : *elems) {
+        auto size = decode_non_negative_int(elem, who, "group size");
+        if (!size) return std::unexpected(size.error());
+        if (*size > static_cast<std::int64_t>((std::numeric_limits<std::int32_t>::max)())) {
+            return std::unexpected(type_error(std::string(who) + ": group size exceeds int32 limit"));
+        }
+        sizes.push_back(static_cast<std::int32_t>(*size));
+    }
+    auto set = set_dataset_group(*dataset, std::move(sizes));
+    if (!set) return std::unexpected(type_error(std::string(who) + ": " + set.error()));
+    return args[0];
+}
+
 PrimitiveResult primitive_booster_create(const PrimitiveArgs args) {
-    if (args.size() != 1u) {
+    constexpr const char* who = "lgbm/booster-create";
+    if (args.empty()) {
         return std::unexpected(type_error("lgbm/booster-create: expected dataset argument"));
     }
 
@@ -283,7 +578,19 @@ PrimitiveResult primitive_booster_create(const PrimitiveArgs args) {
         return std::unexpected(type_error("lgbm/booster-create: expected lgbm dataset"));
     }
 
-    auto booster = make_booster(*dataset);
+    auto options = decode_options(args, 1u, who);
+    if (!options) return std::unexpected(options.error());
+    std::vector<BoosterParameter> overrides;
+    overrides.reserve(options->size());
+    for (const auto& [name, value] : *options) {
+        auto text = parameter_value_text(value, name);
+        if (!text) return std::unexpected(text.error());
+        overrides.push_back(BoosterParameter{.key = name, .value = std::move(*text)});
+    }
+    auto parameters = build_booster_parameters(overrides);
+    if (!parameters) return std::unexpected(type_error(std::string(who) + ": " + parameters.error()));
+
+    auto booster = make_booster(*dataset, *parameters);
     if (!booster) {
         return std::unexpected(internal_error(
             "lgbm/booster-create: " + booster.error()));
@@ -409,7 +716,8 @@ PrimitiveResult primitive_load(const PrimitiveArgs args) {
 }
 
 PrimitiveResult primitive_eval(const PrimitiveArgs args) {
-    if (args.size() != 2u) {
+    constexpr const char* who = "lgbm/eval";
+    if (args.size() < 2u) {
         return std::unexpected(type_error("lgbm/eval: expected booster and dataset"));
     }
 
@@ -419,7 +727,27 @@ PrimitiveResult primitive_eval(const PrimitiveArgs args) {
         return std::unexpected(type_error("lgbm/eval: invalid booster or dataset"));
     }
 
-    auto score = eval_score(*booster, *dataset);
+    auto options = decode_options(args, 2u, who);
+    if (!options) return std::unexpected(options.error());
+    EvalOptions eval_options;
+    for (const auto& [name, value] : *options) {
+        if (name == "metric") {
+            auto metric = symbol_or_string_text(value);
+            if (!metric) {
+                return std::unexpected(type_error(
+                    "lgbm/eval: 'metric must be a symbol or string, as in \"ndcg@5\""));
+            }
+            eval_options.metric = std::move(*metric);
+        } else if (name == "num-iteration") {
+            auto n = decode_num_iteration(value, who);
+            if (!n) return std::unexpected(n.error());
+            eval_options.num_iteration = *n;
+        } else {
+            return std::unexpected(unknown_option(who, name, "'metric or 'num-iteration"));
+        }
+    }
+
+    auto score = eval_score(*booster, *dataset, eval_options);
     if (!score) {
         return std::unexpected(internal_error(
             "lgbm/eval: " + score.error()));
@@ -467,7 +795,79 @@ PrimitiveResult primitive_feature_importance(const PrimitiveArgs args) {
     return encode_flonum(*importance);
 }
 
+/// Shared by lgbm/predict-batch and lgbm/predict-contrib.
+[[nodiscard]] PrimitiveResult predict_rows(const PrimitiveArgs args,
+                                           const char* who,
+                                           const bool contrib) {
+    if (args.size() < 2u) {
+        return std::unexpected(type_error(std::string(who) + ": expected booster and feature rows"));
+    }
+    auto* booster = get_payload<BoosterModel>(args[0], &kBoosterVTable);
+    if (booster == nullptr) {
+        return std::unexpected(type_error(std::string(who) + ": expected lgbm booster"));
+    }
+    auto matrix = decode_matrix(args[1], who);
+    if (!matrix) return std::unexpected(matrix.error());
+
+    auto options = decode_options(args, 2u, who);
+    if (!options) return std::unexpected(options.error());
+    PredictOptions predict_options{
+        .kind = contrib ? PredictKind::Contrib : PredictKind::Normal,
+    };
+    for (const auto& [name, value] : *options) {
+        if (name == "num-iteration") {
+            auto n = decode_num_iteration(value, who);
+            if (!n) return std::unexpected(n.error());
+            predict_options.num_iteration = *n;
+        } else if (!contrib && name == "raw-score") {
+            if (value != True && value != False) {
+                return std::unexpected(type_error(std::string(who) + ": 'raw-score must be #t or #f"));
+            }
+            predict_options.kind = value == True ? PredictKind::Raw : PredictKind::Normal;
+        } else {
+            return std::unexpected(unknown_option(
+                who, name, contrib ? "'num-iteration" : "'num-iteration or 'raw-score"));
+        }
+    }
+
+    auto batch = predict_batch(*booster, matrix->values, matrix->rows, matrix->cols, predict_options);
+    if (!batch) return std::unexpected(internal_error(std::string(who) + ": " + batch.error()));
+
+    if (!contrib && batch->width == 1) {
+        return make_number_vector(batch->values, 0u, batch->values.size());
+    }
+    return make_row_matrix(*batch);
+}
+
+PrimitiveResult primitive_predict_batch(const PrimitiveArgs args) {
+    return predict_rows(args, "lgbm/predict-batch", false);
+}
+
+PrimitiveResult primitive_predict_contrib(const PrimitiveArgs args) {
+    return predict_rows(args, "lgbm/predict-contrib", true);
+}
+
+PrimitiveResult primitive_current_iteration(const PrimitiveArgs args) {
+    if (args.size() != 1u) {
+        return std::unexpected(type_error("lgbm/current-iteration: expected booster"));
+    }
+    auto* booster = get_payload<BoosterModel>(args[0], &kBoosterVTable);
+    if (booster == nullptr) {
+        return std::unexpected(type_error("lgbm/current-iteration: expected lgbm booster"));
+    }
+    auto iteration = current_iteration(*booster);
+    if (!iteration) {
+        return std::unexpected(internal_error("lgbm/current-iteration: " + iteration.error()));
+    }
+    return encode_fixnum(*iteration);
+}
+
 PrimitiveFunc g_dataset_from_list = primitive_dataset_from_list;
+PrimitiveFunc g_dataset_from_rows = primitive_dataset_from_rows;
+PrimitiveFunc g_dataset_set_group = primitive_dataset_set_group;
+PrimitiveFunc g_predict_batch = primitive_predict_batch;
+PrimitiveFunc g_predict_contrib = primitive_predict_contrib;
+PrimitiveFunc g_current_iteration = primitive_current_iteration;
 PrimitiveFunc g_booster_create = primitive_booster_create;
 PrimitiveFunc g_train = primitive_train;
 PrimitiveFunc g_predict = primitive_predict;
@@ -515,11 +915,11 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
     }
 
     auto* binding = static_cast<eta::native::SidecarRuntimeBindingV1*>(api->runtime_context);
-    if (binding == nullptr || binding->intern_table == nullptr) {
+    if (binding == nullptr || binding->intern_table == nullptr || binding->heap == nullptr) {
         if (api->report_error != nullptr) {
             api->report_error(
                 api->user_data,
-                "lgbm sidecar requires runtime intern table support");
+                "lgbm sidecar requires runtime heap and intern table support");
         }
         return ETA_NATIVE_STATUS_ERROR;
     }
@@ -528,6 +928,7 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
     g_runtime.alloc_native_object = api->alloc_native_object;
     g_runtime.get_native_object = api->get_native_object;
     g_runtime.intern_table = binding->intern_table;
+    g_runtime.heap = binding->heap;
 
     if (register_one(
             api,
@@ -543,7 +944,7 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
             api,
             "lgbm/booster-create",
             1u,
-            0u,
+            1u,
             static_cast<void*>(&g_booster_create))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
@@ -569,7 +970,7 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    if (register_one(api, "lgbm/eval", 2u, 0u, static_cast<void*>(&g_eval))
+    if (register_one(api, "lgbm/eval", 2u, 1u, static_cast<void*>(&g_eval))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
@@ -587,6 +988,26 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
             static_cast<void*>(&g_feature_importance))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
+    }
+
+    struct Registration {
+        const char* name;
+        std::uint32_t arity;
+        std::uint8_t has_rest;
+        PrimitiveFunc* callable;
+    };
+    const std::array<Registration, 5> added{{
+        {"lgbm/dataset-from-rows", 2u, 0u, &g_dataset_from_rows},
+        {"lgbm/dataset-set-group!", 2u, 0u, &g_dataset_set_group},
+        {"lgbm/predict-batch", 2u, 1u, &g_predict_batch},
+        {"lgbm/predict-contrib", 2u, 1u, &g_predict_contrib},
+        {"lgbm/current-iteration", 1u, 0u, &g_current_iteration},
+    }};
+    for (const auto& r : added) {
+        if (register_one(api, r.name, r.arity, r.has_rest, static_cast<void*>(r.callable))
+            != ETA_NATIVE_STATUS_OK) {
+            return ETA_NATIVE_STATUS_ERROR;
+        }
     }
 
     return ETA_NATIVE_STATUS_OK;

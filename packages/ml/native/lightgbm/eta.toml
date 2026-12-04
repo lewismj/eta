@@ -11,11 +11,29 @@ kind = "sidecar"
 abi = "eta-native-v1"
 id = "eta.lgbm.sidecar"
 entry = "eta_register_lgbm_extension_v1"
+# Declared primitives make the sidecar load on first call: a program that
+# never calls LightGBM never loads it. Must match what the library registers.
+primitives = [
+  "lgbm/dataset-from-list/2+",
+  "lgbm/dataset-from-rows/2",
+  "lgbm/dataset-set-group!/2",
+  "lgbm/booster-create/1+",
+  "lgbm/train!/2",
+  "lgbm/predict/1+",
+  "lgbm/predict-batch/2+",
+  "lgbm/predict-contrib/2+",
+  "lgbm/save/2",
+  "lgbm/load/1",
+  "lgbm/eval/2+",
+  "lgbm/num-trees/1",
+  "lgbm/feature-importance/1",
+  "lgbm/current-iteration/1",
+]
 
 [[native.targets]]
 triple = "x86_64-pc-windows-msvc"
 artifact = "libs/amd64/eta_lightgbm.dll"
-sha256 = "969ba0db74613b419e4b4e074437f9c0d1ca57f9e467f28e0c407dcd4dfb2e5f"
+sha256 = "5994250bf46ece7641af5e9f36c67a01811e098e0240c0a05e200f05d901849b"
 
 [[native.targets]]
 triple = "x86_64-unknown-linux-gnu"

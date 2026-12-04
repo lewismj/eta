@@ -168,7 +168,7 @@ Driver::Driver(ModulePathResolver resolver,
                     source_vm,
                     thunk,
                     registry_,
-                    primitive_installer_.builtin_count());
+                    primitive_installer_.total_primitive_count());
             });
         (void)actor_system_->register_current_thread_actor();
         actor_system_->set_scheduler_mode(to_actor_scheduler_mode(actor_scheduler_mode_));
@@ -786,7 +786,7 @@ std::expected<runtime::types::Pid, runtime::error::RuntimeError> Driver::spawn_a
         source_vm,
         thunk,
         registry_,
-        primitive_installer_.builtin_count());
+        primitive_installer_.total_primitive_count());
 }
 
 std::expected<runtime::types::Pid, runtime::error::RuntimeError> Driver::spawn_actor_for_vm(
