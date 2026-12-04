@@ -4,7 +4,7 @@
 
 ---
 
-## Unreleased
+## 0.3.0 (2026-12-04)
 
 Stdlib API changes are listed so that packages can move their
 `[compatibility].eta` range on purpose.
@@ -13,7 +13,8 @@ Stdlib API changes are listed so that packages can move their
 
 - The Causal Factor Lab demo (`demo/causal-factor-lab`) is no longer
   shipped with Eta: it is now the Causal Lab, in its own repository
-  (eta-workbench) with the Finance Workbench.
+  ([eta-workbench](https://github.com/lewismj/eta-workbench)) with the
+  Finance Workbench.
 - `learn:ges` takes `'penalty-discount` (Gaussian BIC), not an alpha and a
   CI test.
 - The node protocol is version 2 (length-prefixed frames, one stream per
