@@ -1,5 +1,6 @@
 ;;; stdlib/tests/eval.test.eta -- Tests for eval.
 
+;; eta-lint:disable-file=ETA501
 (module eval.tests
   (import std.test std.core)
   (begin
@@ -47,15 +48,27 @@
             (lambda ()
               (assert-equal '((a b) c 4) (string->datums "(a b) c 4"))
               (assert-equal '() (string->datums "  ; only a comment"))
-              (assert-equal '((<- (forbid ?a ?b) (tier ?a ?t))) (string->datums "(<- (forbid ?a ?b) (tier ?a ?t))"))))
+              (assert-equal
+                '((<- (forbid ?a ?b) (tier ?a ?t)))
+                (string->datums "(<- (forbid ?a ?b) (tier ?a ?t))"))))
           (make-test
             "string->datum refuses no datum, several, and malformed text"
             (lambda ()
-              (assert-equal 'runtime.user-error (payload-tag (catch 'runtime.user-error (string->datum ""))))
-              (assert-equal 'runtime.user-error (payload-tag (catch 'runtime.user-error (string->datum "a b"))))
-              (assert-equal 'runtime.user-error (payload-tag (catch 'runtime.user-error (string->datum "(+ 1"))))
-              (assert-equal 'runtime.user-error (payload-tag (catch 'runtime.user-error (string->datums "(a))"))))
-              (assert-equal 'runtime.type-error (payload-tag (catch 'runtime.type-error (string->datum 42))))))
+              (assert-equal
+                'runtime.user-error
+                (payload-tag (catch 'runtime.user-error (string->datum ""))))
+              (assert-equal
+                'runtime.user-error
+                (payload-tag (catch 'runtime.user-error (string->datum "a b"))))
+              (assert-equal
+                'runtime.user-error
+                (payload-tag (catch 'runtime.user-error (string->datum "(+ 1"))))
+              (assert-equal
+                'runtime.user-error
+                (payload-tag (catch 'runtime.user-error (string->datums "(a))"))))
+              (assert-equal
+                'runtime.type-error
+                (payload-tag (catch 'runtime.type-error (string->datum 42))))))
           (make-test
             "runtime tag is preserved"
             (lambda ()

@@ -18,7 +18,14 @@
 ;;; trusted network.
 
 (module distributed-pool
-  (import std.core std.collections std.actor std.actor.node std.actor.agent std.actor.pool std.io std.time)
+  (import std.core
+    std.collections
+    std.actor
+    std.actor.node
+    std.actor.agent
+    std.actor.pool
+    std.io
+    std.time)
   (begin
     (define script "cookbook/concurrency/distributed-pool.eta")
     (define cookie "eta-cookbook-cookie")
@@ -30,13 +37,12 @@
     ;; One job: (seed samples) -> how many random points fell inside the
     ;; quarter circle. Deterministic, so a retried job gives the same answer.
     (defun hits (job)
-      (let loop ((i 0) (x (car job)) (n 0))
+      (let
+        loop
+        ((i 0) (x (car job)) (n 0))
         (if (= i (car (cdr job)))
           n
-          (let* ((x1 (%lcg x))
-                 (x2 (%lcg x1))
-                 (u (/ x1 2147483648.0))
-                 (v (/ x2 2147483648.0)))
+          (let* ((x1 (%lcg x)) (x2 (%lcg x1)) (u (/ x1 2147483648.0)) (v (/ x2 2147483648.0)))
             (loop (+ i 1) x2 (if (<= (+ (* u u) (* v v)) 1.0) (+ n 1) n))))))
 
     (defun start-pool (with-processes)
@@ -54,13 +60,21 @@
                (total (foldl + 0 (pool:map p jobs 120000)))
                (estimate (* 4.0 (/ total (* job-count samples-per-job)))))
           (println (string-append "workers: " (number->string (pool:size p))))
-          (display "pi ~ ") (display estimate) (newline)
-          (display "jobs completed: ") (display (hash-map-ref (pool:stats p) 'completed)) (newline)
+          (display "pi ~ ")
+          (display estimate)
+          (newline)
+          (display "jobs completed: ")
+          (display (hash-map-ref (pool:stats p) 'completed))
+          (newline)
           ;; Timings and node names change from run to run; show them only
           ;; for the multi-process run (the default run's output is fixed).
           (when with-processes
-            (display "nodes: ") (display (map car (nodes))) (newline)
-            (display "elapsed ms: ") (display (- (time:monotonic-ms) started)) (newline)
+            (display "nodes: ")
+            (display (map car (nodes)))
+            (newline)
+            (display "elapsed ms: ")
+            (display (- (time:monotonic-ms) started))
+            (newline)
             (display "per worker (node outstanding completed): ")
             (display (hash-map-ref (pool:stats p) 'workers))
             (newline))
@@ -69,4 +83,4 @@
     (define args (command-line-arguments))
     (cond ((and (pair? args) (equal? (car args) "--name"))
            (agent:main (list (cons 'pool-worker (pool:worker-entry hits))) args))
-          (else (coordinator (and (pair? args) (equal? (car args) "processes")))))))
+      (else (coordinator (and (pair? args) (equal? (car args) "processes")))))))

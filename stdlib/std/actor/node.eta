@@ -37,9 +37,14 @@
     (defun %trim (s)
       (let* ((n (string-length s))
              (start
-               (let loop ((i 0)) (if (and (< i n) (%whitespace? (string-ref s i))) (loop (+ i 1)) i)))
+               (let
+                 loop
+                 ((i 0))
+                 (if (and (< i n) (%whitespace? (string-ref s i))) (loop (+ i 1)) i)))
              (end
-               (let loop ((i n))
+               (let
+                 loop
+                 ((i n))
                  (if (and (> i start) (%whitespace? (string-ref s (- i 1)))) (loop (- i 1)) i))))
         (substring s start end)))
 
@@ -52,11 +57,11 @@
     ;; (read-cookie-file "/run/secrets/eta-cookie")
     (defun read-cookie-file (path)
       (let* ((port (open-input-file path)) (out (open-output-string)))
-        (let loop ()
+        (let
+          loop
+          ()
           (let ((ch (read-char port)))
-            (when (and ch (not (eq? ch #\newline)))
-              (display ch out)
-              (loop))))
+            (when (and ch (not (eq? ch #\newline))) (display ch out) (loop))))
         (close-port port)
         (let ((cookie (%trim (get-output-string out))))
           (if (= (string-length cookie) 0)
@@ -66,9 +71,14 @@
     ;; Replace 'cookie-file path with 'cookie <contents>.
     (defun %expand-options (opts)
       (cond ((null? opts) '())
-        ((and (pair? (cdr opts)) (or (eq? (car opts) 'cookie-file) (equal? (car opts) "cookie-file")))
-         (cons 'cookie (cons (read-cookie-file (car (cdr opts))) (%expand-options (cdr (cdr opts))))))
-        ((pair? (cdr opts)) (cons (car opts) (cons (car (cdr opts)) (%expand-options (cdr (cdr opts))))))
+        ((and
+           (pair? (cdr opts))
+           (or (eq? (car opts) 'cookie-file) (equal? (car opts) "cookie-file")))
+         (cons
+           'cookie
+           (cons (read-cookie-file (car (cdr opts))) (%expand-options (cdr (cdr opts))))))
+        ((pair? (cdr opts))
+         (cons (car opts) (cons (car (cdr opts)) (%expand-options (cdr (cdr opts))))))
         (else opts)))
 
     ;;@doc (node-listen endpoint . opts)
@@ -88,7 +98,8 @@
     ;; has succeeded, #f otherwise.
     ;;@example
     ;; (node-connect "tcp://127.0.0.1:9100" 'name "main" 'cookie "secret")
-    (defun node-connect (endpoint . opts) (apply %actor-node-connect endpoint (%expand-options opts)))
+    (defun node-connect (endpoint . opts)
+      (apply %actor-node-connect endpoint (%expand-options opts)))
 
     ;;@doc (whereis-on node name [timeout-ms])
     ;;@category Actor

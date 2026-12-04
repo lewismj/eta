@@ -92,31 +92,54 @@
     ;; name -> (priority . type)
     (define %infix-ops
       (list->hash-map
-        (list (cons ":-" (cons 1200 'xfx)) (cons "-->" (cons 1200 'xfx))
-              (cons ";" (cons 1100 'xfy)) (cons "|" (cons 1100 'xfy))
-              (cons "->" (cons 1050 'xfy)) (cons "," (cons 1000 'xfy))
-              (cons "=" (cons 700 'xfx)) (cons "\\=" (cons 700 'xfx))
-              (cons "==" (cons 700 'xfx)) (cons "\\==" (cons 700 'xfx))
-              (cons "@<" (cons 700 'xfx)) (cons "@>" (cons 700 'xfx))
-              (cons "@=<" (cons 700 'xfx)) (cons "@>=" (cons 700 'xfx))
-              (cons "=.." (cons 700 'xfx)) (cons "is" (cons 700 'xfx))
-              (cons "=:=" (cons 700 'xfx)) (cons "=\\=" (cons 700 'xfx))
-              (cons "<" (cons 700 'xfx)) (cons ">" (cons 700 'xfx))
-              (cons "=<" (cons 700 'xfx)) (cons ">=" (cons 700 'xfx))
-              (cons "+" (cons 500 'yfx)) (cons "-" (cons 500 'yfx))
-              (cons "/\\" (cons 500 'yfx)) (cons "\\/" (cons 500 'yfx))
-              (cons "*" (cons 400 'yfx)) (cons "/" (cons 400 'yfx))
-              (cons "//" (cons 400 'yfx)) (cons "mod" (cons 400 'yfx))
-              (cons "rem" (cons 400 'yfx)) (cons "div" (cons 400 'yfx))
-              (cons "<<" (cons 400 'yfx)) (cons ">>" (cons 400 'yfx))
-              (cons "**" (cons 200 'xfx)) (cons "^" (cons 200 'xfy)))))
+        (list
+          (cons ":-" (cons 1200 'xfx))
+          (cons "-->" (cons 1200 'xfx))
+          (cons ";" (cons 1100 'xfy))
+          (cons "|" (cons 1100 'xfy))
+          (cons "->" (cons 1050 'xfy))
+          (cons "," (cons 1000 'xfy))
+          (cons "=" (cons 700 'xfx))
+          (cons "\\=" (cons 700 'xfx))
+          (cons "==" (cons 700 'xfx))
+          (cons "\\==" (cons 700 'xfx))
+          (cons "@<" (cons 700 'xfx))
+          (cons "@>" (cons 700 'xfx))
+          (cons "@=<" (cons 700 'xfx))
+          (cons "@>=" (cons 700 'xfx))
+          (cons "=.." (cons 700 'xfx))
+          (cons "is" (cons 700 'xfx))
+          (cons "=:=" (cons 700 'xfx))
+          (cons "=\\=" (cons 700 'xfx))
+          (cons "<" (cons 700 'xfx))
+          (cons ">" (cons 700 'xfx))
+          (cons "=<" (cons 700 'xfx))
+          (cons ">=" (cons 700 'xfx))
+          (cons "+" (cons 500 'yfx))
+          (cons "-" (cons 500 'yfx))
+          (cons "/\\" (cons 500 'yfx))
+          (cons "\\/" (cons 500 'yfx))
+          (cons "*" (cons 400 'yfx))
+          (cons "/" (cons 400 'yfx))
+          (cons "//" (cons 400 'yfx))
+          (cons "mod" (cons 400 'yfx))
+          (cons "rem" (cons 400 'yfx))
+          (cons "div" (cons 400 'yfx))
+          (cons "<<" (cons 400 'yfx))
+          (cons ">>" (cons 400 'yfx))
+          (cons "**" (cons 200 'xfx))
+          (cons "^" (cons 200 'xfy)))))
 
     (define %prefix-ops
       (list->hash-map
-        (list (cons ":-" (cons 1200 'fx)) (cons "?-" (cons 1200 'fx))
-              (cons "dynamic" (cons 1150 'fx))
-              (cons "\\+" (cons 900 'fy)) (cons "-" (cons 200 'fy))
-              (cons "+" (cons 200 'fy)) (cons "\\" (cons 200 'fy)))))
+        (list
+          (cons ":-" (cons 1200 'fx))
+          (cons "?-" (cons 1200 'fx))
+          (cons "dynamic" (cons 1150 'fx))
+          (cons "\\+" (cons 900 'fy))
+          (cons "-" (cons 200 'fy))
+          (cons "+" (cons 200 'fy))
+          (cons "\\" (cons 200 'fy)))))
 
     (defun %infix-op (name) (hash-map-ref %infix-ops name #f))
     (defun %prefix-op (name) (hash-map-ref %prefix-ops name #f))
@@ -140,23 +163,46 @@
     (defun %space? (c) (<= c 32))
     ;; + - * / \ ^ < > = ~ : . ? @ # & $
     (defun %symbol-char? (c)
-      (or (= c 43) (= c 45) (= c 42) (= c 47) (= c 92) (= c 94) (= c 60) (= c 62) (= c 61)
-          (= c 126) (= c 58) (= c 46) (= c 63) (= c 64) (= c 35) (= c 38) (= c 36)))
+      (or
+        (= c 43)
+        (= c 45)
+        (= c 42)
+        (= c 47)
+        (= c 92)
+        (= c 94)
+        (= c 60)
+        (= c 62)
+        (= c 61)
+        (= c 126)
+        (= c 58)
+        (= c 46)
+        (= c 63)
+        (= c 64)
+        (= c 35)
+        (= c 38)
+        (= c 36)))
 
     ;; The offsets at which lines start, to turn a position into line and
     ;; column for messages.
     (defun %line-starts (s)
-      (let loop ((i 0) (acc (list 0)))
+      (let
+        loop
+        ((i 0) (acc (list 0)))
         (cond ((= i (string-length s)) (list->vector (reverse acc)))
           ((= (%code s i) 10) (loop (+ i 1) (cons (+ i 1) acc)))
           (else (loop (+ i 1) acc)))))
 
     (defun %where (starts pos)
-      (let loop ((k (- (vector-length starts) 1)))
+      (let
+        loop
+        ((k (- (vector-length starts) 1)))
         (if (and (> k 0) (> (vector-ref starts k) pos))
           (loop (- k 1))
-          (string-append "line " (number->string (+ k 1)) ", column "
-                         (number->string (+ 1 (- pos (vector-ref starts k))))))))
+          (string-append
+            "line "
+            (number->string (+ k 1))
+            ", column "
+            (number->string (+ 1 (- pos (vector-ref starts k))))))))
 
     (defun %fail-at (text pos msg)
       (error (string-append "prolog: " msg " at " (%where (%line-starts text) pos))))
@@ -168,7 +214,9 @@
     ;; text with escapes resolved: (end . text).
     (defun %scan-quoted (s i q)
       (let ((out (open-output-string)) (n (string-length s)))
-        (let loop ((j (+ i 1)))
+        (let
+          loop
+          ((j (+ i 1)))
           (cond ((>= j n) (%fail-at s i "unclosed quote"))
             ((= (%code s j) q)
              (if (and (< (+ j 1) n) (= (%code s (+ j 1)) q))
@@ -177,7 +225,8 @@
             ((and (= (%code s j) 92) (< (+ j 1) n))
              (let ((e (%code s (+ j 1))))
                (write-char
-                 (cond ((= e 110) (integer->char 10)) ((= e 116) (integer->char 9))
+                 (cond ((= e 110) (integer->char 10))
+                   ((= e 116) (integer->char 9))
                    (else (string-ref s (+ j 1))))
                  out)
                (loop (+ j 2))))
@@ -188,10 +237,11 @@
       (let ((n (string-length s)))
         (cond ((>= i n) i)
           ((%space? (%code s i)) (%skip-layout s (+ i 1)))
-          ((= (%code s i) 37)
-           (%skip-layout s (%scan-while s i (lambda (c) (not (= c 10))))))
+          ((= (%code s i) 37) (%skip-layout s (%scan-while s i (lambda (c) (not (= c 10))))))
           ((and (= (%code s i) 47) (< (+ i 1) n) (= (%code s (+ i 1)) 42))
-           (let loop ((j (+ i 2)))
+           (let
+             loop
+             ((j (+ i 2)))
              (cond ((>= (+ j 1) n) (%fail-at s i "unclosed comment"))
                ((and (= (%code s j) 42) (= (%code s (+ j 1)) 47)) (%skip-layout s (+ j 2)))
                (else (loop (+ j 1))))))
@@ -199,42 +249,64 @@
 
     (defun %tokenize (s)
       (let ((n (string-length s)))
-        (let loop ((i 0) (acc '()))
+        (let
+          loop
+          ((i 0) (acc '()))
           (let* ((j (%skip-layout s i)) (layout (> j i)))
             (if (>= j n)
               (list->vector (reverse acc))
               (let ((c (%code s j)))
-                (cond
-                  ((%lower? c)
-                   (let ((e (%scan-while s j %alnum?))) (loop e (cons (%tok 'atom (substring s j e) j layout) acc))))
+                (cond ((%lower? c)
+                       (let ((e (%scan-while s j %alnum?)))
+                         (loop e (cons (%tok 'atom (substring s j e) j layout) acc))))
                   ((or (%upper? c) (= c 95))
-                   (let ((e (%scan-while s j %alnum?))) (loop e (cons (%tok 'var (substring s j e) j layout) acc))))
+                   (let ((e (%scan-while s j %alnum?)))
+                     (loop e (cons (%tok 'var (substring s j e) j layout) acc))))
                   ((%digit? c)
                    (let* ((e1 (%scan-while s j %digit?))
-                          (e2 (if (and (< (+ e1 1) n) (= (%code s e1) 46) (%digit? (%code s (+ e1 1))))
-                                (%scan-while s (+ e1 1) %digit?)
-                                e1))
-                          (e3 (if (and (< e2 n) (or (= (%code s e2) 101) (= (%code s e2) 69))
-                                       (let ((k (if (and (< (+ e2 1) n) (or (= (%code s (+ e2 1)) 43) (= (%code s (+ e2 1)) 45)))
-                                                  (+ e2 2) (+ e2 1))))
-                                         (and (< k n) (%digit? (%code s k)))))
-                                (%scan-while s (+ e2 (if (%digit? (%code s (+ e2 1))) 1 2)) %digit?)
-                                e2)))
+                          (e2
+                            (if (and
+                                  (< (+ e1 1) n)
+                                  (= (%code s e1) 46)
+                                  (%digit? (%code s (+ e1 1))))
+                              (%scan-while s (+ e1 1) %digit?)
+                              e1))
+                          (e3
+                            (if (and
+                                  (< e2 n)
+                                  (or (= (%code s e2) 101) (= (%code s e2) 69))
+                                  (let ((k
+                                          (if (and
+                                                (< (+ e2 1) n)
+                                                (or
+                                                  (= (%code s (+ e2 1)) 43)
+                                                  (= (%code s (+ e2 1)) 45)))
+                                            (+ e2 2)
+                                            (+ e2 1))))
+                                    (and (< k n) (%digit? (%code s k)))))
+                              (%scan-while s (+ e2 (if (%digit? (%code s (+ e2 1))) 1 2)) %digit?)
+                              e2)))
                      (loop e3 (cons (%tok 'num (string->number (substring s j e3)) j layout) acc))))
                   ((= c 34)
-                   (let ((r (%scan-quoted s j 34))) (loop (car r) (cons (%tok 'str (cdr r) j layout) acc))))
+                   (let ((r (%scan-quoted s j 34)))
+                     (loop (car r) (cons (%tok 'str (cdr r) j layout) acc))))
                   ((= c 39)
-                   (let ((r (%scan-quoted s j 39))) (loop (car r) (cons (%tok 'qatom (cdr r) j layout) acc))))
+                   (let ((r (%scan-quoted s j 39)))
+                     (loop (car r) (cons (%tok 'qatom (cdr r) j layout) acc))))
                   ((or (= c 40) (= c 41) (= c 91) (= c 93) (= c 123) (= c 125) (= c 44) (= c 124))
                    (loop (+ j 1) (cons (%tok 'punct (substring s j (+ j 1)) j layout) acc)))
                   ((or (= c 33) (= c 59))
                    (loop (+ j 1) (cons (%tok 'atom (substring s j (+ j 1)) j layout) acc)))
                   ((%symbol-char? c)
                    (let ((e (%scan-while s j %symbol-char?)))
-                     (if (and (= e (+ j 1)) (= c 46) (or (>= e n) (%space? (%code s e)) (= (%code s e) 37)))
+                     (if (and
+                           (= e (+ j 1))
+                           (= c 46)
+                           (or (>= e n) (%space? (%code s e)) (= (%code s e) 37)))
                        (loop e (cons (%tok 'end "." j layout) acc))
                        (loop e (cons (%tok 'atom (substring s j e) j layout) acc)))))
-                  (else (%fail-at s j (string-append "unexpected character " (substring s j (+ j 1))))))))))))
+                  (else
+                    (%fail-at s j (string-append "unexpected character " (substring s j (+ j 1))))))))))))
 
     ;; ------------------------------------------------------------------
     ;; Parser: operator precedence. The state is a vector
@@ -261,14 +333,14 @@
 
     (defun %expect! (st text)
       (let ((t1 (%peek st)))
-        (if (%punct? t1 text)
-          (%next! st)
-          (%parse-error st t1 (string-append "expected " text)))))
+        (if (%punct? t1 text) (%next! st) (%parse-error st t1 (string-append "expected " text)))))
 
     (defun %var-for! (st name)
       (if (equal? name "_")
         (logic-var/named "_")
-        (let loop ((vs (vector-ref st 3)))
+        (let
+          loop
+          ((vs (vector-ref st 3)))
           (cond ((null? vs)
                  (let ((v (logic-var/named name)))
                    (vector-set! st 3 (append (vector-ref st 3) (list (cons name v))))
@@ -282,13 +354,16 @@
       (let ((k (and t1 (%tok-kind t1))))
         (cond ((not k) #f)
           ((eq? k 'end) #f)
-          ((eq? k 'punct) (or (equal? (%tok-text t1) "(") (equal? (%tok-text t1) "[") (equal? (%tok-text t1) "{")))
+          ((eq? k 'punct)
+           (or (equal? (%tok-text t1) "(") (equal? (%tok-text t1) "[") (equal? (%tok-text t1) "{")))
           ((eq? k 'atom) (not (%infix-op (%tok-text t1))))
           (else #t))))
 
     ;; Arguments of f( ... ): terms at 999 separated by commas.
     (defun %parse-args (st)
-      (let loop ((acc (list (%parse st 999))))
+      (let
+        loop
+        ((acc (list (%parse st 999))))
         (let ((t1 (%peek st)))
           (cond ((%punct? t1 ",") (%next! st) (loop (cons (%parse st 999) acc)))
             ((%punct? t1 ")") (%next! st) (reverse acc))
@@ -297,7 +372,9 @@
     (defun %parse-list (st)
       (if (%punct? (%peek st) "]")
         (begin (%next! st) '())
-        (let loop ((acc (list (%parse st 999))))
+        (let
+          loop
+          ((acc (list (%parse st 999))))
           (let ((t1 (%peek st)))
             (cond ((%punct? t1 ",") (%next! st) (loop (cons (%parse st 999) acc)))
               ((%punct? t1 "|")
@@ -311,8 +388,7 @@
     ;; (term . priority) of the term starting here.
     (defun %parse-primary (st max-prec)
       (let* ((t1 (%next! st)) (k (%tok-kind t1)) (text (%tok-text t1)))
-        (cond
-          ((eq? k 'num) (cons text 0))
+        (cond ((eq? k 'num) (cons text 0))
           ((eq? k 'str) (cons text 0))
           ((eq? k 'var) (cons (%var-for! st text) 0))
           ((eq? k 'punct)
@@ -330,28 +406,40 @@
           (else
             (let ((name (string->symbol text)) (nxt (%peek st)))
               (cond
-                ;; functional notation: name( with no space
-                ((and (%punct? nxt "(") (not (%tok-layout? nxt)))
-                 (%next! st)
-                 (cons (apply term name (%parse-args st)) 0))
+              ;; functional notation: name( with no space
+              ((and (%punct? nxt "(") (not (%tok-layout? nxt)))
+               (%next! st)
+               (cons (apply term name (%parse-args st)) 0))
                 ;; a negative number
-                ((and (eq? k 'atom) (equal? text "-") nxt (eq? (%tok-kind nxt) 'num) (not (%tok-layout? nxt)))
+                ((and
+                   (eq? k 'atom)
+                   (equal? text "-")
+                   nxt
+                   (eq? (%tok-kind nxt) 'num)
+                   (not (%tok-layout? nxt)))
                  (%next! st)
                  (cons (- 0 (%tok-text nxt)) 0))
                 ;; a prefix operator applied to an operand
                 ((and (eq? k 'atom) (%prefix-op text) (%term-start? nxt))
-                 (let* ((op (%prefix-op text)) (p (car op)) (p1 (if (> p max-prec) 999 p))
+                 (let* ((op (%prefix-op text))
+                        (p (car op))
+                        (p1 (if (> p max-prec) 999 p))
                         (arg-max (if (eq? (cdr op) 'fy) p1 (- p1 1))))
                    (cons (term name (%parse st arg-max)) p1)))
                 (else (cons name 0))))))))
 
     (defun %parse-infix (st left left-prec max-prec)
       (let* ((t1 (%peek st))
-             (name (and t1 (or (eq? (%tok-kind t1) 'atom) (%punct? t1 ",") (%punct? t1 "|")) (%tok-text t1)))
+             (name
+               (and
+                 t1
+                 (or (eq? (%tok-kind t1) 'atom) (%punct? t1 ",") (%punct? t1 "|"))
+                 (%tok-text t1)))
              (op (and name (%infix-op name))))
         (if (not op)
           left
-          (let* ((p (car op)) (type (cdr op))
+          (let* ((p (car op))
+                 (type (cdr op))
                  (left-max (if (eq? type 'yfx) p (- p 1)))
                  (right-max (if (eq? type 'xfy) p (- p 1))))
             (if (or (> p max-prec) (> left-prec left-max))
@@ -363,8 +451,7 @@
                   (%parse-infix st (term sym left right) p max-prec))))))))
 
     (defun %parse (st max-prec)
-      (let ((pr (%parse-primary st max-prec)))
-        (%parse-infix st (car pr) (cdr pr) max-prec)))
+      (let ((pr (%parse-primary st max-prec))) (%parse-infix st (car pr) (cdr pr) max-prec)))
 
     ;;@doc (prolog:read-clauses text)
     ;;@category Logic
@@ -375,7 +462,9 @@
     ;; (prolog:read-clauses "parent(tom, bob).")
     (defun prolog:read-clauses (text)
       (let ((toks (%tokenize text)))
-        (let loop ((i 0) (acc '()))
+        (let
+          loop
+          ((i 0) (acc '()))
           (if (>= i (vector-length toks))
             (reverse acc)
             (let* ((st (vector text toks i '())) (x (%parse st 1200)) (t1 (%peek st)))
@@ -391,12 +480,14 @@
     ;; (prolog:read-query "?- parent(tom, X).")
     (defun prolog:read-query (text)
       (let* ((trimmed (%trim text))
-             (body (if (and (>= (string-length trimmed) 2) (equal? (substring trimmed 0 2) "?-"))
-                     (substring trimmed 2 (string-length trimmed))
-                     trimmed))
-             (full (if (and (> (string-length body) 0) (= (%code body (- (string-length body) 1)) 46))
-                     body
-                     (string-append body " .")))
+             (body
+               (if (and (>= (string-length trimmed) 2) (equal? (substring trimmed 0 2) "?-"))
+                 (substring trimmed 2 (string-length trimmed))
+                 trimmed))
+             (full
+               (if (and (> (string-length body) 0) (= (%code body (- (string-length body) 1)) 46))
+                 body
+                 (string-append body " .")))
              (cs (prolog:read-clauses full)))
         (cond ((null? cs) (error "prolog: the query is empty"))
           ((pair? (cdr cs)) (error "prolog: one query at a time (it has more than one . )"))
@@ -437,10 +528,13 @@
     (defun %identical? (a b)
       (let ((x (%deref a)) (y (%deref b)))
         (cond ((or (logic-var? x) (logic-var? y)) (eq? x y))
-          ((and (pair? x) (pair? y)) (and (%identical? (car x) (car y)) (%identical? (cdr x) (cdr y))))
+          ((and (pair? x) (pair? y))
+           (and (%identical? (car x) (car y)) (%identical? (cdr x) (cdr y))))
           ((and (compound? x) (compound? y))
-           (and (eq? (functor x) (functor y)) (= (arity x) (arity y))
-                (every? (lambda (i) (%identical? (arg (+ i 1) x) (arg (+ i 1) y))) (iota (arity x)))))
+           (and
+             (eq? (functor x) (functor y))
+             (= (arity x) (arity y))
+             (every? (lambda (i) (%identical? (arg (+ i 1) x) (arg (+ i 1) y))) (iota (arity x)))))
           ((and (number? x) (number? y)) (= x y))
           (else (equal? x y)))))
 
@@ -450,10 +544,12 @@
 
     (defun %plain-atom? (s)
       (let ((n (string-length s)))
-        (and (> n 0)
-             (or (and (%lower? (%code s 0)) (every? (lambda (i) (%alnum? (%code s i))) (iota n)))
-                 (every? (lambda (i) (%symbol-char? (%code s i))) (iota n))
-                 (any? (lambda (x) (equal? x s)) (list "[]" "!" ";" "{}" ","))))))
+        (and
+          (> n 0)
+          (or
+            (and (%lower? (%code s 0)) (every? (lambda (i) (%alnum? (%code s i))) (iota n)))
+            (every? (lambda (i) (%symbol-char? (%code s i))) (iota n))
+            (any? (lambda (x) (equal? x s)) (list "[]" "!" ";" "{}" ","))))))
 
     (defun %atom->string (a)
       (let ((s (symbol->string a)))
@@ -461,11 +557,12 @@
           s
           (let ((out (open-output-string)))
             (write-char (integer->char 39) out)
-            (for-each (lambda (i)
-                        (let ((c (string-ref s i)))
-                          (when (= (char->integer c) 39) (write-char c out))
-                          (write-char c out)))
-                      (iota (string-length s)))
+            (for-each
+              (lambda (i)
+                (let ((c (string-ref s i)))
+                  (when (= (char->integer c) 39) (write-char c out))
+                  (write-char c out)))
+              (iota (string-length s)))
             (write-char (integer->char 39) out)
             (get-output-string out)))))
 
@@ -475,7 +572,9 @@
       (let ((n (var-name v)))
         (if (and n (not (equal? n "_")))
           n
-          (let loop ((ns (vector-ref names 0)))
+          (let
+            loop
+            ((ns (vector-ref names 0)))
             (cond ((null? ns)
                    (let ((name (string-append "_G" (number->string (length (vector-ref names 0))))))
                      (vector-set! names 0 (cons (cons v name) (vector-ref names 0)))
@@ -485,8 +584,7 @@
 
     (defun %write (x max-prec names)
       (let ((v (%deref x)))
-        (cond
-          ((logic-var? v) (%var->string v names))
+        (cond ((logic-var? v) (%var->string v names))
           ((null? v) "[]")
           ((symbol? v) (%atom->string v))
           ((string? v) (string-append "\"" v "\""))
@@ -495,45 +593,50 @@
           ((compound? v) (%write-compound v max-prec names))
           ((eq? v #t) "true")
           ((eq? v #f) "false")
-          (else
-            (let ((out (open-output-string))) (display v out) (get-output-string out))))))
+          (else (let ((out (open-output-string))) (display v out) (get-output-string out))))))
 
     (defun %write-list (v names)
-      (let loop ((x v) (acc '()))
+      (let
+        loop
+        ((x v) (acc '()))
         (let ((d (%deref x)))
           (cond ((null? d) (string-append "[" (%join (reverse acc) ", ") "]"))
             ((pair? d) (loop (cdr d) (cons (%write (car d) 999 names) acc)))
             (else (string-append "[" (%join (reverse acc) ", ") "|" (%write d 999 names) "]"))))))
 
     (defun %join (strs sep)
-      (if (null? strs)
-        ""
-        (foldl (lambda (acc s) (string-append acc sep s)) (car strs) (cdr strs))))
+      (if (null? strs) "" (foldl (lambda (acc s) (string-append acc sep s)) (car strs) (cdr strs))))
 
     (defun %write-compound (v max-prec names)
-      (let* ((f (functor v)) (n (arity v)) (fs (symbol->string f))
+      (let* ((f (functor v))
+             (n (arity v))
+             (fs (symbol->string f))
              (inf (and (= n 2) (%infix-op fs)))
              (pre (and (= n 1) (%prefix-op fs))))
-        (cond
-          ((and (eq? f %curly) (= n 1)) (string-append "{" (%write (arg 1 v) 1200 names) "}"))
+        (cond ((and (eq? f %curly) (= n 1)) (string-append "{" (%write (arg 1 v) 1200 names) "}"))
           (inf
-           (let* ((p (car inf)) (type (cdr inf))
-                  (lp (if (eq? type 'yfx) p (- p 1)))
-                  (rp (if (eq? type 'xfy) p (- p 1)))
-                  (sep (cond ((eq? f %comma) ", ")
-                         ((%lower? (%code fs 0)) (string-append " " fs " "))
-                         (else (string-append " " fs " "))))
-                  (s (string-append (%write (arg 1 v) lp names) sep (%write (arg 2 v) rp names))))
-             (if (> p max-prec) (string-append "(" s ")") s)))
+            (let* ((p (car inf))
+                   (type (cdr inf))
+                   (lp (if (eq? type 'yfx) p (- p 1)))
+                   (rp (if (eq? type 'xfy) p (- p 1)))
+                   (sep
+                     (cond ((eq? f %comma) ", ")
+                       ((%lower? (%code fs 0)) (string-append " " fs " "))
+                       (else (string-append " " fs " "))))
+                   (s (string-append (%write (arg 1 v) lp names) sep (%write (arg 2 v) rp names))))
+              (if (> p max-prec) (string-append "(" s ")") s)))
           (pre
-           (let* ((p (car pre)) (ap (if (eq? (cdr pre) 'fy) p (- p 1)))
-                  (a (%write (arg 1 v) ap names))
-                  (s (string-append fs (if (or (%lower? (%code fs 0)) (eq? f %naf)) " " "") a)))
-             (if (> p max-prec) (string-append "(" s ")") s)))
+            (let* ((p (car pre))
+                   (ap (if (eq? (cdr pre) 'fy) p (- p 1)))
+                   (a (%write (arg 1 v) ap names))
+                   (s (string-append fs (if (or (%lower? (%code fs 0)) (eq? f %naf)) " " "") a)))
+              (if (> p max-prec) (string-append "(" s ")") s)))
           (else
-            (string-append (%atom->string f) "("
-                           (%join (map* (lambda (a) (%write a 999 names)) (%args v)) ", ")
-                           ")")))))
+            (string-append
+              (%atom->string f)
+              "("
+              (%join (map* (lambda (a) (%write a 999 names)) (%args v)) ", ")
+              ")")))))
 
     ;;@doc (prolog:term->string t)
     ;;@category Logic
@@ -559,8 +662,10 @@
     (defun %add-clause! (p head body)
       (let ((key (%key head)))
         (unless key
-          (error (string-append "prolog: a clause head must be an atom or a compound term, not "
-                                (prolog:term->string head))))
+          (error
+            (string-append
+              "prolog: a clause head must be an atom or a compound term, not "
+              (prolog:term->string head))))
         (let* ((cs (hash-map-ref (vector-ref p 1) key '()))
                (c (vector head body (+ 1 (length cs)))))
           (vector-set! p 1 (hash-map-assoc (vector-ref p 1) key (append cs (list c))))
@@ -589,9 +694,13 @@
     ;; (prolog:declare! p 'tier 2)
     (defun prolog:declare! (p name n)
       (%check-prog p "prolog:declare!")
-      (vector-set! p 2 (hash-map-assoc (vector-ref p 2)
-                                       (string-append (if (symbol? name) (symbol->string name) name) "/" (number->string n))
-                                       #t))
+      (vector-set!
+        p
+        2
+        (hash-map-assoc
+          (vector-ref p 2)
+          (string-append (if (symbol? name) (symbol->string name) name) "/" (number->string n))
+          #t))
       #t)
 
     ;;@doc (prolog:define! prog name n proc)
@@ -605,7 +714,8 @@
     ;; (prolog:define! p 'double 2 (lambda (x y) (list (list x (* 2 x)))))
     (defun prolog:define! (p name n proc)
       (%check-prog p "prolog:define!")
-      (let ((key (string-append (if (symbol? name) (symbol->string name) name) "/" (number->string n))))
+      (let ((key
+              (string-append (if (symbol? name) (symbol->string name) name) "/" (number->string n))))
         (vector-set! p 3 (hash-map-assoc (vector-ref p 3) key proc))
         (vector-set! p 2 (hash-map-assoc (vector-ref p 2) key #t))
         #t))
@@ -624,11 +734,15 @@
     (defun %directive! (p d)
       (let ((g (%resolve d)))
         (if (and (compound? g) (eq? (functor g) 'dynamic) (= (arity g) 1))
-          (let decl ((x (arg 1 g)))
+          (let
+            decl
+            ((x (arg 1 g)))
             (cond ((and (compound? x) (eq? (functor x) %comma)) (decl (arg 1 x)) (decl (arg 2 x)))
               ((and (compound? x) (eq? (functor x) %slash) (symbol? (arg 1 x)) (integer? (arg 2 x)))
                (prolog:declare! p (arg 1 x) (arg 2 x)))
-              (else (error (string-append "prolog: dynamic expects name/arity, not " (prolog:term->string x))))))
+              (else
+                (error
+                  (string-append "prolog: dynamic expects name/arity, not " (prolog:term->string x))))))
           (when (null? (prolog:solve p g 'limit 1))
             (error (string-append "prolog: directive failed: " (prolog:term->string g)))))))
 
@@ -644,7 +758,9 @@
       (foldl
         (lambda (n c)
           (let ((x (car c)))
-            (cond ((and (compound? x) (= (arity x) 1) (eq? (functor x) %neck)) (%directive! p (arg 1 x)) n)
+            (cond ((and (compound? x) (= (arity x) 1) (eq? (functor x) %neck))
+                   (%directive! p (arg 1 x))
+                   n)
               ((and (compound? x) (= (arity x) 1) (eq? (functor x) %query-op))
                (error "prolog: a program cannot hold a query (?- ...): ask it separately"))
               (else (prolog:assert! p x) (+ n 1)))))
@@ -652,7 +768,8 @@
         (prolog:read-clauses text)))
 
     (define %prelude
-      (string-append "member(X, [X|_]).\n"
+      (string-append
+        "member(X, [X|_]).\n"
         "member(X, [_|T]) :- member(X, T).\n"
         "append([], L, L).\n"
         "append([H|T], L, [H|R]) :- append(T, L, R).\n"
@@ -681,38 +798,50 @@
     ;; Arithmetic
     ;; ------------------------------------------------------------------
 
-    (defun %eval-error (x why)
-      (error (string-append "prolog: " why ": " (prolog:term->string x))))
+    (defun %eval-error (x why) (error (string-append "prolog: " why ": " (prolog:term->string x))))
 
     (defun %int-pow (b e) (if (= e 0) 1 (* b (%int-pow b (- e 1)))))
 
     (defun %eval (x)
       (let ((v (%deref x)))
-        (cond
-          ((number? v) v)
+        (cond ((number? v) v)
           ((logic-var? v) (%eval-error v "arithmetic on an unbound variable"))
           ((eq? v 'pi) 3.141592653589793)
           ((eq? v 'e) 2.718281828459045)
           ((compound? v)
-           (let* ((f (symbol->string (functor v))) (n (arity v))
-                  (a (%eval (arg 1 v))) (b (if (= n 2) (%eval (arg 2 v)) #f)))
-             (cond
-               ((= n 1)
-                (cond ((equal? f "-") (- 0 a)) ((equal? f "+") a) ((equal? f "abs") (abs a))
-                  ((equal? f "sqrt") (sqrt a)) ((equal? f "exp") (exp a)) ((equal? f "log") (log a))
-                  ((equal? f "float") (* 1.0 a)) ((equal? f "integer") (exact (round a)))
-                  ((equal? f "truncate") (exact (truncate a))) ((equal? f "floor") (exact (floor a)))
-                  (else (%eval-error v "unknown arithmetic function"))))
+           (let* ((f (symbol->string (functor v)))
+                  (n (arity v))
+                  (a (%eval (arg 1 v)))
+                  (b (if (= n 2) (%eval (arg 2 v)) #f)))
+             (cond ((= n 1)
+                    (cond ((equal? f "-") (- 0 a))
+                      ((equal? f "+") a)
+                      ((equal? f "abs") (abs a))
+                      ((equal? f "sqrt") (sqrt a))
+                      ((equal? f "exp") (exp a))
+                      ((equal? f "log") (log a))
+                      ((equal? f "float") (* 1.0 a))
+                      ((equal? f "integer") (exact (round a)))
+                      ((equal? f "truncate") (exact (truncate a)))
+                      ((equal? f "floor") (exact (floor a)))
+                      (else (%eval-error v "unknown arithmetic function"))))
                ((= n 2)
-                (cond ((equal? f "+") (+ a b)) ((equal? f "-") (- a b)) ((equal? f "*") (* a b))
+                (cond ((equal? f "+") (+ a b))
+                  ((equal? f "-") (- a b))
+                  ((equal? f "*") (* a b))
                   ((equal? f "/")
-                   (if (= b 0) (%eval-error v "division by zero")
+                   (if (= b 0)
+                     (%eval-error v "division by zero")
                      (let ((q (/ a b)))
                        (if (and (integer? a) (integer? b) (integer? q)) (exact q) q))))
-                  ((equal? f "//") (if (= b 0) (%eval-error v "division by zero") (exact (truncate (/ a b)))))
-                  ((equal? f "mod") (modulo a b)) ((equal? f "rem") (remainder a b))
-                  ((equal? f "min") (min a b)) ((equal? f "max") (max a b))
-                  ((equal? f "^") (if (and (integer? a) (integer? b) (>= b 0)) (%int-pow a b) (exp (* b (log a)))))
+                  ((equal? f "//")
+                   (if (= b 0) (%eval-error v "division by zero") (exact (truncate (/ a b)))))
+                  ((equal? f "mod") (modulo a b))
+                  ((equal? f "rem") (remainder a b))
+                  ((equal? f "min") (min a b))
+                  ((equal? f "max") (max a b))
+                  ((equal? f "^")
+                   (if (and (integer? a) (integer? b) (>= b 0)) (%int-pow a b) (exp (* b (log a)))))
                   ((equal? f "**") (exp (* b (log a))))
                   (else (%eval-error v "unknown arithmetic function"))))
                (else (%eval-error v "unknown arithmetic function")))))
@@ -736,21 +865,22 @@
       (let ((cell (vector-ref p 4)))
         (vector-set! cell 0 (+ 1 (vector-ref cell 0)))
         (when (> (vector-ref cell 0) (vector-ref p 5))
-          (error (string-append "prolog: more than " (number->string (vector-ref p 5))
-                                " steps, at " (prolog:term->string g)
-                                ": an endless recursion?")))))
+          (error
+            (string-append
+              "prolog: more than "
+              (number->string (vector-ref p 5))
+              " steps, at "
+              (prolog:term->string g)
+              ": an endless recursion?")))))
 
     ;; Try a unification; on success call (k), undo, return what k said.
     (defun %with-unify (a b k)
       (let ((m (trail-mark)))
-        (if (unify a b)
-          (let ((r (k))) (unwind-trail m) r)
-          (begin (unwind-trail m) #f))))
+        (if (unify a b) (let ((r (k))) (unwind-trail m) r) (begin (unwind-trail m) #f))))
 
     (defun %solve (p goal cut k)
       (let ((g (%deref goal)))
-        (cond
-          ((logic-var? g) (error "prolog: a goal is an unbound variable"))
+        (cond ((logic-var? g) (error "prolog: a goal is an unbound variable"))
           ((eq? g 'true) (k '()))
           ((or (eq? g 'fail) (eq? g 'false)) #f)
           ((eq? g %cut) (or (k '()) cut))
@@ -758,12 +888,15 @@
            (error (string-append "prolog: not a goal: " (prolog:term->string g))))
           (else (%solve-compound p g cut k)))))
 
+    ;; eta-lint:disable=ETA501
     (defun %solve-compound (p g cut k)
       (let* ((f (if (symbol? g) g (functor g))) (n (if (symbol? g) 0 (arity g))))
-        (cond
-          ((and (eq? f %comma) (= n 2))
-           (%solve p (arg 1 g) cut
-                   (lambda (pa) (%solve p (arg 2 g) cut (lambda (pb) (k (append pa pb)))))))
+        (cond ((and (eq? f %comma) (= n 2))
+               (%solve
+                 p
+                 (arg 1 g)
+                 cut
+                 (lambda (pa) (%solve p (arg 2 g) cut (lambda (pb) (k (append pa pb)))))))
           ((and (eq? f %semi) (= n 2))
            (let ((c (%deref (arg 1 g))))
              (if (and (compound? c) (eq? (functor c) %if) (= (arity c) 2))
@@ -772,16 +905,15 @@
           ((and (eq? f %if) (= n 2)) (%if-then-else p (arg 1 g) (arg 2 g) 'fail cut k))
           ((and (eq? f %naf) (= n 1))
            (let* ((tok (%token)) (r (%solve p (arg 1 g) tok (lambda (pr) tok))))
-             (cond ((eq? r tok) #f)
-               (r r)
-               (else (k (list (%node g "not provable" '())))))))
+             (cond ((eq? r tok) #f) (r r) (else (k (list (%node g "not provable" '())))))))
           ((and (eq? f 'call) (>= n 1))
            (let* ((inner (%deref (arg 1 g)))
                   (extra (cdr (%args g)))
-                  (goal2 (cond ((null? extra) inner)
-                           ((symbol? inner) (apply term inner extra))
-                           ((compound? inner) (apply term (functor inner) (append (%args inner) extra)))
-                           (else (error "prolog: call/N needs a callable goal"))))
+                  (goal2
+                    (cond ((null? extra) inner)
+                      ((symbol? inner) (apply term inner extra))
+                      ((compound? inner) (apply term (functor inner) (append (%args inner) extra)))
+                      (else (error "prolog: call/N needs a callable goal"))))
                   (tok (%token))
                   (r (%solve p goal2 tok k)))
              (if (eq? r tok) #f r)))
@@ -791,12 +923,25 @@
           ((and (eq? f 'forall) (= n 2))
            (%solve p (term %naf (term %comma (arg 1 g) (term %naf (arg 2 g)))) cut k))
           ((and (eq? f 'findall) (= n 3))
-           (let* ((acc (vector '())) (tok (%token))
-                  (r (%solve p (arg 2 g) tok
-                             (lambda (pr) (vector-set! acc 0 (cons (copy-term (%resolve (arg 1 g))) (vector-ref acc 0))) #f))))
+           (let* ((acc (vector '()))
+                  (tok (%token))
+                  (r
+                    (%solve
+                      p
+                      (arg 2 g)
+                      tok
+                      (lambda (pr)
+                        (vector-set!
+                          acc
+                          0
+                          (cons (copy-term (%resolve (arg 1 g))) (vector-ref acc 0)))
+                        #f))))
              (if (and r (not (eq? r tok)))
                r
-               (%with-unify (arg 3 g) (reverse (vector-ref acc 0)) (lambda () (k (list (%node g "built-in" '()))))))))
+               (%with-unify
+                 (arg 3 g)
+                 (reverse (vector-ref acc 0))
+                 (lambda () (k (list (%node g "built-in" '()))))))))
           ((and (eq? f %unify-op) (= n 2))
            (%with-unify (arg 1 g) (arg 2 g) (lambda () (k (list (%node g "built-in" '()))))))
           ((and (eq? f %not-unify) (= n 2))
@@ -810,25 +955,33 @@
           ((and (eq? f 'is) (= n 2))
            (%with-unify (arg 1 g) (%eval (arg 2 g)) (lambda () (k (list (%node g "built-in" '()))))))
           ((and (= n 2) (%compare-op f))
-           (if ((%compare-op f) (%eval (arg 1 g)) (%eval (arg 2 g))) (k (list (%node g "built-in" '()))) #f))
+           (if ((%compare-op f) (%eval (arg 1 g)) (%eval (arg 2 g)))
+             (k (list (%node g "built-in" '())))
+             #f))
           ((and (= n 1) (%type-test f))
            (if ((%type-test f) (%resolve (arg 1 g))) (k (list (%node g "built-in" '()))) #f))
           (else (%call-predicate p g k)))))
 
     (defun %if-then-else (p c then-goal else-goal cut k)
-      (let* ((found (vector #f)) (tok (%token))
-             (r (%solve p c tok
-                        (lambda (pc)
-                          (vector-set! found 0 #t)
-                          (or (%solve p then-goal cut (lambda (pt) (k (append pc pt)))) tok)))))
-        (cond ((eq? r tok) #f)
-          (r r)
-          ((vector-ref found 0) #f)
-          (else (%solve p else-goal cut k)))))
+      (let* ((found (vector #f))
+             (tok (%token))
+             (r
+               (%solve
+                 p
+                 c
+                 tok
+                 (lambda (pc)
+                   (vector-set! found 0 #t)
+                   (or (%solve p then-goal cut (lambda (pt) (k (append pc pt)))) tok)))))
+        (cond ((eq? r tok) #f) (r r) ((vector-ref found 0) #f) (else (%solve p else-goal cut k)))))
 
     (defun %compare-op (f)
-      (cond ((eq? f '<) <) ((eq? f '>) >) ((eq? f %le) <=) ((eq? f '>=) >=)
-        ((eq? f %num-eq) =) ((eq? f %num-ne) (lambda (a b) (not (= a b))))
+      (cond ((eq? f '<) <)
+        ((eq? f '>) >)
+        ((eq? f %le) <=)
+        ((eq? f '>=) >=)
+        ((eq? f %num-eq) =)
+        ((eq? f %num-ne) (lambda (a b) (not (= a b))))
         (else #f)))
 
     (defun %type-test (f)
@@ -844,37 +997,47 @@
 
     (defun %call-predicate (p g k)
       (%step! p g)
-      (let* ((key (%key g))
-             (proc (hash-map-ref (vector-ref p 3) key #f)))
+      (let* ((key (%key g)) (proc (hash-map-ref (vector-ref p 3) key #f)))
         (if proc
           (%call-foreign p g proc k)
           (let ((cs (hash-map-ref (vector-ref p 1) key #f)))
             (if (and (not cs) (not (hash-map-ref (vector-ref p 2) key #f)))
               (error (string-append "prolog: unknown predicate " key))
               (let ((tok (%token)))
-                (let loop ((cs (or cs '())))
+                (let
+                  loop
+                  ((cs (or cs '())))
                   (if (null? cs)
                     #f
                     (let* ((c (car cs))
                            (fresh (copy-term (cons (vector-ref c 0) (vector-ref c 1))))
                            (m (trail-mark))
-                           (r (if (unify (car fresh) g)
-                                (%solve p (cdr fresh) tok
-                                        (lambda (pb)
-                                          (k (list (%node g (if (eq? (cdr fresh) 'true)
-                                                              "fact"
-                                                              (string-append "rule " (number->string (vector-ref c 2))))
-                                                          pb)))))
-                                #f)))
+                           (r
+                             (if (unify (car fresh) g)
+                               (%solve
+                                 p
+                                 (cdr fresh)
+                                 tok
+                                 (lambda (pb)
+                                   (k
+                                     (list
+                                       (%node
+                                         g
+                                         (if (eq? (cdr fresh) 'true)
+                                           "fact"
+                                           (string-append "rule " (number->string (vector-ref c 2))))
+                                         pb)))))
+                               #f)))
                       (unwind-trail m)
-                      (cond ((eq? r tok) #f)
-                        (r r)
-                        (else (loop (cdr cs)))))))))))))
+                      (cond ((eq? r tok) #f) (r r) (else (loop (cdr cs)))))))))))))
 
     (defun %call-foreign (p g proc k)
       (let ((args (%goal-args g)))
-        (let loop ((sols (let ((r (apply proc (map* %resolve args))))
-                           (cond ((eq? r #t) (list args)) ((not r) '()) (else r)))))
+        (let
+          loop
+          ((sols
+             (let ((r (apply proc (map* %resolve args))))
+               (cond ((eq? r #t) (list args)) ((not r) '()) (else r)))))
           (if (null? sols)
             #f
             (let ((r (%with-unify args (car sols) (lambda () (k (list (%node g "Eta" '())))))))
@@ -890,21 +1053,25 @@
         (else (%opt (cdr (cdr opts)) key default))))
 
     (defun %resolve-proof (pr)
-      (vector (%resolve (vector-ref pr 0)) (vector-ref pr 1) (map* %resolve-proof (vector-ref pr 2))))
+      (vector
+        (%resolve (vector-ref pr 0))
+        (vector-ref pr 1)
+        (map* %resolve-proof (vector-ref pr 2))))
 
     ;; Run goal; on each solution call (on-solution proofs) with the
     ;; bindings in place. Up to limit solutions; steps bounds the work.
     (defun %run (p goal opts on-solution)
-      (let* ((limit (%opt opts 'limit #f))
-             (count (vector 0))
-             (stop (%token)))
+      (let* ((limit (%opt opts 'limit #f)) (count (vector 0)) (stop (%token)))
         (vector-set! p 5 (%opt opts 'steps 1000000))
         (vector-set! (vector-ref p 4) 0 0)
-        (%solve p goal stop
-                (lambda (proofs)
-                  (on-solution proofs)
-                  (vector-set! count 0 (+ 1 (vector-ref count 0)))
-                  (if (and limit (>= (vector-ref count 0) limit)) stop #f)))
+        (%solve
+          p
+          goal
+          stop
+          (lambda (proofs)
+            (on-solution proofs)
+            (vector-set! count 0 (+ 1 (vector-ref count 0)))
+            (if (and limit (>= (vector-ref count 0) limit)) stop #f)))
         #t))
 
     ;;@doc (prolog:solve prog goal ['limit n] ['proofs #t] ['steps n])
@@ -918,10 +1085,16 @@
     (defun prolog:solve (p goal . opts)
       (%check-prog p "prolog:solve")
       (let ((acc (vector '())) (proofs? (%opt opts 'proofs #f)))
-        (%run p goal opts
-              (lambda (prs)
-                (let ((x (%resolve goal)))
-                  (vector-set! acc 0 (cons (if proofs? (cons x (%proof-of goal prs)) x) (vector-ref acc 0))))))
+        (%run
+          p
+          goal
+          opts
+          (lambda (prs)
+            (let ((x (%resolve goal)))
+              (vector-set!
+                acc
+                0
+                (cons (if proofs? (cons x (%proof-of goal prs)) x) (vector-ref acc 0))))))
         (reverse (vector-ref acc 0))))
 
     ;; The proof of a query: one node for the whole query, its children
@@ -946,10 +1119,16 @@
              (vars (filter (lambda (v) (not (equal? (substring (car v) 0 1) "_"))) (cdr q)))
              (acc (vector '()))
              (proofs? (%opt opts 'proofs #f)))
-        (%run p goal opts
-              (lambda (prs)
-                (let ((b (map* (lambda (v) (cons (car v) (%resolve (cdr v)))) vars)))
-                  (vector-set! acc 0 (cons (if proofs? (cons b (%proof-of goal prs)) b) (vector-ref acc 0))))))
+        (%run
+          p
+          goal
+          opts
+          (lambda (prs)
+            (let ((b (map* (lambda (v) (cons (car v) (%resolve (cdr v)))) vars)))
+              (vector-set!
+                acc
+                0
+                (cons (if proofs? (cons b (%proof-of goal prs)) b) (vector-ref acc 0))))))
         (reverse (vector-ref acc 0))))
 
     ;;@doc (prolog:proof->string proof)
@@ -961,7 +1140,9 @@
     ;; (prolog:proof->string (cdr (car (prolog:query p "a." 'proofs #t))))
     (defun prolog:proof->string (pr)
       (let ((out (open-output-string)) (names (vector '())))
-        (let walk ((node pr) (depth 0))
+        (let
+          walk
+          ((node pr) (depth 0))
           (for-each (lambda (i) (display "  " out)) (iota depth))
           (display (%write (vector-ref node 0) 1200 names) out)
           (display "   [" out)

@@ -34,7 +34,13 @@
   (import std.collections)
   (import std.stats)
   (import std.linalg)
-  (export learn:pc learn:fci learn:ges learn:pcmci learn:notears learn:ci-test:fisher-z learn:ci-test:chi2)
+  (export learn:pc
+    learn:fci
+    learn:ges
+    learn:pcmci
+    learn:notears
+    learn:ci-test:fisher-z
+    learn:ci-test:chi2)
   (begin
 
     ;; -- Basic helpers ----------------------------------------------------
@@ -689,8 +695,14 @@
             ;; must try both sides to find every separation.
             (let* ((nx (%set-diff (%neighbors-any g x) (list y)))
                    (ny (%set-diff (%neighbors-any g y) (list x)))
-                   (sep (or (and (>= (length nx) depth) (%find-separating-set data alpha ci-test x y nx depth))
-                            (and (>= (length ny) depth) (%find-separating-set data alpha ci-test x y ny depth)))))
+                   (sep
+                     (or
+                       (and
+                         (>= (length nx) depth)
+                         (%find-separating-set data alpha ci-test x y nx depth))
+                       (and
+                         (>= (length ny) depth)
+                         (%find-separating-set data alpha ci-test x y ny depth)))))
               (if sep
                 (let* ((g2 (%remove-undirected-edge g x y))
                        (seps2 (%assoc-set-equal seps (%pair-key x y) sep)))
@@ -851,12 +863,18 @@
     (defun %mcopy (m) (vector-map (lambda (row) (vector-map (lambda (x) x) row)) m))
 
     (defun %index (xs x)
-      (let loop ((ys xs) (i 0)) (cond ((null? ys) #f) ((equal? (car ys) x) i) (else (loop (cdr ys) (+ i 1))))))
+      (let
+        loop
+        ((ys xs) (i 0))
+        (cond ((null? ys) #f) ((equal? (car ys) x) i) (else (loop (cdr ys) (+ i 1))))))
 
     (defun %take (xs n) (if (or (= n 0) (null? xs)) '() (cons (car xs) (%take (cdr xs) (- n 1)))))
 
     (defun %vsum (v)
-      (let loop ((i 0) (acc 0.0)) (if (= i (vector-length v)) acc (loop (+ i 1) (+ acc (vector-ref v i))))))
+      (let
+        loop
+        ((i 0) (acc 0.0))
+        (if (= i (vector-length v)) acc (loop (+ i 1) (+ acc (vector-ref v i))))))
 
     ;; Keyword options: (key value key value ...).
     (defun %opt (opts key default)
@@ -875,12 +893,19 @@
              (n (vector-length (car cols)))
              (means (vector-map (lambda (c) (/ (%vsum c) n)) cv))
              (out (%mat k k 0.0)))
-        (%times k
+        (%times
+          k
           (lambda (i)
-            (%times (+ i 1)
+            (%times
+              (+ i 1)
               (lambda (j)
-                (let ((ci (vector-ref cv i)) (cj (vector-ref cv j)) (mi (vector-ref means i)) (mj (vector-ref means j)))
-                  (let loop ((r 0) (acc 0.0))
+                (let ((ci (vector-ref cv i))
+                      (cj (vector-ref cv j))
+                      (mi (vector-ref means i))
+                      (mj (vector-ref means j)))
+                  (let
+                    loop
+                    ((r 0) (acc 0.0))
                     (if (= r n)
                       (let ((v (/ acc n))) (%mset! out i j v) (%mset! out j i v))
                       (loop (+ r 1) (+ acc (* (- (vector-ref ci r) mi) (- (vector-ref cj r) mj)))))))))))
@@ -900,7 +925,8 @@
 
     (defun %pag-adj? (m a b) (> (%mref m a b) 0))
 
-    (defun %pag-nbrs (m a) (filter (lambda (b) (and (not (= a b)) (%pag-adj? m a b))) (iota (vector-length m))))
+    (defun %pag-nbrs (m a)
+      (filter (lambda (b) (and (not (= a b)) (%pag-adj? m a b))) (iota (vector-length m))))
 
     ;; Set the edge a - b: mark ma at a, mb at b.
     (defun %pag-edge! (m a b ma mb) (%mset! m b a ma) (%mset! m a b mb))
@@ -913,7 +939,8 @@
     ;; Unshielded colliders: a *-> c <-* b for a - c - b with a, b not
     ;; adjacent and c not in their separating set.
     (defun %fci-colliders! (m names seps)
-      (%times (vector-length m)
+      (%times
+        (vector-length m)
         (lambda (c)
           (for-each
             (lambda (p)
@@ -927,7 +954,9 @@
     ;; every middle node is a collider or sits in a triangle.
     (defun %pds (m x)
       (let* ((k (vector-length m)) (seen (make-vector (* k k) #f)) (in (make-vector k #f)))
-        (let loop ((stack (map* (lambda (v) (cons x v)) (%pag-nbrs m x))))
+        (let
+          loop
+          ((stack (map* (lambda (v) (cons x v)) (%pag-nbrs m x))))
           (if (null? stack)
             (filter (lambda (v) (and (not (= v x)) (vector-ref in v))) (iota k))
             (let* ((prev (car (car stack))) (cur (cdr (car stack))))
@@ -935,10 +964,12 @@
               (loop
                 (foldl
                   (lambda (acc nxt)
-                    (if (and (not (= nxt prev))
-                             (not (vector-ref seen (+ (* cur k) nxt)))
-                             (or (and (= (%mref m prev cur) %arrow) (= (%mref m nxt cur) %arrow))
-                                 (%pag-adj? m prev nxt)))
+                    (if (and
+                          (not (= nxt prev))
+                          (not (vector-ref seen (+ (* cur k) nxt)))
+                          (or
+                            (and (= (%mref m prev cur) %arrow) (= (%mref m nxt cur) %arrow))
+                            (%pag-adj? m prev nxt)))
                       (begin (vector-set! seen (+ (* cur k) nxt) #t) (cons (cons cur nxt) acc))
                       acc))
                   (cdr stack)
@@ -953,37 +984,51 @@
           (lambda (p)
             (let ((x (car p)) (y (cadr p)))
               (when (%pag-adj? m x y)
-                (let side ((sides (list (cons x y) (cons y x))))
+                (let
+                  side
+                  ((sides (list (cons x y) (cons y x))))
                   (when (pair? sides)
                     (let* ((s0 (car (car sides)))
                            (s1 (cdr (car sides)))
                            (cand (filter (lambda (v) (not (= v s1))) (vector-ref pds s0)))
                            (top (if max-size (min (length cand) max-size) (length cand)))
                            (found
-                             (let size ((sz 1))
+                             (let
+                               size
+                               ((sz 1))
                                (if (> sz top)
                                  #f
-                                 (let try ((subs (%choose-k cand sz)))
+                                 (let
+                                   try
+                                   ((subs (%choose-k cand sz)))
                                    (cond ((null? subs) (size (+ sz 1)))
                                      ((%ci-independent?
-                                        (ci-test data (vector-ref names x) (vector-ref names y)
-                                                 (map* (lambda (i) (vector-ref names i)) (car subs)) alpha))
+                                        (ci-test
+                                          data
+                                          (vector-ref names x)
+                                          (vector-ref names y)
+                                          (map* (lambda (i) (vector-ref names i)) (car subs))
+                                          alpha))
                                       (car subs))
                                      (else (try (cdr subs)))))))))
                       (if found
                         (begin
                           (%pag-edge! m x y %none %none)
-                          (vector-set! seps-cell 0
-                            (%assoc-set-equal (vector-ref seps-cell 0)
-                                              (%pair-key (vector-ref names x) (vector-ref names y))
-                                              (map* (lambda (i) (vector-ref names i)) found))))
+                          (vector-set!
+                            seps-cell
+                            0
+                            (%assoc-set-equal
+                              (vector-ref seps-cell 0)
+                              (%pair-key (vector-ref names x) (vector-ref names y))
+                              (map* (lambda (i) (vector-ref names i)) found))))
                         (side (cdr sides)))))))))
           (%unordered-pairs (iota k)))))
 
     ;; R1: a *-> b o-* c, a and c not adjacent => b -> c.
     (defun %fci-r1! (m)
       (let ((changed (make-vector 1 #f)))
-        (%times (vector-length m)
+        (%times
+          (vector-length m)
           (lambda (a)
             (for-each
               (lambda (b)
@@ -1001,18 +1046,28 @@
     ;; R2: a -> b *-> c or a *-> b -> c, and a *-o c => a *-> c.
     (defun %fci-r2! (m)
       (let ((changed (make-vector 1 #f)))
-        (%times (vector-length m)
+        (%times
+          (vector-length m)
           (lambda (a)
             (for-each
               (lambda (c)
-                (when (and (= (%mref m a c) %circle)
-                           (any?
-                             (lambda (b)
-                               (and (not (= b c))
-                                    (%pag-adj? m b c)
-                                    (or (and (= (%mref m b a) %tail) (= (%mref m a b) %arrow) (= (%mref m b c) %arrow))
-                                        (and (= (%mref m a b) %arrow) (= (%mref m c b) %tail) (= (%mref m b c) %arrow)))))
-                             (%pag-nbrs m a)))
+                (when (and
+                        (= (%mref m a c) %circle)
+                        (any?
+                          (lambda (b)
+                            (and
+                              (not (= b c))
+                              (%pag-adj? m b c)
+                              (or
+                                (and
+                                  (= (%mref m b a) %tail)
+                                  (= (%mref m a b) %arrow)
+                                  (= (%mref m b c) %arrow))
+                                (and
+                                  (= (%mref m a b) %arrow)
+                                  (= (%mref m c b) %tail)
+                                  (= (%mref m b c) %arrow)))))
+                          (%pag-nbrs m a)))
                   (%mset! m a c %arrow)
                   (vector-set! changed 0 #t)))
               (%pag-nbrs m a))))
@@ -1022,19 +1077,27 @@
     ;; => d *-> b.
     (defun %fci-r3! (m)
       (let ((changed (make-vector 1 #f)))
-        (%times (vector-length m)
+        (%times
+          (vector-length m)
           (lambda (d)
             (for-each
               (lambda (b)
-                (when (and (= (%mref m d b) %circle)
-                           (any?
-                             (lambda (p)
-                               (let ((a (car p)) (c (cadr p)))
-                                 (and (not (= a d)) (not (= c d)) (not (%pag-adj? m a c))
-                                      (= (%mref m a b) %arrow) (= (%mref m c b) %arrow)
-                                      (%pag-adj? m a d) (%pag-adj? m c d)
-                                      (= (%mref m a d) %circle) (= (%mref m c d) %circle))))
-                             (%unordered-pairs (%pag-nbrs m b))))
+                (when (and
+                        (= (%mref m d b) %circle)
+                        (any?
+                          (lambda (p)
+                            (let ((a (car p)) (c (cadr p)))
+                              (and
+                                (not (= a d))
+                                (not (= c d))
+                                (not (%pag-adj? m a c))
+                                (= (%mref m a b) %arrow)
+                                (= (%mref m c b) %arrow)
+                                (%pag-adj? m a d)
+                                (%pag-adj? m c d)
+                                (= (%mref m a d) %circle)
+                                (= (%mref m c d) %circle))))
+                          (%unordered-pairs (%pag-nbrs m b))))
                   (%mset! m d b %arrow)
                   (vector-set! changed 0 #t)))
               (%pag-nbrs m d))))
@@ -1044,7 +1107,9 @@
     ;; #f: every node between d and b a collider on the path and a parent
     ;; of c, and d not adjacent to c. Breadth first from a.
     (defun %discriminating-end (m a b c)
-      (let loop ((queue (list (cons a (list b a)))))
+      (let
+        loop
+        ((queue (list (cons a (list b a)))))
         (if (null? queue)
           #f
           (let* ((w (car (car queue)))
@@ -1055,7 +1120,10 @@
                        (cond ((car acc) acc)
                          ((or (%member? d vis) (= d c) (not (= (%mref m d w) %arrow))) acc)
                          ((not (%pag-adj? m d c)) (cons d (cdr acc)))
-                         ((and (= (%mref m d c) %arrow) (= (%mref m c d) %tail) (= (%mref m w d) %arrow))
+                         ((and
+                            (= (%mref m d c) %arrow)
+                            (= (%mref m c d) %tail)
+                            (= (%mref m w d) %arrow))
                           (cons #f (cons (cons d (cons d vis)) (cdr acc))))
                          (else acc)))
                      (cons #f '())
@@ -1066,20 +1134,30 @@
     ;; b -> c if b separates d and c, else a <-> b <-> c.
     (defun %fci-r4! (m names seps)
       (let ((changed (make-vector 1 #f)))
-        (%times (vector-length m)
+        (%times
+          (vector-length m)
           (lambda (b)
             (for-each
               (lambda (c)
-                (let try ((as (%pag-nbrs m b)))
+                (let
+                  try
+                  ((as (%pag-nbrs m b)))
                   (when (and (pair? as) (= (%mref m c b) %circle))
                     (let ((a (car as)))
-                      (if (and (not (= a c)) (= (%mref m b a) %arrow) (= (%mref m a c) %arrow) (= (%mref m c a) %tail))
+                      (if (and
+                            (not (= a c))
+                            (= (%mref m b a) %arrow)
+                            (= (%mref m a c) %arrow)
+                            (= (%mref m c a) %tail))
                         (let ((d (%discriminating-end m a b c)))
                           (if d
                             (begin
                               (if (%in-sep? seps names d c b)
                                 (begin (%mset! m c b %tail) (%mset! m b c %arrow))
-                                (begin (%mset! m a b %arrow) (%mset! m c b %arrow) (%mset! m b c %arrow)))
+                                (begin
+                                  (%mset! m a b %arrow)
+                                  (%mset! m c b %arrow)
+                                  (%mset! m b c %arrow)))
                               (vector-set! changed 0 #t))
                             (try (cdr as))))
                         (try (cdr as)))))))
@@ -1088,25 +1166,35 @@
 
     ;; u *-* v can lie on a potentially directed path from u to v: no
     ;; arrowhead at u, no tail at v.
-    (defun %pd-edge? (m u v) (and (%pag-adj? m u v) (not (= (%mref m v u) %arrow)) (not (= (%mref m u v) %tail))))
+    (defun %pd-edge? (m u v)
+      (and (%pag-adj? m u v) (not (= (%mref m v u) %arrow)) (not (= (%mref m u v) %tail))))
 
     ;; The second nodes u1 (with (ok? u1)) of uncovered potentially
     ;; directed paths a, u1, ..., end with at least two edges.
     (defun %upd-seconds (m a end ok?)
       (filter
         (lambda (u1)
-          (and (not (= u1 end))
-               (%pd-edge? m a u1)
-               (ok? u1)
-               (let dfs ((stack (list (list a u1 (list a u1)))))
-                 (if (null? stack)
-                   #f
-                   (let* ((st (car stack)) (p (car st)) (c (cadr st)) (vis (caddr st))
-                          (nexts (filter (lambda (n) (and (not (%member? n vis)) (not (%pag-adj? m p n)) (%pd-edge? m c n)))
-                                         (%pag-nbrs m c))))
-                     (if (%member? end nexts)
-                       #t
-                       (dfs (append (map* (lambda (n) (list c n (cons n vis))) nexts) (cdr stack)))))))))
+          (and
+            (not (= u1 end))
+            (%pd-edge? m a u1)
+            (ok? u1)
+            (let
+              dfs
+              ((stack (list (list a u1 (list a u1)))))
+              (if (null? stack)
+                #f
+                (let* ((st (car stack))
+                       (p (car st))
+                       (c (cadr st))
+                       (vis (caddr st))
+                       (nexts
+                         (filter
+                           (lambda (n)
+                             (and (not (%member? n vis)) (not (%pag-adj? m p n)) (%pd-edge? m c n)))
+                           (%pag-nbrs m c))))
+                  (if (%member? end nexts)
+                    #t
+                    (dfs (append (map* (lambda (n) (list c n (cons n vis))) nexts) (cdr stack)))))))))
         (%pag-nbrs m a)))
 
     ;; The nodes next to a on uncovered potentially directed paths from a
@@ -1122,26 +1210,45 @@
     ;;        and to d whose nodes next to a differ and are not adjacent.
     (defun %fci-r8-10! (m)
       (let ((changed (make-vector 1 #f)))
-        (%times (vector-length m)
+        (%times
+          (vector-length m)
           (lambda (a)
             (for-each
               (lambda (c)
-                (when (and (= (%mref m c a) %circle) (= (%mref m a c) %arrow)
-                           (or (any?
-                                 (lambda (b)
-                                   (and (not (= b c)) (%pag-adj? m b c)
-                                        (= (%mref m b a) %tail)
-                                        (or (= (%mref m a b) %arrow) (= (%mref m a b) %circle))
-                                        (= (%mref m c b) %tail) (= (%mref m b c) %arrow)))
-                                 (%pag-nbrs m a))
-                               (pair? (%upd-seconds m a c (lambda (u1) (not (%pag-adj? m u1 c)))))
-                               (let ((ps (filter (lambda (v) (and (not (= v a)) (= (%mref m c v) %tail) (= (%mref m v c) %arrow)))
-                                                 (%pag-nbrs m c))))
-                                 (any?
-                                   (lambda (p)
-                                     (let ((s1 (%pd-ends m a (car p))) (s2 (%pd-ends m a (cadr p))))
-                                       (any? (lambda (mu) (any? (lambda (om) (and (not (= mu om)) (not (%pag-adj? m mu om)))) s2)) s1)))
-                                   (%unordered-pairs ps)))))
+                (when (and
+                        (= (%mref m c a) %circle)
+                        (= (%mref m a c) %arrow)
+                        (or
+                          (any?
+                            (lambda (b)
+                              (and
+                                (not (= b c))
+                                (%pag-adj? m b c)
+                                (= (%mref m b a) %tail)
+                                (or (= (%mref m a b) %arrow) (= (%mref m a b) %circle))
+                                (= (%mref m c b) %tail)
+                                (= (%mref m b c) %arrow)))
+                            (%pag-nbrs m a))
+                          (pair? (%upd-seconds m a c (lambda (u1) (not (%pag-adj? m u1 c)))))
+                          (let ((ps
+                                  (filter
+                                    (lambda (v)
+                                      (and
+                                        (not (= v a))
+                                        (= (%mref m c v) %tail)
+                                        (= (%mref m v c) %arrow)))
+                                    (%pag-nbrs m c))))
+                            (any?
+                              (lambda (p)
+                                (let ((s1 (%pd-ends m a (car p))) (s2 (%pd-ends m a (cadr p))))
+                                  (any?
+                                    (lambda (mu)
+                                      (any?
+                                        (lambda (om)
+                                          (and (not (= mu om)) (not (%pag-adj? m mu om))))
+                                        s2))
+                                    s1)))
+                              (%unordered-pairs ps)))))
                   (%mset! m c a %tail)
                   (vector-set! changed 0 #t)))
               (%pag-nbrs m a))))
@@ -1152,28 +1259,48 @@
     ;; mean "an ancestor of the selection", and an edge with tails at both
     ;; ends (u -- v) is a dependence the selection created.
 
-    (defun %circ? (m u v) (and (%pag-adj? m u v) (= (%mref m u v) %circle) (= (%mref m v u) %circle)))
+    (defun %circ? (m u v)
+      (and (%pag-adj? m u v) (= (%mref m u v) %circle) (= (%mref m v u) %circle)))
 
     ;; An uncovered circle path a, c, ..., d, b (a list from a to b) with c
     ;; and b not adjacent, d and a not adjacent and d not c; or #f.
     (defun %r5-path (m a b)
-      (let try ((cs (%pag-nbrs m a)))
+      (let
+        try
+        ((cs (%pag-nbrs m a)))
         (if (null? cs)
           #f
           (let* ((c (car cs))
                  (found
-                   (and (not (= c b)) (%circ? m a c) (not (%pag-adj? m c b))
-                        (let dfs ((stack (list (list a c (list c a)))))
-                          (if (null? stack)
-                            #f
-                            (let* ((st (car stack)) (p (car st)) (cur (cadr st)) (path (caddr st))
-                                   (nexts (filter (lambda (n) (and (not (%member? n path)) (%circ? m cur n) (not (%pag-adj? m p n))))
-                                                  (%pag-nbrs m cur))))
-                              (if (and (%member? b nexts) (not (= cur c)) (not (%pag-adj? m a cur)))
-                                (reverse (cons b path))
-                                (dfs (append (map* (lambda (n) (list cur n (cons n path)))
-                                                   (filter (lambda (n) (not (= n b))) nexts))
-                                             (cdr stack))))))))))
+                   (and
+                     (not (= c b))
+                     (%circ? m a c)
+                     (not (%pag-adj? m c b))
+                     (let
+                       dfs
+                       ((stack (list (list a c (list c a)))))
+                       (if (null? stack)
+                         #f
+                         (let* ((st (car stack))
+                                (p (car st))
+                                (cur (cadr st))
+                                (path (caddr st))
+                                (nexts
+                                  (filter
+                                    (lambda (n)
+                                      (and
+                                        (not (%member? n path))
+                                        (%circ? m cur n)
+                                        (not (%pag-adj? m p n))))
+                                    (%pag-nbrs m cur))))
+                           (if (and (%member? b nexts) (not (= cur c)) (not (%pag-adj? m a cur)))
+                             (reverse (cons b path))
+                             (dfs
+                               (append
+                                 (map*
+                                   (lambda (n) (list cur n (cons n path)))
+                                   (filter (lambda (n) (not (= n b))) nexts))
+                                 (cdr stack))))))))))
             (or found (try (cdr cs)))))))
 
     ;; R5: a o-o b with an uncovered circle path <a, c, ..., d, b>, a and d
@@ -1181,15 +1308,19 @@
     ;; path undirected.
     (defun %fci-r5! (m)
       (let ((changed (make-vector 1 #f)) (k (vector-length m)))
-        (%times k
+        (%times
+          k
           (lambda (a)
-            (%times k
+            (%times
+              k
               (lambda (b)
                 (when (and (< a b) (%circ? m a b))
                   (let ((path (%r5-path m a b)))
                     (when path
                       (%pag-edge! m a b %tail %tail)
-                      (let tails ((ps path))
+                      (let
+                        tails
+                        ((ps path))
                         (when (and (pair? ps) (pair? (cdr ps)))
                           (%pag-edge! m (car ps) (cadr ps) %tail %tail)
                           (tails (cdr ps))))
@@ -1200,18 +1331,22 @@
     ;; R7: a -o b o-* c, a and c not adjacent => b -* c.
     (defun %fci-r6-7! (m)
       (let ((changed (make-vector 1 #f)))
-        (%times (vector-length m)
+        (%times
+          (vector-length m)
           (lambda (b)
             (for-each
               (lambda (c)
-                (when (and (= (%mref m c b) %circle)
-                           (any?
-                             (lambda (a)
-                               (and (not (= a c))
-                                    (= (%mref m b a) %tail)
-                                    (or (= (%mref m a b) %tail)
-                                        (and (= (%mref m a b) %circle) (not (%pag-adj? m a c))))))
-                             (%pag-nbrs m b)))
+                (when (and
+                        (= (%mref m c b) %circle)
+                        (any?
+                          (lambda (a)
+                            (and
+                              (not (= a c))
+                              (= (%mref m b a) %tail)
+                              (or
+                                (= (%mref m a b) %tail)
+                                (and (= (%mref m a b) %circle) (not (%pag-adj? m a c))))))
+                          (%pag-nbrs m b)))
                   (%mset! m c b %tail)
                   (vector-set! changed 0 #t)))
               (%pag-nbrs m b))))
@@ -1228,8 +1363,14 @@
       (when selection
         (let r14 () (when (%fci-r1-4! m names seps) (r14)))
         (let r5 () (when (%fci-r5! m) (r5))))
-      (let loop ((round 0))
-        (let* ((c1 (%fci-r1! m)) (c2 (%fci-r2! m)) (c3 (%fci-r3! m)) (c4 (%fci-r4! m names seps)) (c5 (%fci-r8-10! m))
+      (let
+        loop
+        ((round 0))
+        (let* ((c1 (%fci-r1! m))
+               (c2 (%fci-r2! m))
+               (c3 (%fci-r3! m))
+               (c4 (%fci-r4! m names seps))
+               (c5 (%fci-r8-10! m))
                (c6 (and selection (%fci-r6-7! m))))
           (when (or c1 c2 c3 c4 c5 c6) (loop (+ round 1))))))
 
@@ -1243,8 +1384,12 @@
     (defun %pag-edges (m names)
       (foldl
         (lambda (acc p)
-          (let* ((a (car p)) (b (cadr p)) (na (vector-ref names a)) (nb (vector-ref names b))
-                 (ma (%mref m b a)) (mb (%mref m a b)))
+          (let* ((a (car p))
+                 (b (cadr p))
+                 (na (vector-ref names a))
+                 (nb (vector-ref names b))
+                 (ma (%mref m b a))
+                 (mb (%mref m a b)))
             (if (not (%pag-adj? m a b))
               acc
               (cons
@@ -1271,26 +1416,33 @@
 
     (defun %g-select (k pred) (filter pred (iota k)))
 
-    (defun %clique? (dir und s) (every? (lambda (p) (%g-adj? dir und (car p) (cadr p))) (%unordered-pairs s)))
+    (defun %clique? (dir und s)
+      (every? (lambda (p) (%g-adj? dir und (car p) (cadr p))) (%unordered-pairs s)))
 
     (defun %iset (xs) (sort < (%normalize-vars xs)))
 
-    (defun %powerset (xs) (apply append (map* (lambda (n) (%choose-k xs n)) (iota (+ 1 (length xs))))))
+    (defun %powerset (xs)
+      (apply append (map* (lambda (n) (%choose-k xs n)) (iota (+ 1 (length xs))))))
 
     ;; Is there a semi-directed path (each edge undirected, or directed
     ;; forward) from `from` to `to` through no node of `blocked`?
     (defun %semi-path? (dir und k from to blocked)
       (let ((seen (make-vector k #f)))
         (vector-set! seen from #t)
-        (let loop ((frontier (list from)))
+        (let
+          loop
+          ((frontier (list from)))
           (if (null? frontier)
             #f
             (let* ((u (car frontier))
-                   (next (filter (lambda (v)
-                                   (and (not (vector-ref seen v))
-                                        (or (%mref und u v) (%mref dir u v))
-                                        (or (= v to) (not (%member? v blocked)))))
-                                 (iota k))))
+                   (next
+                     (filter
+                       (lambda (v)
+                         (and
+                           (not (vector-ref seen v))
+                           (or (%mref und u v) (%mref dir u v))
+                           (or (= v to) (not (%member? v blocked)))))
+                       (iota k))))
               (if (%member? to next)
                 #t
                 (begin
@@ -1303,59 +1455,86 @@
       (let* ((cov (hash-map-ref st 'cov))
              (n (hash-map-ref st 'n))
              (syy (%mref cov y y))
-             (rv (if (null? ps)
-                   syy
-                   (let* ((pv (list->vector ps))
-                          (k (length ps))
-                          (a (%mat k k 0.0))
-                          (b (make-vector k 0.0)))
-                     (%times k
-                       (lambda (i)
-                         (vector-set! b i (%mref cov (vector-ref pv i) y))
-                         (%times k (lambda (j) (%mset! a i j (%mref cov (vector-ref pv i) (vector-ref pv j)))))))
-                     (let ((beta (%solve a b)))
-                       (and beta
-                            (let loop ((i 0) (acc syy))
-                              (if (= i k) acc (loop (+ i 1) (- acc (* (vector-ref b i) (vector-ref beta i)))))))))))
+             (rv
+               (if (null? ps)
+                 syy
+                 (let* ((pv (list->vector ps))
+                        (k (length ps))
+                        (a (%mat k k 0.0))
+                        (b (make-vector k 0.0)))
+                   (%times
+                     k
+                     (lambda (i)
+                       (vector-set! b i (%mref cov (vector-ref pv i) y))
+                       (%times
+                         k
+                         (lambda (j) (%mset! a i j (%mref cov (vector-ref pv i) (vector-ref pv j)))))))
+                   (let ((beta (%solve a b)))
+                     (and
+                       beta
+                       (let
+                         loop
+                         ((i 0) (acc syy))
+                         (if (= i k)
+                           acc
+                           (loop (+ i 1) (- acc (* (vector-ref b i) (vector-ref beta i)))))))))))
              (penalty (* (hash-map-ref st 'penalty) 0.5 (length ps) (log n))))
         (if rv (- (* -0.5 n (log (max rv 1e-300))) penalty) -1e300)))
 
     (defun %ges-score (st y ps)
-      (let* ((key (string->symbol
-                    (apply string-append (number->string y) (map* (lambda (p) (string-append "," (number->string p))) ps))))
+      (let* ((key
+               (string->symbol
+                 (apply
+                   string-append
+                   (number->string y)
+                   (map* (lambda (p) (string-append "," (number->string p))) ps))))
              (cell (hash-map-ref st 'cache))
              (hit (hash-map-ref (vector-ref cell 0) key #f)))
-        (or hit
-            (let ((v (%ges-local st y ps)))
-              (vector-set! cell 0 (hash-map-assoc (vector-ref cell 0) key v))
-              v))))
+        (or
+          hit
+          (let ((v (%ges-local st y ps)))
+            (vector-set! cell 0 (hash-map-assoc (vector-ref cell 0) key v))
+            v))))
 
     ;; Meek's rules R1-R3 on (dir . und), in place, until nothing changes.
     (defun %meek-matrix! (dir und k)
-      (let loop ((round 0))
+      (let
+        loop
+        ((round 0))
         (let* ((changed (make-vector 1 #f))
-               (orient! (lambda (a b)
-                          (%mset! und a b #f)
-                          (%mset! und b a #f)
-                          (%mset! dir a b #t)
-                          (vector-set! changed 0 #t))))
-          (%times k
+               (orient!
+                 (lambda (a b)
+                   (%mset! und a b #f)
+                   (%mset! und b a #f)
+                   (%mset! dir a b #t)
+                   (vector-set! changed 0 #t))))
+          (%times
+            k
             (lambda (a)
-              (%times k
+              (%times
+                k
                 (lambda (b)
                   (when (%mref und a b)
                     (cond
-                      ;; R1: c -> a - b, c and b not adjacent
-                      ((any? (lambda (c) (and (%mref dir c a) (not (= c b)) (not (%g-adj? dir und c b)))) (iota k))
-                       (orient! a b))
+                    ;; R1: c -> a - b, c and b not adjacent
+                    ((any?
+                       (lambda (c) (and (%mref dir c a) (not (= c b)) (not (%g-adj? dir und c b))))
+                       (iota k))
+                     (orient! a b))
                       ;; R2: a -> c -> b and a - b
-                      ((any? (lambda (c) (and (%mref dir a c) (%mref dir c b))) (iota k)) (orient! a b))
+                      ((any? (lambda (c) (and (%mref dir a c) (%mref dir c b))) (iota k))
+                       (orient! a b))
                       ;; R3: a - c -> b, a - d -> b, c and d not adjacent, a - b
-                      ((any? (lambda (p)
-                               (let ((c (car p)) (d (cadr p)))
-                                 (and (%mref und a c) (%mref und a d) (%mref dir c b) (%mref dir d b)
-                                      (not (%g-adj? dir und c d)))))
-                             (%unordered-pairs (iota k)))
+                      ((any?
+                         (lambda (p)
+                           (let ((c (car p)) (d (cadr p)))
+                             (and
+                               (%mref und a c)
+                               (%mref und a d)
+                               (%mref dir c b)
+                               (%mref dir d b)
+                               (not (%g-adj? dir und c d)))))
+                         (%unordered-pairs (iota k)))
                        (orient! a b))
                       (else #f)))))))
           (when (vector-ref changed 0) (loop (+ round 1))))))
@@ -1364,13 +1543,21 @@
     ;; directed, the rest undirected, then Meek's rules.
     (defun %dag->cpdag (dag k)
       (let ((dir (%mat k k #f)) (und (%mat k k #f)))
-        (%times k
+        (%times
+          k
           (lambda (a)
-            (%times k
+            (%times
+              k
               (lambda (b)
                 (when (%mref dag a b)
-                  (if (any? (lambda (c) (and (not (= c a)) (%mref dag c b) (not (%mref dag a c)) (not (%mref dag c a))))
-                            (iota k))
+                  (if (any?
+                        (lambda (c)
+                          (and
+                            (not (= c a))
+                            (%mref dag c b)
+                            (not (%mref dag a c))
+                            (not (%mref dag c a))))
+                        (iota k))
                     (%mset! dir a b #t)
                     (begin (%mset! und a b #t) (%mset! und b a #t))))))))
         (%meek-matrix! dir und k)
@@ -1381,27 +1568,41 @@
     ;; adjacent to all its other neighbours, orienting its edges into it.
     (defun %pdag->dag (dir0 und0 k)
       (let ((d (%mcopy dir0)) (u (%mcopy und0)) (alive (make-vector k #t)))
-        (let loop ((left k))
+        (let
+          loop
+          ((left k))
           (if (= left 0)
             d
-            (let ((x (let find ((i 0))
-                       (cond ((= i k) #f)
-                         ((and (vector-ref alive i)
-                               (not (any? (lambda (y) (and (vector-ref alive y) (%mref d i y))) (iota k)))
-                               (every?
-                                 (lambda (y)
-                                   (or (not (and (vector-ref alive y) (%mref u i y)))
-                                       (every? (lambda (z)
-                                                 (or (= z y) (= z i) (not (vector-ref alive z))
-                                                     (not (%g-adj? d u i z)) (%g-adj? d u y z)))
-                                               (iota k))))
-                                 (iota k)))
-                          i)
-                         (else (find (+ i 1)))))))
+            (let ((x
+                    (let
+                      find
+                      ((i 0))
+                      (cond ((= i k) #f)
+                        ((and
+                           (vector-ref alive i)
+                           (not
+                             (any? (lambda (y) (and (vector-ref alive y) (%mref d i y))) (iota k)))
+                           (every?
+                             (lambda (y)
+                               (or
+                                 (not (and (vector-ref alive y) (%mref u i y)))
+                                 (every?
+                                   (lambda (z)
+                                     (or
+                                       (= z y)
+                                       (= z i)
+                                       (not (vector-ref alive z))
+                                       (not (%g-adj? d u i z))
+                                       (%g-adj? d u y z)))
+                                   (iota k))))
+                             (iota k)))
+                         i)
+                        (else (find (+ i 1)))))))
               (if (not x)
                 #f
                 (begin
-                  (%times k
+                  (%times
+                    k
                     (lambda (y)
                       (when (and (vector-ref alive y) (%mref u x y))
                         (%mset! u x y #f)
@@ -1418,11 +1619,15 @@
     ;; score. Valid when NA(y, x) u T is a clique and every semi-directed
     ;; path from y to x meets it (Chickering 2002, Theorem 15).
     (defun %ges-forward (st g)
-      (let loop ((g g))
+      (let
+        loop
+        ((g g))
         (let* ((dir (car g)) (und (cdr g)) (k (hash-map-ref st 'k)) (best (vector #f 1e-9)))
-          (%times k
+          (%times
+            k
             (lambda (x)
-              (%times k
+              (%times
+                k
                 (lambda (y)
                   (when (and (not (= x y)) (not (%g-adj? dir und x y)))
                     (let* ((ny (%g-select k (lambda (v) (%mref und v y))))
@@ -1433,8 +1638,10 @@
                         (lambda (t1)
                           (let ((s (append na t1)))
                             (when (and (%clique? dir und s) (not (%semi-path? dir und k y x s)))
-                              (let ((delta (- (%ges-score st y (%iset (cons x (append pa s))))
-                                              (%ges-score st y (%iset (append pa s))))))
+                              (let ((delta
+                                      (-
+                                        (%ges-score st y (%iset (cons x (append pa s))))
+                                        (%ges-score st y (%iset (append pa s))))))
                                 (when (> delta (vector-ref best 1))
                                   (vector-set! best 0 (list x y t1))
                                   (vector-set! best 1 delta))))))
@@ -1444,27 +1651,36 @@
               g
               (let ((d2 (%mcopy dir)) (u2 (%mcopy und)) (x (car op)) (y (cadr op)))
                 (%mset! d2 x y #t)
-                (for-each (lambda (t1) (%mset! u2 t1 y #f) (%mset! u2 y t1 #f) (%mset! d2 t1 y #t)) (caddr op))
+                (for-each
+                  (lambda (t1) (%mset! u2 t1 y #f) (%mset! u2 y t1 #f) (%mset! d2 t1 y #t))
+                  (caddr op))
                 (let ((next (%ges-cpdag d2 u2 k))) (if next (loop next) g))))))))
 
     ;; Backward phase: apply the best Delete(x, y, H) while it raises the
     ;; score. Valid when NA(y, x) \ H is a clique (Theorem 17).
     (defun %ges-backward (st g)
-      (let loop ((g g))
+      (let
+        loop
+        ((g g))
         (let* ((dir (car g)) (und (cdr g)) (k (hash-map-ref st 'k)) (best (vector #f 1e-9)))
-          (%times k
+          (%times
+            k
             (lambda (x)
-              (%times k
+              (%times
+                k
                 (lambda (y)
                   (when (or (%mref dir x y) (%mref und x y))
-                    (let ((h0 (%g-select k (lambda (v) (and (%mref und v y) (%g-adj? dir und v x)))))
+                    (let ((h0
+                            (%g-select k (lambda (v) (and (%mref und v y) (%g-adj? dir und v x)))))
                           (pa (%g-select k (lambda (v) (%mref dir v y)))))
                       (for-each
                         (lambda (h)
                           (let ((s (%set-diff h0 h)))
                             (when (%clique? dir und s)
-                              (let ((delta (- (%ges-score st y (%iset (%set-diff (append pa s) (list x))))
-                                              (%ges-score st y (%iset (cons x (append pa s)))))))
+                              (let ((delta
+                                      (-
+                                        (%ges-score st y (%iset (%set-diff (append pa s) (list x))))
+                                        (%ges-score st y (%iset (cons x (append pa s)))))))
                                 (when (> delta (vector-ref best 1))
                                   (vector-set! best 0 (list x y h))
                                   (vector-set! best 1 delta))))))
@@ -1493,8 +1709,10 @@
           (lambda (acc a)
             (foldl
               (lambda (acc2 b)
-                (cond ((%mref dir a b) (cons (%make-directed (vector-ref names a) (vector-ref names b)) acc2))
-                  ((and (< a b) (%mref und a b)) (cons (%make-undirected (vector-ref names a) (vector-ref names b)) acc2))
+                (cond ((%mref dir a b)
+                       (cons (%make-directed (vector-ref names a) (vector-ref names b)) acc2))
+                  ((and (< a b) (%mref und a b))
+                   (cons (%make-undirected (vector-ref names a) (vector-ref names b)) acc2))
                   (else acc2)))
               acc
               (iota k)))
@@ -1505,7 +1723,8 @@
     ;; A lagged variable (v . lag) is v at time t - lag; in the lagged rows
     ;; it is named v@lag.
 
-    (defun %lag-name (v lag) (string->symbol (string-append (symbol->string v) "@" (number->string lag))))
+    (defun %lag-name (v lag)
+      (string->symbol (string-append (symbol->string v) "@" (number->string lag))))
 
     (defun %lag-names (vs) (map* (lambda (p) (%lag-name (car p) (cdr p))) vs))
 
@@ -1518,10 +1737,15 @@
              (names (map* (lambda (lag) (map* (lambda (v) (cons v (%lag-name v lag))) nodes)) lags)))
         (map*
           (lambda (t1)
-            (apply append
-              (map2 (lambda (lag pairs)
-                      (map* (lambda (p) (cons (cdr p) (%obs-get (vector-ref rows (- t1 lag)) (car p)))) pairs))
-                    lags names)))
+            (apply
+              append
+              (map2
+                (lambda (lag pairs)
+                  (map*
+                    (lambda (p) (cons (cdr p) (%obs-get (vector-ref rows (- t1 lag)) (car p))))
+                    pairs))
+                lags
+                names)))
           (iota (max 0 (- tt max-lag)) max-lag))))
 
     ;; PC1: the lagged parents of j kept by the condition-selection stage,
@@ -1530,15 +1754,26 @@
     ;; pc-alpha are dropped after the round.
     (defun %pcmci-parents (rows nodes j tau-max pc-alpha ci-test max-conds)
       (let ((target (%lag-name j 0))
-            (cands0 (apply append (map* (lambda (lag) (map* (lambda (v) (cons v lag)) nodes)) (iota tau-max 1)))))
-        (let loop ((p 0) (cands cands0))
+            (cands0
+              (apply
+                append
+                (map* (lambda (lag) (map* (lambda (v) (cons v lag)) nodes)) (iota tau-max 1)))))
+        (let
+          loop
+          ((p 0) (cands cands0))
           (if (or (null? cands) (> p (- (length cands) 1)) (and max-conds (> p max-conds)))
             cands
             (let* ((results
                      (map*
                        (lambda (c)
                          (let* ((conds (%take (filter (lambda (o) (not (equal? o c))) cands) p))
-                                (r (ci-test rows (%lag-name (car c) (cdr c)) target (%lag-names conds) pc-alpha)))
+                                (r
+                                  (ci-test
+                                    rows
+                                    (%lag-name (car c) (cdr c))
+                                    target
+                                    (%lag-names conds)
+                                    pc-alpha)))
                            (list c (%ci-independent? r) (if (pair? r) (cdr r) 0.0))))
                        cands))
                    (kept (filter (lambda (r) (not (cadr r))) results)))
@@ -1546,12 +1781,15 @@
 
     ;; -- NOTEARS ----------------------------------------------------------
 
-    (defun %identity (d)
-      (let ((m (%mat d d 0.0))) (%times d (lambda (i) (%mset! m i i 1.0))) m))
+    (defun %identity (d) (let ((m (%mat d d 0.0))) (%times d (lambda (i) (%mset! m i i 1.0))) m))
 
     (defun %mzip (f a b)
-      (vector-map (lambda (i) (vector-map (lambda (j) (f (%mref a i j) (%mref b i j))) (list->vector (iota (vector-length a)))))
-                  (list->vector (iota (vector-length a)))))
+      (vector-map
+        (lambda (i)
+          (vector-map
+            (lambda (j) (f (%mref a i j) (%mref b i j)))
+            (list->vector (iota (vector-length a)))))
+        (list->vector (iota (vector-length a)))))
 
     (defun %madd (a b) (%mzip + a b))
     (defun %msub (a b) (%mzip - a b))
@@ -1567,10 +1805,25 @@
 
     (defun %mdot (a b)
       (let ((d (vector-length a)))
-        (let loop ((i 0) (acc 0.0))
-          (if (= i d) acc (loop (+ i 1) (+ acc (let row ((j 0) (s 0.0)) (if (= j d) s (row (+ j 1) (+ s (* (%mref a i j) (%mref b i j))))))))))))
+        (let
+          loop
+          ((i 0) (acc 0.0))
+          (if (= i d)
+            acc
+            (loop
+              (+ i 1)
+              (+
+                acc
+                (let
+                  row
+                  ((j 0) (s 0.0))
+                  (if (= j d) s (row (+ j 1) (+ s (* (%mref a i j) (%mref b i j))))))))))))
 
-    (defun %trace (a) (let loop ((i 0) (acc 0.0)) (if (= i (vector-length a)) acc (loop (+ i 1) (+ acc (%mref a i i))))))
+    (defun %trace (a)
+      (let
+        loop
+        ((i 0) (acc 0.0))
+        (if (= i (vector-length a)) acc (loop (+ i 1) (+ acc (%mref a i i))))))
 
     ;; Matrix exponential (native, std.linalg).
     (defun %expm (a) (linalg:expm a))
@@ -1595,30 +1848,57 @@
     ;; Soft-thresholding by t, the diagonal kept at zero.
     (defun %prox (w t1)
       (let* ((d (vector-length w)) (out (%mat d d 0.0)))
-        (%times d
+        (%times
+          d
           (lambda (i)
-            (%times d
+            (%times
+              d
               (lambda (j)
                 (unless (= i j)
                   (let ((v (%mref w i j)))
                     (%mset! out i j (cond ((> v t1) (- v t1)) ((< v (- t1)) (+ v t1)) (else 0.0)))))))))
         out))
 
+    ;; Sum of |w_ij|.
+    (defun %mabs-sum (w)
+      (let ((d (vector-length w)))
+        (let
+          loop
+          ((i 0) (acc 0.0))
+          (if (= i d)
+            acc
+            (loop
+              (+ i 1)
+              (let row ((j 0) (s acc)) (if (= j d) s (row (+ j 1) (+ s (abs (%mref w i j)))))))))))
+
     ;; Minimise f + lambda1 |W|_1 from w0 by proximal gradient with
-    ;; backtracking on the step.
+    ;; backtracking on the step. The objective and gradient at each
+    ;; accepted point carry to the next step, so a try costs one
+    ;; evaluation. Stops when the step is negligible, the objective falls by
+    ;; less than 1e-8 of itself, or after 500 steps.
     (defun %notears-inner (w0 s lambda1 rho alpha)
-      (let loop ((it 0) (w w0) (step 1.0))
-        (let* ((fg (%notears-smooth w s rho alpha)) (f (car fg)) (g (cadr fg)))
-          (let try ((t1 step))
+      (let
+        loop
+        ((it 0) (w w0) (fg (%notears-smooth w0 s rho alpha)) (step 1.0))
+        (let ((f (car fg)) (g (cadr fg)))
+          (let
+            try
+            ((t1 step))
             (let* ((w2 (%prox (%madd w (%mscale g (- t1))) (* t1 lambda1)))
-                   (f2 (car (%notears-smooth w2 s rho alpha)))
+                   (fg2 (%notears-smooth w2 s rho alpha))
+                   (f2 (car fg2))
                    (dw (%msub w2 w))
                    (bound (+ f (%mdot g dw) (/ (%mdot dw dw) (* 2.0 t1)))))
               (if (and (> f2 (+ bound 1e-12)) (> t1 1e-14))
                 (try (* 0.5 t1))
-                (if (or (>= it 500) (< (sqrt (%mdot dw dw)) 1e-7))
-                  w2
-                  (loop (+ it 1) w2 (min 1.0 (* 2.0 t1))))))))))
+                (let ((obj0 (+ f (* lambda1 (%mabs-sum w))))
+                      (obj1 (+ f2 (* lambda1 (%mabs-sum w2)))))
+                  (if (or
+                        (>= it 500)
+                        (< (sqrt (%mdot dw dw)) 1e-7)
+                        (<= (abs (- obj0 obj1)) (* 1e-8 (max 1.0 (abs obj0)))))
+                    w2
+                    (loop (+ it 1) w2 fg2 (min 1.0 (* 2.0 t1)))))))))))
 
     ;; -- Public API -------------------------------------------------------
 
@@ -1676,12 +1956,20 @@
                  (m (%mat k k %none))
                  (seps (vector (cadr skel))))
             (for-each
-              (lambda (e) (%pag-edge! m (%index nodes (%edge-from e)) (%index nodes (%edge-to e)) %circle %circle))
+              (lambda (e)
+                (%pag-edge!
+                  m
+                  (%index nodes (%edge-from e))
+                  (%index nodes (%edge-to e))
+                  %circle
+                  %circle))
               (car skel))
             (%fci-colliders! m names (vector-ref seps 0))
             (%fci-pds-phase! m names seps data alpha ci-test max-size)
             ;; start again from circles, with the final separating sets
-            (%times k (lambda (a) (%times k (lambda (b) (when (%pag-adj? m a b) (%mset! m a b %circle))))))
+            (%times
+              k
+              (lambda (a) (%times k (lambda (b) (when (%pag-adj? m a b) (%mset! m a b %circle))))))
             (%fci-colliders! m names (vector-ref seps 0))
             (%fci-rules! m names (vector-ref seps 0) selection)
             (%sort-edges (%pag-edges m names))))))
@@ -1699,16 +1987,24 @@
     ;; (learn:ges rows 'penalty-discount 2.0)
     (defun learn:ges (data . opts)
       (when (and (pair? opts) (not (symbol? (car opts))))
-        (error "learn:ges: options are 'penalty-discount <number>; GES is score based and takes no alpha or CI test"))
+        (error
+          "learn:ges: options are 'penalty-discount <number>; GES is score based and takes no alpha or CI test"))
       (let* ((nodes (%all-nodes data)) (k (length nodes)))
         (if (< k 2)
           '()
           (let* ((cols (%columns data nodes))
-                 (st (hash-map 'cov (%covariance cols)
-                               'n (* 1.0 (vector-length (car cols)))
-                               'penalty (%opt opts 'penalty-discount 1.0)
-                               'k k
-                               'cache (vector (hash-map))))
+                 (st
+                   (hash-map
+                     'cov
+                     (%covariance cols)
+                     'n
+                     (* 1.0 (vector-length (car cols)))
+                     'penalty
+                     (%opt opts 'penalty-discount 1.0)
+                     'k
+                     k
+                     'cache
+                     (vector (hash-map))))
                  (g (%ges-backward st (%ges-forward st (cons (%mat k k #f) (%mat k k #f))))))
             (%sort-edges (%matrix-edges (car g) (cdr g) (list->vector nodes)))))))
 
@@ -1732,12 +2028,18 @@
              (max-conds (%opt opts 'max-conds #f))
              ;; shifted parents reach lag 2 tau-max
              (rows (%lagged-rows data nodes (* 2 tau-max)))
-             (parents (map* (lambda (j) (cons j (%pcmci-parents rows nodes j tau-max pc-alpha ci-test max-conds))) nodes))
+             (parents
+               (map*
+                 (lambda (j)
+                   (cons j (%pcmci-parents rows nodes j tau-max pc-alpha ci-test max-conds)))
+                 nodes))
              (parents-of (lambda (v) (cdr (assq v parents)))))
-        (apply append
+        (apply
+          append
           (map*
             (lambda (j)
-              (apply append
+              (apply
+                append
                 (map*
                   (lambda (lag)
                     (filter
@@ -1748,11 +2050,23 @@
                             #f
                             (let* ((source (cons i lag))
                                    (target (cons j 0))
-                                   (conds (%normalize-vars
-                                            (filter (lambda (c) (and (not (equal? c source)) (not (equal? c target))))
-                                                    (append (parents-of j)
-                                                            (map* (lambda (c) (cons (car c) (+ (cdr c) lag))) (parents-of i))))))
-                                   (r (ci-test rows (%lag-name i lag) (%lag-name j 0) (%lag-names conds) alpha))
+                                   (conds
+                                     (%normalize-vars
+                                       (filter
+                                         (lambda (c)
+                                           (and (not (equal? c source)) (not (equal? c target))))
+                                         (append
+                                           (parents-of j)
+                                           (map*
+                                             (lambda (c) (cons (car c) (+ (cdr c) lag)))
+                                             (parents-of i))))))
+                                   (r
+                                     (ci-test
+                                       rows
+                                       (%lag-name i lag)
+                                       (%lag-name j 0)
+                                       (%lag-names conds)
+                                       alpha))
                                    (p (if (pair? r) (cdr r) (if r 1.0 0.0))))
                               (if (%ci-independent? r) #f (list i lag (if (= lag 0) '-- '->) j p)))))
                         nodes)))
@@ -1778,19 +2092,24 @@
         (if (< d 2)
           '()
           (let* ((s (%covariance (%columns data nodes)))
-                 (w (let outer ((it 0) (w (%mat d d 0.0)) (rho 1.0) (alpha 0.0) (h 1e300))
-                      (if (>= it max-iter)
-                        w
-                        ;; raise rho until h falls to a quarter
-                        (let inner ((rho rho))
-                          (let* ((w2 (%notears-inner w s lambda1 rho alpha))
-                                 (h2 (caddr (%notears-smooth w2 s rho alpha))))
-                            (if (and (> h2 (* 0.25 h)) (< rho 1e16))
-                              (inner (* 10.0 rho))
-                              (let ((alpha2 (+ alpha (* rho h2))))
-                                (if (or (<= h2 1e-8) (>= rho 1e16))
-                                  w2
-                                  (outer (+ it 1) w2 rho alpha2 h2))))))))))
+                 (w
+                   (let
+                     outer
+                     ((it 0) (w (%mat d d 0.0)) (rho 1.0) (alpha 0.0) (h 1e300))
+                     (if (>= it max-iter)
+                       w
+                       ;; raise rho until h falls to a quarter
+                       (let
+                         inner
+                         ((rho rho))
+                         (let* ((w2 (%notears-inner w s lambda1 rho alpha))
+                                (h2 (caddr (%notears-smooth w2 s rho alpha))))
+                           (if (and (> h2 (* 0.25 h)) (< rho 1e16))
+                             (inner (* 10.0 rho))
+                             (let ((alpha2 (+ alpha (* rho h2))))
+                               (if (or (<= h2 1e-8) (>= rho 1e16))
+                                 w2
+                                 (outer (+ it 1) w2 rho alpha2 h2))))))))))
             (%sort-edges
               (foldl
                 (lambda (acc i)

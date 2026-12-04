@@ -118,5 +118,5 @@ follows.
 - [`src/book/`](../../demo/risk-workbench/src/book/): the shared book, assumptions, Book panel and resources
 - [`src/scenarios/`](../../demo/risk-workbench/src/scenarios/): scenario library, engine, reverse stress test and tab
 - [`src/wwr/`](../../demo/risk-workbench/src/wwr/): the analytic WWR pricer, the two ML studies, the model-free bounds
-  ([plan](../plan/xva_wwr_verified_bound.md)) and the tab
+  and the tab
 - [`docs/`](../../demo/risk-workbench/docs/): the panel help

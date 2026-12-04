@@ -1,6 +1,6 @@
 ;;; wwr/bound.eta -- Model-free wrong-way-risk bounds: the inputs (plan A1).
 ;;;
-;;; See docs/plan/xva_wwr_verified_bound.md. The bound asks how high (U) or
+;;; The bound asks how high (U) or
 ;;; low (L) a counterparty's CVA can be over EVERY dependence between
 ;;; exposure and default, holding fixed only:
 ;;;

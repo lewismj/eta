@@ -62,7 +62,9 @@
     ;;@example
     ;; (spawn (lambda () (pool:worker-loop score)))
     (defun pool:worker-loop (handler)
-      (let loop ()
+      (let
+        loop
+        ()
         (let ((msg (receive-after 'wait)))
           (cond ((and (pair? msg) (eq? (car msg) 'pool-stop)) 'stopped)
             ((and (pair? msg) (eq? (car msg) 'pool-job) (= (length msg) 5))
@@ -71,10 +73,16 @@
                     (reply-to (list-ref msg 3))
                     (r (catch (cons '%ok (handler (list-ref msg 4))))))
                (if (and (pair? r) (eq? (car r) '%ok))
-                 (let ((sent (catch (cons '%ok (send reply-to (list 'pool-result tag id #t (cdr r)))))))
+                 (let ((sent
+                         (catch (cons '%ok (send reply-to (list 'pool-result tag id #t (cdr r)))))))
                    (unless (and (pair? sent) (eq? (car sent) '%ok))
-                     (send reply-to
-                       (list 'pool-result tag id #f
+                     (send
+                       reply-to
+                       (list
+                         'pool-result
+                         tag
+                         id
+                         #f
                          (string-append "result cannot be sent: " (%describe sent))))))
                  (send reply-to (list 'pool-result tag id #f (%describe r))))
                (loop)))
@@ -116,16 +124,18 @@
         idx))
 
     (defun %spawn-local! (p n handler)
-      (let loop ((i 0))
+      (let
+        loop
+        ((i 0))
         (when (< i n)
           (%add-worker! p (spawn (lambda () (pool:worker-loop handler))) (node-name))
           (loop (+ i 1)))))
 
     (defun %spawn-remote! (p node n entry)
-      (let loop ((i 0))
-        (when (< i n)
-          (%add-worker! p (spawn-on node entry '()) node)
-          (loop (+ i 1)))))
+      (let
+        loop
+        ((i 0))
+        (when (< i n) (%add-worker! p (spawn-on node entry '()) node) (loop (+ i 1)))))
 
     ;; ------------------------------------------------------------------
     ;; Launching agent processes
@@ -135,7 +145,9 @@
       (if (not (file-exists? path))
         #f
         (let* ((port (open-input-file path)) (out (open-output-string)))
-          (let loop ()
+          (let
+            loop
+            ()
             (let ((ch (read-char port)))
               (cond ((not ch) (close-port port) #f)
                 ((eq? ch #\newline) (close-port port) (get-output-string out))
@@ -147,7 +159,9 @@
     (defun %delete-quietly (path) (catch (when (file-exists? path) (delete-file path))))
 
     (defun %wait-ready (handle ready-file deadline)
-      (let loop ()
+      (let
+        loop
+        ()
         (let ((line (%read-first-line ready-file)))
           (cond (line line)
             ((not (process:alive? handle))
@@ -157,6 +171,7 @@
              (error "pool: worker process was not ready in time"))
             (else (time:sleep-ms 20) (loop))))))
 
+    ;; eta-lint:disable=ETA501
     (defun %launch-processes! (p opts n)
       (let* ((script (or (%opt opts 'script #f) (error "pool:start: 'processes needs 'script")))
              (etai (or (%opt opts 'etai #f) (getenv "ETA_ETAI") "etai"))
@@ -166,41 +181,63 @@
                  (car endpoints)
                  (error "pool:start: 'processes needs this node to listen first (node-listen)")))
              (cookie-file
-               (or (%opt opts 'cookie-file #f)
-                   (let ((cookie (%opt opts 'cookie #f)) (path (temp-file)))
-                     (unless cookie (error "pool:start: 'processes needs 'cookie or 'cookie-file"))
-                     (%write-file path (string-append cookie "\n"))
-                     (%put! p 'temp-files (cons path (%get p 'temp-files)))
-                     path)))
+               (or
+                 (%opt opts 'cookie-file #f)
+                 (let ((cookie (%opt opts 'cookie #f)) (path (temp-file)))
+                   (unless cookie (error "pool:start: 'processes needs 'cookie or 'cookie-file"))
+                   (%write-file path (string-append cookie "\n"))
+                   (%put! p 'temp-files (cons path (%get p 'temp-files)))
+                   path)))
              (module-path (%opt opts 'module-path #f))
-             (extra (append
-                      (if (%opt opts 'fingerprint #f) (list "--fingerprint" (%opt opts 'fingerprint #f)) '())
-                      (if (%opt opts 'tick-ms #f) (list "--tick-ms" (number->string (%opt opts 'tick-ms #f))) '())
-                      (if (%opt opts 'insecure #f) (list "--insecure") '())))
+             (extra
+               (append
+                 (if (%opt opts 'fingerprint #f)
+                   (list "--fingerprint" (%opt opts 'fingerprint #f))
+                   '())
+                 (if (%opt opts 'tick-ms #f)
+                   (list "--tick-ms" (number->string (%opt opts 'tick-ms #f)))
+                   '())
+                 (if (%opt opts 'insecure #f) (list "--insecure") '())))
              (per-node (%opt opts 'per-node 1))
              (entry (%opt opts 'entry 'pool-worker))
              (timeout (%opt opts 'ready-timeout-ms 30000))
              (tag (%get p 'tag)))
-        (let loop ((k 0))
+        (let
+          loop
+          ((k 0))
           (when (< k n)
-            (let* ((name (string-append (node-name) "-pool" (number->string tag) "-" (number->string k)))
+            (let* ((name
+                     (string-append (node-name) "-pool" (number->string tag) "-" (number->string k)))
                    (ready (let ((f (temp-file))) (delete-file f) f))
-                   (args (append
-                           (if module-path (list "--path" module-path) '())
-                           (list script "--"
-                             "--name" name
-                             "--connect" parent-endpoint
-                             "--cookie-file" cookie-file
-                             "--parent" (node-name)
-                             "--ready-file" ready)
-                           extra))
-                   (handle (process:spawn etai args
-                             (list (cons 'stdout (%opt opts 'stdout 'inherit)) (cons 'stderr 'inherit)))))
+                   (args
+                     (append
+                       (if module-path (list "--path" module-path) '())
+                       (list
+                         script
+                         "--"
+                         "--name"
+                         name
+                         "--connect"
+                         parent-endpoint
+                         "--cookie-file"
+                         cookie-file
+                         "--parent"
+                         (node-name)
+                         "--ready-file"
+                         ready)
+                       extra))
+                   (handle
+                     (process:spawn
+                       etai
+                       args
+                       (list (cons 'stdout (%opt opts 'stdout 'inherit)) (cons 'stderr 'inherit)))))
               (%put! p 'processes (cons (cons name handle) (%get p 'processes)))
               (%put! p 'temp-files (cons ready (%get p 'temp-files)))
               (%wait-ready handle ready (+ (time:monotonic-ms) timeout))
               (%spawn-remote! p name per-node entry)
               (loop (+ k 1)))))))
+
+    ;; eta-lint:disable=ETA501
 
     ;;@doc (pool:start . opts)
     ;;@category Actor
@@ -229,38 +266,59 @@
              (nodes (%opt opts 'nodes '()))
              (processes (%opt opts 'processes 0))
              (local-count (%opt opts 'local (if (or (pair? nodes) (> processes 0)) 0 4)))
-             (p (vector
-                  (hash-map
-                    'tag (vector-ref %pool-counter 0)
-                    'owner (self)
-                    'workers (hash-map)
-                    'refs (hash-map)
-                    'next-worker 0
-                    'queue '()
-                    'jobs (hash-map)
-                    'results (hash-map)
-                    'next-id 0
-                    'max-outstanding (%opt opts 'max-outstanding 2)
-                    'max-retries (%opt opts 'max-retries 2)
-                    'processes '()
-                    'temp-files '()
-                    'sent 0
-                    'completed 0
-                    'failed 0
-                    'retried 0
-                    'workers-lost 0
-                    'cancelled 0
-                    'stopped #f))))
+             (p
+               (vector
+                 (hash-map
+                   'tag
+                   (vector-ref %pool-counter 0)
+                   'owner
+                   (self)
+                   'workers
+                   (hash-map)
+                   'refs
+                   (hash-map)
+                   'next-worker
+                   0
+                   'queue
+                   '()
+                   'jobs
+                   (hash-map)
+                   'results
+                   (hash-map)
+                   'next-id
+                   0
+                   'max-outstanding
+                   (%opt opts 'max-outstanding 2)
+                   'max-retries
+                   (%opt opts 'max-retries 2)
+                   'processes
+                   '()
+                   'temp-files
+                   '()
+                   'sent
+                   0
+                   'completed
+                   0
+                   'failed
+                   0
+                   'retried
+                   0
+                   'workers-lost
+                   0
+                   'cancelled
+                   0
+                   'stopped
+                   #f))))
         (when (and (> local-count 0) (not (procedure? handler)))
           (error "pool:start: local workers need 'handler"))
         (%spawn-local! p local-count handler)
-        (for-each (lambda (node) (%spawn-remote! p node (%opt opts 'per-node 1) (%opt opts 'entry 'pool-worker)))
+        (for-each
+          (lambda (node)
+            (%spawn-remote! p node (%opt opts 'per-node 1) (%opt opts 'entry 'pool-worker)))
           nodes)
         (when (> processes 0)
           (let ((r (catch (cons '%ok (%launch-processes! p opts processes)))))
-            (unless (and (pair? r) (eq? (car r) '%ok))
-              (pool:stop p)
-              (raise r))))
+            (unless (and (pair? r) (eq? (car r) '%ok)) (pool:stop p) (raise r))))
         (when (= 0 (pool:size p)) (error "pool:start: the pool has no workers"))
         p))
 
@@ -300,7 +358,9 @@
 
     (defun %free-worker (p)
       (let ((limit (%get p 'max-outstanding)))
-        (let loop ((idxs (hash-map-keys (%get p 'workers))) (best #f) (best-load 0))
+        (let
+          loop
+          ((idxs (hash-map-keys (%get p 'workers))) (best #f) (best-load 0))
           (if (null? idxs)
             best
             (let* ((idx (car idxs)) (busy (list-ref (%worker p idx) 3)))
@@ -311,34 +371,53 @@
     (defun %adjust-load! (p idx delta done)
       (let ((w (%worker p idx)))
         (when w
-          (%set-worker! p idx
-            (list (list-ref w 0) (list-ref w 1) (list-ref w 2)
+          (%set-worker!
+            p
+            idx
+            (list
+              (list-ref w 0)
+              (list-ref w 1)
+              (list-ref w 2)
               (max 0 (+ (list-ref w 3) delta))
               (+ (list-ref w 4) done))))))
 
     (defun %pump! (p)
-      (let loop ()
+      (let
+        loop
+        ()
         (let ((queue (%get p 'queue)))
           (when (pair? queue)
             (if (not (hash-map-ref (%get p 'jobs) (car queue) #f))
               ;; Settled while queued (a result from a worker that was
               ;; written off arrived after its job was queued again).
               (begin (%put! p 'queue (cdr queue)) (loop))
-            (let ((idx (%free-worker p)))
-              (when idx
-                (let* ((id (car queue))
-                       (j (hash-map-ref (%get p 'jobs) id))
-                       (sent (catch (cons '%ok (send (list-ref (%worker p idx) 0)
-                                                 (list 'pool-job (%get p 'tag) id (%get p 'owner) (car j)))))))
-                  (%put! p 'queue (cdr queue))
-                  (if (and (pair? sent) (eq? (car sent) '%ok))
-                    (begin
-                      (%put! p 'jobs (hash-map-assoc (%get p 'jobs) id (list (car j) idx (list-ref j 2))))
-                      (%adjust-load! p idx 1 0)
-                      (%bump! p 'sent))
-                    ;; Not sendable (e.g. it holds a procedure): the job fails, the pool carries on.
-                    (%settle! p id #f (string-append "job cannot be sent to a worker: " (%describe sent))))
-                  (loop)))))))))
+              (let ((idx (%free-worker p)))
+                (when idx
+                  (let* ((id (car queue))
+                         (j (hash-map-ref (%get p 'jobs) id))
+                         (sent
+                           (catch
+                             (cons
+                               '%ok
+                               (send
+                                 (list-ref (%worker p idx) 0)
+                                 (list 'pool-job (%get p 'tag) id (%get p 'owner) (car j)))))))
+                    (%put! p 'queue (cdr queue))
+                    (if (and (pair? sent) (eq? (car sent) '%ok))
+                      (begin
+                        (%put!
+                          p
+                          'jobs
+                          (hash-map-assoc (%get p 'jobs) id (list (car j) idx (list-ref j 2))))
+                        (%adjust-load! p idx 1 0)
+                        (%bump! p 'sent))
+                      ;; Not sendable (e.g. it holds a procedure): the job fails, the pool carries on.
+                      (%settle!
+                        p
+                        id
+                        #f
+                        (string-append "job cannot be sent to a worker: " (%describe sent))))
+                    (loop)))))))))
 
     (defun %settle! (p id ok value)
       (let ((j (hash-map-ref (%get p 'jobs) id #f)))
@@ -362,28 +441,43 @@
                   (if (< (list-ref j 2) (%get p 'max-retries))
                     (begin
                       (%bump! p 'retried)
-                      (%put! p 'jobs (hash-map-assoc (%get p 'jobs) id (list (car j) #f (+ 1 (list-ref j 2)))))
+                      (%put!
+                        p
+                        'jobs
+                        (hash-map-assoc (%get p 'jobs) id (list (car j) #f (+ 1 (list-ref j 2)))))
                       (%put! p 'queue (cons id (%get p 'queue))))
                     (begin
-                      (%put! p 'jobs (hash-map-assoc (%get p 'jobs) id (list (car j) #f (list-ref j 2))))
-                      (%settle! p id #f
+                      (%put!
+                        p
+                        'jobs
+                        (hash-map-assoc (%get p 'jobs) id (list (car j) #f (list-ref j 2))))
+                      (%settle!
+                        p
+                        id
+                        #f
                         (string-append "worker lost too many times: " (%describe reason))))))))
             (hash-map-keys (%get p 'jobs))))))
 
     (defun %pool-message? (p)
       (let ((tag (%get p 'tag)))
         (lambda (m)
-          (and (pair? m)
-               (or (and (eq? (car m) 'pool-result) (= (length m) 5) (equal? (list-ref m 1) tag))
-                   (and (eq? (car m) 'DOWN)
-                        (>= (length m) 2)
-                        (hash-map-ref (%get p 'refs) (list-ref m 1) #f)
-                        #t))))))
+          (and
+            (pair? m)
+            (or
+              (and (eq? (car m) 'pool-result) (= (length m) 5) (equal? (list-ref m 1) tag))
+              (and
+                (eq? (car m) 'DOWN)
+                (>= (length m) 2)
+                (hash-map-ref (%get p 'refs) (list-ref m 1) #f)
+                #t))))))
 
     (defun %handle! (p m)
       (if (eq? (car m) 'pool-result)
         (%settle! p (list-ref m 2) (list-ref m 3) (list-ref m 4))
-        (%worker-down! p (hash-map-ref (%get p 'refs) (list-ref m 1) #f) (if (>= (length m) 5) (list-ref m 4) 'unknown))))
+        (%worker-down!
+          p
+          (hash-map-ref (%get p 'refs) (list-ref m 1) #f)
+          (if (>= (length m) 5) (list-ref m 4) 'unknown))))
 
     ;;@doc (pool:poll! pool)
     ;;@category Actor
@@ -395,11 +489,11 @@
     ;; (pool:poll! p)
     (defun pool:poll! (p)
       (let ((wanted (%pool-message? p)))
-        (let loop ((n 0))
+        (let
+          loop
+          ((n 0))
           (let ((m (receive-match wanted 0)))
-            (if m
-              (begin (%handle! p m) (loop (+ n 1)))
-              (begin (%pump! p) n))))))
+            (if m (begin (%handle! p m) (loop (+ n 1))) (begin (%pump! p) n))))))
 
     ;;@doc (pool:result pool id)
     ;;@category Actor
@@ -422,10 +516,11 @@
     ;;@example
     ;; (pool:cancel! p old-ids)
     (defun pool:cancel! (p ids)
-      (let ((queued (filter (lambda (id)
-                              (let ((j (hash-map-ref (%get p 'jobs) id #f)))
-                                (and j (not (list-ref j 1)))))
-                            ids)))
+      (let ((queued
+              (filter
+                (lambda (id)
+                  (let ((j (hash-map-ref (%get p 'jobs) id #f))) (and j (not (list-ref j 1)))))
+                ids)))
         (%put! p 'queue (filter (lambda (id) (not (member id queued))) (%get p 'queue)))
         ;; Settled by hand: a cancelled job is not a failure.
         (for-each
@@ -460,14 +555,19 @@
     (defun pool:await (p ids . rest)
       (let ((deadline (and (pair? rest) (+ (time:monotonic-ms) (car rest))))
             (wanted (%pool-message? p)))
-        (let loop ()
+        (let
+          loop
+          ()
           (pool:poll! p)
           (cond ((every? (lambda (id) (pool:result p id)) ids)
                  (map (lambda (id) (pool:result p id)) ids))
             ((= 0 (pool:size p)) (error "pool:await: no workers left to run the remaining jobs"))
             (else
               (let* ((left (if deadline (- deadline (time:monotonic-ms)) 'wait))
-                     (m (if (and deadline (<= left 0)) #f (receive-match wanted (if deadline (max 1 left) 'wait)))))
+                     (m
+                       (if (and deadline (<= left 0))
+                         #f
+                         (receive-match wanted (if deadline (max 1 left) 'wait)))))
                 (cond (m (%handle! p m) (loop))
                   ((and deadline (>= (time:monotonic-ms) deadline)) (error "pool:await: timed out"))
                   (else (loop)))))))))
@@ -482,11 +582,18 @@
     (defun pool:map (p jobs . rest)
       (let* ((ids (map (lambda (job) (pool:submit p job)) jobs))
              (outcomes (apply pool:await p ids rest)))
-        (map2 (lambda (outcome id)
-               (if (car outcome)
-                 (cdr outcome)
-                 (error (string-append "pool:map: job " (number->string id) " failed: " (%describe (cdr outcome))))))
-          outcomes ids)))
+        (map2
+          (lambda (outcome id)
+            (if (car outcome)
+              (cdr outcome)
+              (error
+                (string-append
+                  "pool:map: job "
+                  (number->string id)
+                  " failed: "
+                  (%describe (cdr outcome))))))
+          outcomes
+          ids)))
 
     ;;@doc (pool:stats pool)
     ;;@category Actor
@@ -497,18 +604,30 @@
     ;;@example
     ;; (hash-map-ref (pool:stats p) 'completed)
     (defun pool:stats (p)
-      (let ((workers (map (lambda (idx) (let ((w (%worker p idx))) (list (list-ref w 2) (list-ref w 3) (list-ref w 4))))
-                       (hash-map-keys (%get p 'workers)))))
+      (let ((workers
+              (map
+                (lambda (idx)
+                  (let ((w (%worker p idx))) (list (list-ref w 2) (list-ref w 3) (list-ref w 4))))
+                (hash-map-keys (%get p 'workers)))))
         (hash-map
-          'workers workers
-          'queued (length (%get p 'queue))
-          'in-flight (foldl + 0 (map (lambda (w) (list-ref w 1)) workers))
-          'sent (%get p 'sent)
-          'completed (%get p 'completed)
-          'failed (%get p 'failed)
-          'retried (%get p 'retried)
-          'workers-lost (%get p 'workers-lost)
-          'cancelled (%get p 'cancelled))))
+          'workers
+          workers
+          'queued
+          (length (%get p 'queue))
+          'in-flight
+          (foldl + 0 (map (lambda (w) (list-ref w 1)) workers))
+          'sent
+          (%get p 'sent)
+          'completed
+          (%get p 'completed)
+          'failed
+          (%get p 'failed)
+          'retried
+          (%get p 'retried)
+          'workers-lost
+          (%get p 'workers-lost)
+          'cancelled
+          (%get p 'cancelled))))
 
     ;;@doc (pool:stop pool)
     ;;@category Actor

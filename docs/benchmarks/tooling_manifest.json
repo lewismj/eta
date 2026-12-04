@@ -4,7 +4,7 @@
     "demo": 21,
     "stdlib": 133
   },
-  "corpus_revision": "39729b4ff9f295c5d4edbb59100686eb759813df",
+  "corpus_revision": "3d1ba720e5e3e1de25a0fb9efde2ab7aeedeb933",
   "files": [
     {
       "bin": "medium",
@@ -14,9 +14,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 10755,
+      "bytes": 10951,
       "path": "stdlib/std/actor/agent.eta",
-      "sha256": "2cae25913d3855cc96ba8a65f49702c903a53727b1f200a1f3f1069548bdd7d5"
+      "sha256": "4fab18796143f23680435f868f7aa1f92ac85f21fb386fb5ec03dff1bf66e3b6"
     },
     {
       "bin": "medium",
@@ -26,15 +26,15 @@
     },
     {
       "bin": "medium",
-      "bytes": 4235,
+      "bytes": 4371,
       "path": "stdlib/std/actor/node.eta",
-      "sha256": "674f15af8c26476dcba54d784310b63965259e9282d3cc55a6d943fe0b7c3bd8"
+      "sha256": "1a08b24e7b31b334dd79b13fb68c71c1620da0bc4190f211b72cf8ec05268c71"
     },
     {
       "bin": "medium",
-      "bytes": 24445,
+      "bytes": 26425,
       "path": "stdlib/std/actor/pool.eta",
-      "sha256": "71ca10c5edc92653d7fee4aa03a7f1a74b46bb1ecfcac91d36cff8bfd9926377"
+      "sha256": "dbd797cba7c8bb312d9b3230b29f8f5bbf3ff6cfc5d5749734aa218107301667"
     },
     {
       "bin": "medium",
@@ -110,9 +110,9 @@
     },
     {
       "bin": "large",
-      "bytes": 76647,
+      "bytes": 83498,
       "path": "stdlib/std/causal/learn.eta",
-      "sha256": "d12cebba7e520425ad2f0188e4b7c4773a782894fa69471959206b27cc5cae5b"
+      "sha256": "f4cd66ab1e988c5ae5d82946e079a32aa27c3adcd59e63fd13e573abee174dfb"
     },
     {
       "bin": "medium",
@@ -248,9 +248,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 6821,
+      "bytes": 6829,
       "path": "stdlib/std/linalg.eta",
-      "sha256": "aa734fa9bb38297b526235fb8ddc6dca9f552a6264bdc8fa9e3eaf88fefdeccb"
+      "sha256": "c8464dca369c1146bac03274733827d3102cc8cc12c47a382082251620bdfeaa"
     },
     {
       "bin": "medium",
@@ -272,9 +272,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 11130,
+      "bytes": 13253,
       "path": "stdlib/std/ml/forest.eta",
-      "sha256": "bc588e0aa8d64a2b46b71135d3620f976e744627ebd8a80320fe5206caa81671"
+      "sha256": "6049b17984378b4f2e343ddb1524a406d425ef25df633cb4dd7d180cd01ce8a8"
     },
     {
       "bin": "medium",
@@ -308,9 +308,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 46349,
+      "bytes": 48958,
       "path": "stdlib/std/prolog.eta",
-      "sha256": "603f2459cc380044c948112eba45f97dbb473550e4ecbf372532150da47a0cd9"
+      "sha256": "395c50672d6243505632c4298957c22571e8cd5eaca10672bd76e3a25f29fdb0"
     },
     {
       "bin": "medium",
@@ -332,9 +332,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 14782,
+      "bytes": 15834,
       "path": "stdlib/std/test.eta",
-      "sha256": "946238566b74a209d70694dabe6750f1e2734fde6a9abdd9281e372d799bab64"
+      "sha256": "54d5e8218250ac7435cbe2c098d9e76a727d942829a157cf19c77ee94a2c6302"
     },
     {
       "bin": "small",
@@ -350,9 +350,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 40972,
+      "bytes": 43809,
       "path": "stdlib/std/ui.eta",
-      "sha256": "f8eaa7d99c6c6bc3dd75ab4d3c2d0eed75aeec96fa4042a6b1bed7af20bfc570"
+      "sha256": "2840d4fe16126e6676f22179c5a6e5703f5313cdf7e2486f601c8f78424557fe"
     },
     {
       "bin": "small",
@@ -374,15 +374,15 @@
     },
     {
       "bin": "medium",
-      "bytes": 9139,
+      "bytes": 9273,
       "path": "stdlib/tests/actor.test.eta",
-      "sha256": "aa40b0da93441b834d0e044bab7be5a4efa1ac8e06d033adf19fa7634c69ed26"
+      "sha256": "06c51867ab75db1905136da174be948fc043a4c66e5eb00d908e2c0b71bc7ad1"
     },
     {
       "bin": "medium",
-      "bytes": 8055,
+      "bytes": 8584,
       "path": "stdlib/tests/actor_agent.test.eta",
-      "sha256": "71e479813ad2427511ca1db8bc19d2c0669a1d44e2e7581320bf7c9af7b4d1d1"
+      "sha256": "037dd0ab6bfbade1c5235b6851c6cbc8ac406fa5b1525714ec5dbf975951cb7e"
     },
     {
       "bin": "medium",
@@ -392,15 +392,15 @@
     },
     {
       "bin": "medium",
-      "bytes": 5699,
+      "bytes": 6001,
       "path": "stdlib/tests/actor_node.test.eta",
-      "sha256": "015a5619e5023045565c9eae3b21ac57cd9c1903fd2f0db1281fbbbf3670d53a"
+      "sha256": "b9459f5f577a0faa3a04fe10f6e7d782f927387dc08dc527a5d7af9a91d7dbbf"
     },
     {
       "bin": "medium",
-      "bytes": 10369,
+      "bytes": 11287,
       "path": "stdlib/tests/actor_pool.test.eta",
-      "sha256": "acca9e7e2be875331cdc67cb8e3c05c665527ce85a9cf4c6fc90ff45bf3a53b1"
+      "sha256": "54a608a94210bfb3b9746b7456140a82a21643153845142bac6ba0ebc4ca7c06"
     },
     {
       "bin": "small",
@@ -464,15 +464,15 @@
     },
     {
       "bin": "medium",
-      "bytes": 11264,
+      "bytes": 16964,
       "path": "stdlib/tests/causal-fci-oracle.test.eta",
-      "sha256": "c1679a1a394ae64e60c31ecf656ca0afd15f6679698391c9545b9de4d467b76b"
+      "sha256": "db634be11050c7ac962a9320bd49517ceb7eb15107a1f8d755e65c4506234dfe"
     },
     {
       "bin": "medium",
-      "bytes": 13020,
+      "bytes": 21347,
       "path": "stdlib/tests/causal-fci-selection-oracle.test.eta",
-      "sha256": "aed0dbbf2fd5e95cdbd6a6f566cbfd0d946f601c04e8c2170d825eb6d62d1a92"
+      "sha256": "89d33a38c57a46399bfa005a10e66057ffe3b2f62e0befcf5990a0b19fdbd469"
     },
     {
       "bin": "small",
@@ -488,9 +488,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 10374,
+      "bytes": 10794,
       "path": "stdlib/tests/causal-learn.test.eta",
-      "sha256": "c5acfb2bce630f3cc70dd51da756fdf2f318699fb3fd457f4496fb099db784eb"
+      "sha256": "c6b0566797984010f011a2ffd1d6e50d9f86dad05fc03ec9f7504ce75f6f26c7"
     },
     {
       "bin": "small",
@@ -656,15 +656,15 @@
     },
     {
       "bin": "small",
-      "bytes": 1328,
+      "bytes": 1424,
       "path": "stdlib/tests/digest.test.eta",
-      "sha256": "746a9b3b996c0df522a5e902f63930f1aa00d90344e7d3982335e366283c730f"
+      "sha256": "1b2ce38eed8071523de6adc80efa3ea5592ed29bb77f68a496b1f348abe21bd3"
     },
     {
       "bin": "medium",
-      "bytes": 4201,
+      "bytes": 4438,
       "path": "stdlib/tests/eval.test.eta",
-      "sha256": "cef7d044fb45c08b7325f1701aa330b7233d052b5be2f030f231051583acdd90"
+      "sha256": "c3667b8fdad0e5fdc959ff328d8eaf9de3c265ab55813d9326f8166392ce6996"
     },
     {
       "bin": "medium",
@@ -698,9 +698,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 5555,
+      "bytes": 5727,
       "path": "stdlib/tests/linalg.test.eta",
-      "sha256": "d9a901af5213011629de740206fe2feb18e3c18ff5ca25466fb51a201f92db0c"
+      "sha256": "f094cf7a378582335545f18a5dd52933e2d9d6acbdc73d3e28bd26b7dd5a9cae"
     },
     {
       "bin": "medium",
@@ -734,15 +734,15 @@
     },
     {
       "bin": "medium",
-      "bytes": 7280,
+      "bytes": 7895,
       "path": "stdlib/tests/ml-tree.test.eta",
-      "sha256": "9066dd60a2595695ce2ce191ad20165d277a522712685961f32b902f90af6b5d"
+      "sha256": "edc60c5d1ebef245d73adeca1f45f6530b3796e16878218e64a1c931720ebf7c"
     },
     {
       "bin": "small",
-      "bytes": 3419,
+      "bytes": 3490,
       "path": "stdlib/tests/os_fs.test.eta",
-      "sha256": "2c482a00e5cd82ed1fb9f6e1a3299b1349b7652c70042351ec442c1dd5890a3c"
+      "sha256": "300cda44ef8ff463574fd85c8b1347622c6dfd040f79bb7a2518efb3a80a2358"
     },
     {
       "bin": "medium",
@@ -758,9 +758,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 9895,
+      "bytes": 10592,
       "path": "stdlib/tests/prolog.test.eta",
-      "sha256": "520b92a2a1e3cce73f3659af5ba8b4e938d675cbe8460c3ad7484b9f711d244d"
+      "sha256": "5d83ff34543acbdca7682653ab2cfe7588651b7e69c3ad4fc2f171389291660b"
     },
     {
       "bin": "medium",
@@ -800,9 +800,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 27427,
+      "bytes": 27573,
       "path": "stdlib/tests/ui.test.eta",
-      "sha256": "b94fdfd42f28ea36ad31910ab3edc7330576208bba0c2ad7a89f34a727d85be2"
+      "sha256": "a5bcb03bd5038e61c0c7cab1bca054f7d6f0ab836067e7f10f80b4f1fff0660a"
     },
     {
       "bin": "small",
@@ -878,9 +878,9 @@
     },
     {
       "bin": "small",
-      "bytes": 3611,
+      "bytes": 3688,
       "path": "cookbook/concurrency/distributed-pool.eta",
-      "sha256": "5c9c33763b22e54eca628f9d636b7bd723b31b239bb685143384de789ad51de8"
+      "sha256": "a357a8594c10156e84f3852c1eb302f0c1453757bde948d9adb95b062c6802a2"
     },
     {
       "bin": "small",
@@ -1304,9 +1304,9 @@
     },
     {
       "bin": "medium",
-      "bytes": 10019,
+      "bytes": 9978,
       "path": "demo/risk-workbench/src/wwr/bound.eta",
-      "sha256": "f5e05efb820c99c79235f6d4934c985c88886163a2967d6d261c2cd1339ab58a"
+      "sha256": "476df0d6f08d985456bc52c11ea3f0062cafcd6097db39109aaf179d74409a3d"
     },
     {
       "bin": "medium",

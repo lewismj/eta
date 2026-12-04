@@ -43,6 +43,12 @@ Stdlib API changes are listed so that packages can move their
   resolving the packages, then each module as it loads, with the time
   since loading began (stderr; `--quiet` hides it). `etai --progress`
   gives the same per-module report.
+- `ui:source` reads each file once and finds every definition in one
+  pass, keeping the result until the file changes: apps whose panels show
+  many excerpts start much faster.
+- `eta test` (`eta-test`) reports each test file on stderr as it starts
+  and finishes, with its passed and failed counts and times, instead of
+  staying silent until the whole suite is done (`--quiet` hides it).
 - `string->datum` and `string->datums`: text to data through Eta's
   reader (nothing evaluated; errors give line and column).
 - `learn:fci` option `'selection-bias #t`: Zhang's rules R5-R7 for
@@ -63,6 +69,12 @@ Stdlib API changes are listed so that packages can move their
 
 ### Fixed
 
+- `forest:fit-parallel` now fits its trees at once on a pool of local
+  actors (`'workers n`, default 8); it was `forest:fit` under another
+  name. The forest is the same as `forest:fit` gives.
+- `learn:notears` does about a fifth of the work for the same graph: each
+  inner solve reuses the objective at the accepted point and stops once
+  the objective stops improving.
 - A `catch` whose body was a call in tail position left its handler
   installed; a later uncaught error then ended the program with exit 0.
 - `duckdb-upstream-version` reported v1.5.1; the package is built from

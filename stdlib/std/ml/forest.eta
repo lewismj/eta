@@ -5,6 +5,8 @@
   (import std.collections)
   (import std.ml.tree)
   (import std.net)
+  (import std.actor)
+  (import std.actor.pool)
   (export forest:fit forest:predict forest:fit-parallel forest:make-rf-regressor)
   (begin
 
@@ -198,16 +200,17 @@
 
     ;; -- Public API -------------------------------------------------------
 
-    ;;@doc (forest:fit x-matrix y-vector . opts)
+    ;;@doc (%forest-plan x-matrix y-vector opts who)
     ;;@category Ml
     ;;@module std.ml.forest
-    ;; (forest:fit X y 'n-trees 200 'min-leaf 5 'max-depth 10
-    ;;              'mtry 4 'subsample 0.8 'honest? #f 'seed 1)
+    ;; Check the inputs and draw every tree's bootstrap sample and seed, in
+    ;; order: (p opt-map jobs), each job the argument list of one tree:fit.
+    ;; Drawing is cheap and sequential (each sample's seed follows the
+    ;; last); fitting the trees is the work, and they are independent.
     ;;@example
-    ;; (forest:fit 'x 'x '())
-    (defun forest:fit (x-matrix y-vector . opts)
-      (let* ((who "forest:fit")
-             (_xok (%assert-rectangular x-matrix who))
+    ;; (%forest-plan '((1.0)) '(1.0) '() "forest:fit")
+    (defun %forest-plan (x-matrix y-vector opts who)
+      (let* ((_xok (%assert-rectangular x-matrix who))
              (_yok (%assert-length-match x-matrix y-vector who))
              (n (length x-matrix))
              (p (if (null? x-matrix) 0 (length (car x-matrix))))
@@ -223,30 +226,20 @@
              (seed (%normalize-int (%opt-ref opt-map 'seed 1) 1))
              (sample-size (%subsample-size n subsample)))
         (if (< n-trees 1)
-          (error "forest:fit: expected n-trees >= 1")
+          (error (string-append who ": expected n-trees >= 1"))
           (let
             loop
             ((t 0) (s seed) (acc '()))
             (if (= t n-trees)
-              (let* ((trees (reverse acc)) (importance (%forest-importance trees p)))
-                (list
-                  (cons 'tag 'ml-forest)
-                  (cons 'trees trees)
-                  (cons 'n-features p)
-                  (cons 'feature-importance importance)
-                  (cons 'options opt-map)))
+              (list p opt-map (reverse acc))
               (let* ((boot (%bootstrap-sample x-matrix y-vector sample-size s))
-                     (xb (list-ref boot 0))
-                     (yb (list-ref boot 1))
-                     (ids (list-ref boot 2))
-                     (s2 (list-ref boot 3))
-                     (tree-seed (%lcg-next s2))
-                     (tree
-                       (tree:fit
-                         xb
-                         yb
+                     (tree-seed (%lcg-next (list-ref boot 3)))
+                     (job
+                       (list
+                         (list-ref boot 0)
+                         (list-ref boot 1)
                          'row-ids
-                         ids
+                         (list-ref boot 2)
                          'min-leaf
                          min-leaf
                          'max-depth
@@ -257,7 +250,42 @@
                          honest?
                          'seed
                          tree-seed)))
-                (loop (+ t 1) (%lcg-next tree-seed) (cons tree acc))))))))
+                (loop (+ t 1) (%lcg-next tree-seed) (cons job acc))))))))
+
+    ;;@doc (%forest-model trees p opt-map)
+    ;;@category Ml
+    ;;@module std.ml.forest
+    ;; The fitted forest from its trees.
+    ;;@example
+    ;; (%forest-model '() 1 '())
+    (defun %forest-model (trees p opt-map)
+      (list
+        (cons 'tag 'ml-forest)
+        (cons 'trees trees)
+        (cons 'n-features p)
+        (cons 'feature-importance (%forest-importance trees p))
+        (cons 'options opt-map)))
+
+    ;;@doc (%fit-tree job)
+    ;;@category Ml
+    ;;@module std.ml.forest
+    ;; Fit one tree from its job (a tree:fit argument list).
+    ;;@example
+    ;; (%fit-tree (list '((1.0)) '(1.0)))
+    (defun %fit-tree (job) (apply tree:fit job))
+
+    ;;@doc (forest:fit x-matrix y-vector . opts)
+    ;;@category Ml
+    ;;@module std.ml.forest
+    ;; (forest:fit X y 'n-trees 200 'min-leaf 5 'max-depth 10
+    ;;              'mtry 4 'subsample 0.8 'honest? #f 'seed 1)
+    ;; Trees are fitted in turn; forest:fit-parallel fits the same trees on
+    ;; actors.
+    ;;@example
+    ;; (forest:fit 'x 'x '())
+    (defun forest:fit (x-matrix y-vector . opts)
+      (let ((plan (%forest-plan x-matrix y-vector opts "forest:fit")))
+        (%forest-model (map* %fit-tree (caddr plan)) (car plan) (cadr plan))))
 
     ;;@doc (forest:predict model x-matrix)
     ;;@category Ml
@@ -275,11 +303,30 @@
     ;;@doc (forest:fit-parallel x-matrix y-vector . opts)
     ;;@category Ml
     ;;@module std.ml.forest
+    ;; forest:fit with the trees fitted at once on a pool of local actors:
+    ;; the same samples and seeds, so the same forest. 'workers n sets the
+    ;; pool size (default 8, never more than the trees); with 1, or when
+    ;; the pool cannot start, the trees are fitted in turn.
     ;;@example
-    ;; (forest:fit-parallel 'x 'x '())
-    ;; API-compatible hook. Uses serial training currently.
+    ;; (forest:fit-parallel X y 'n-trees 200 'workers 8 'seed 1)
     (defun forest:fit-parallel (x-matrix y-vector . opts)
-      (apply forest:fit (append (list x-matrix y-vector) opts)))
+      (let* ((all (%opts->alist opts "forest:fit-parallel"))
+             (workers (%normalize-int (%opt-ref all 'workers 8) 8))
+             (rest
+               (foldl
+                 (lambda (acc kv)
+                   (if (eq? (car kv) 'workers) acc (append acc (list (car kv) (cdr kv)))))
+                 '()
+                 all))
+             (plan (%forest-plan x-matrix y-vector rest "forest:fit-parallel"))
+             (jobs (caddr plan))
+             (n (min workers (length jobs)))
+             (pool (and (> n 1) (catch (cons 'ok (pool:start 'handler %fit-tree 'local n)))))
+             (trees
+               (if (and (pair? pool) (eq? (car pool) 'ok))
+                 (let ((ts (pool:map (cdr pool) jobs))) (pool:stop (cdr pool)) ts)
+                 (map* %fit-tree jobs))))
+        (%forest-model trees (car plan) (cadr plan))))
 
     ;;@doc (forest:make-rf-regressor n-trees min-leaf . rest)
     ;;@category Ml

@@ -1,6 +1,7 @@
 ;;; stdlib/tests/prolog.test.eta -- Tests for std.prolog: reading Prolog
 ;;; text, writing terms back, and solving on the VM's unification.
 
+;; eta-lint:disable-file=ETA501
 (module prolog.tests
   (import std.test std.core std.collections std.prolog)
   (begin
@@ -29,7 +30,9 @@
     ;; (contains? "abc" "b")
     (defun contains? (text needle)
       (let ((n (string-length text)) (m (string-length needle)))
-        (let loop ((i 0))
+        (let
+          loop
+          ((i 0))
           (cond ((> (+ i m) n) #f)
             ((equal? (substring text i (+ i m)) needle) #t)
             (else (loop (+ i 1)))))))
@@ -65,7 +68,8 @@
         (payload-msg p)))
 
     (define family
-      (string-append "parent(tom, bob).\n"
+      (string-append
+        "parent(tom, bob).\n"
         "parent(tom, liz).\n"
         "parent(bob, ann).\n"
         "parent(bob, pat).\n"
@@ -80,8 +84,7 @@
     ;; A program holding the family example.
     ;;@example
     ;; (family-program)
-    (defun family-program ()
-      (let ((p (prolog:program))) (prolog:consult! p family) p))
+    (defun family-program () (let ((p (prolog:program))) (prolog:consult! p family) p))
 
     (define suite
       (make-group
@@ -92,13 +95,17 @@
             (lambda ()
               (for-each
                 (lambda (src)
-                  (assert-equal src (prolog:term->string (car (car (prolog:read-clauses (string-append src " ."))))) src))
-                (list "foo(X, [a, b|T]) :- X > 1, \\+ bar(X)"
-                      "X is 1 + 2 * 3"
-                      "X is (1 + 2) * 3"
-                      "a :- b ; c -> d"
-                      "f('Hello world', \"text\", -3, 2.5, [])"
-                      "edge(g1, value, returns)"))))
+                  (assert-equal
+                    src
+                    (prolog:term->string (car (car (prolog:read-clauses (string-append src " .")))))
+                    src))
+                (list
+                  "foo(X, [a, b|T]) :- X > 1, \\+ bar(X)"
+                  "X is 1 + 2 * 3"
+                  "X is (1 + 2) * 3"
+                  "a :- b ; c -> d"
+                  "f('Hello world', \"text\", -3, 2.5, [])"
+                  "edge(g1, value, returns)"))))
           (make-test
             "Prolog terms are Eta data"
             (lambda ()
@@ -112,7 +119,9 @@
             (lambda ()
               (let ((p (family-program)))
                 (assert-equal '(bob liz) (values-of "C" (prolog:query p "parent(tom, C).")))
-                (assert-equal '(bob liz ann pat jim) (values-of "D" (prolog:query p "?- ancestor(tom, D).")))
+                (assert-equal
+                  '(bob liz ann pat jim)
+                  (values-of "D" (prolog:query p "?- ancestor(tom, D).")))
                 (assert-equal '() (prolog:query p "parent(jim, _)."))
                 (assert-equal 1 (length (prolog:query p "ancestor(tom, jim)"))))))
           (make-test
@@ -133,29 +142,46 @@
               (let ((p (prolog:program)))
                 (assert-equal '(a b c) (values-of "X" (prolog:query p "member(X, [a, b, c]).")))
                 (assert-equal 4 (length (prolog:query p "append(X, Y, [a, b, c]).")))
-                (assert-equal '((a b c d)) (values-of "L" (prolog:query p "append([a, b], [c, d], L).")))
+                (assert-equal
+                  '((a b c d))
+                  (values-of "L" (prolog:query p "append([a, b], [c, d], L).")))
                 (assert-equal '(3) (values-of "N" (prolog:query p "length([x, y, z], N).")))
                 (assert-equal '(1 2 3) (values-of "X" (prolog:query p "between(1, 3, X).")))
-                (assert-equal '((b . c)) (map* (lambda (b) (cons (lookup "X" b) (lookup "Y" b)))
-                                               (prolog:query p "append(_, [X, Y], [a, b, c]).") )))))
+                (assert-equal
+                  '((b . c))
+                  (map*
+                    (lambda (b) (cons (lookup "X" b) (lookup "Y" b)))
+                    (prolog:query p "append(_, [X, Y], [a, b, c])."))))))
           (make-test
             "cut, negation, if-then-else, once, findall, forall"
             (lambda ()
               (let ((p (family-program)))
-                (prolog:consult! p
-                  (string-append "max(X, Y, X) :- X >= Y, !.\n"
+                (prolog:consult!
+                  p
+                  (string-append
+                    "max(X, Y, X) :- X >= Y, !.\n"
                     "max(_, Y, Y).\n"
                     "childless(X) :- parent(_, X), \\+ parent(X, _).\n"
                     "size(X, S) :- (X > 10 -> S = big ; X > 5 -> S = medium ; S = small)."))
                 (assert-equal '(7) (values-of "Z" (prolog:query p "max(7, 3, Z).")))
                 (assert-equal '(9) (values-of "Z" (prolog:query p "max(2, 9, Z).")))
                 (assert-equal '(liz ann jim) (values-of "X" (prolog:query p "childless(X).")))
-                (assert-equal '(big medium small) (map* (lambda (n) (car (values-of "S" (prolog:query p (string-append "size(" n ", S).")))))
-                                                        (list "20" "7" "1")))
+                (assert-equal
+                  '(big medium small)
+                  (map*
+                    (lambda (n)
+                      (car (values-of "S" (prolog:query p (string-append "size(" n ", S).")))))
+                    (list "20" "7" "1")))
                 (assert-equal '(bob) (values-of "C" (prolog:query p "once(parent(tom, C)).")))
-                (assert-equal '((bob liz)) (values-of "L" (prolog:query p "findall(C, parent(tom, C), L).")))
-                (assert-equal '(()) (values-of "L" (prolog:query p "findall(C, parent(jim, C), L).")))
-                (assert-equal 1 (length (prolog:query p "forall(parent(tom, C), ancestor(tom, C)).")))
+                (assert-equal
+                  '((bob liz))
+                  (values-of "L" (prolog:query p "findall(C, parent(tom, C), L).")))
+                (assert-equal
+                  '(())
+                  (values-of "L" (prolog:query p "findall(C, parent(jim, C), L).")))
+                (assert-equal
+                  1
+                  (length (prolog:query p "forall(parent(tom, C), ancestor(tom, C)).")))
                 (assert-equal '(bob) (values-of "C" (prolog:query p "parent(tom, C), C \\= liz."))))))
           (make-test
             "limit stops the search"
@@ -168,11 +194,19 @@
               (let ((p (prolog:program)))
                 (prolog:assert! p (term 'edge 'g1 'value 'returns))
                 (prolog:assert! p (term 'edge 'g1 'size 'value))
-                (prolog:define! p 'double 2
+                (prolog:define!
+                  p
+                  'double
+                  2
                   (lambda (x y) (if (number? x) (list (list x (* 2 x))) '())))
-                (prolog:consult! p (string-append "path(G, A, B) :- edge(G, A, B).\n"
-                                     "path(G, A, B) :- edge(G, A, C), path(G, C, B)."))
-                (assert-equal '(value returns) (values-of "B" (prolog:query p "path(g1, size, B).")))
+                (prolog:consult!
+                  p
+                  (string-append
+                    "path(G, A, B) :- edge(G, A, B).\n"
+                    "path(G, A, B) :- edge(G, A, C), path(G, C, B)."))
+                (assert-equal
+                  '(value returns)
+                  (values-of "B" (prolog:query p "path(g1, size, B).")))
                 (assert-equal '(42) (values-of "Y" (prolog:query p "double(21, Y)."))))))
           (make-test
             "proofs show which clauses proved what"
@@ -190,18 +224,27 @@
               (let ((p (prolog:program)))
                 (prolog:consult! p ":- dynamic(tier/2).")
                 (assert-equal '() (prolog:query p "tier(X, 1)."))
-                (assert-true (contains? (error-of (lambda () (prolog:query p "tierz(X, 1)."))) "unknown predicate tierz/2")))))
+                (assert-true
+                  (contains?
+                    (error-of (lambda () (prolog:query p "tierz(X, 1).")))
+                    "unknown predicate tierz/2")))))
           (make-test
             "syntax errors say where"
             (lambda ()
               (let ((msg (error-of (lambda () (prolog:read-clauses "a(X) :- b(X).\nc(X :- d.")))))
                 (assert-true (contains? msg "line 2")))
-              (assert-true (contains? (error-of (lambda () (prolog:read-clauses "a(X) :- 'open."))) "unclosed quote"))))
+              (assert-true
+                (contains?
+                  (error-of (lambda () (prolog:read-clauses "a(X) :- 'open.")))
+                  "unclosed quote"))))
           (make-test
             "an endless recursion hits the step limit"
             (lambda ()
               (let ((p (prolog:program)))
                 (prolog:consult! p "loop(X) :- loop(X).")
-                (assert-true (contains? (error-of (lambda () (prolog:query p "loop(a)." 'steps 1000))) "more than 1000 steps"))))))))
+                (assert-true
+                  (contains?
+                    (error-of (lambda () (prolog:query p "loop(a)." 'steps 1000)))
+                    "more than 1000 steps"))))))))
 
     (print-tap (run suite))))

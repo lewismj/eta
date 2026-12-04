@@ -214,9 +214,9 @@
       (make-test
         "ui:download checks its arguments and needs a running app"
         (lambda ()
-          (let ((refused? (lambda (thunk)
-                            (let ((r (catch (cons 'ok (thunk)))))
-                              (not (and (pair? r) (eq? (car r) 'ok)))))))
+          (let ((refused?
+                  (lambda (thunk)
+                    (let ((r (catch (cons 'ok (thunk))))) (not (and (pair? r) (eq? (car r) 'ok)))))))
             (assert-true (refused? (lambda () (ui:download 42 "x.txt"))))
             (assert-true (refused? (lambda () (ui:download "text" 'x))))
             ;; No ui:run in progress: nowhere to send the file.
@@ -244,7 +244,15 @@
         "ui:input passes text through"
         (lambda ()
           (let* ((got (vector 'unset))
-                 (t (ui:input "Name" 'value "x1" 'multiline #t 'on-change (lambda (v) (vector-set! got 0 v)))))
+                 (t
+                   (ui:input
+                     "Name"
+                     'value
+                     "x1"
+                     'multiline
+                     #t
+                     'on-change
+                     (lambda (v) (vector-set! got 0 v)))))
             (assert-equal "x1" (hash-map-ref (wire-props t) "value"))
             (assert-equal #t (hash-map-ref (wire-props t) "multiline"))
             ((handler-of t "on-change") (hash-map "value" "smoking"))

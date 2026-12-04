@@ -4,8 +4,17 @@
 ;;; ETA_ETAI names the interpreter (ctest sets it) and pass trivially
 ;;; otherwise.
 
+;; eta-lint:disable-file=ETA501
 (module actor_pool.tests
-  (import std.test std.core std.collections std.actor std.actor.node std.actor.agent std.actor.pool std.stats std.time)
+  (import std.test
+    std.core
+    std.collections
+    std.actor
+    std.actor.node
+    std.actor.agent
+    std.actor.pool
+    std.stats
+    std.time)
   (begin
 
     (defun %ok? (r) (and (pair? r) (eq? (car r) '%ok)))
@@ -13,21 +22,18 @@
     (defun square (x) (* x x))
 
     ;; Native sidecar primitives (eta-stats) inside a worker.
-    (defun native-stats (v)
-      (list (stats:mean v) (car (car (stats:cov-matrix (list v v))))))
+    (defun native-stats (v) (list (stats:mean v) (car (car (stats:cov-matrix (list v v))))))
 
     ;; 'die kills the worker running it; 'bad raises; numbers are doubled.
     (defun flaky (job)
-      (cond ((eq? job 'die) (kill (self)))
-        ((eq? job 'bad) (error "bad job"))
-        (else (* 2 job))))
+      (cond ((eq? job 'die) (kill (self))) ((eq? job 'bad) (error "bad job")) (else (* 2 job))))
 
     (defun %wait-for (pred timeout-ms)
       (let ((deadline (+ (time:monotonic-ms) timeout-ms)))
-        (let loop ()
-          (cond ((pred) #t)
-            ((> (time:monotonic-ms) deadline) #f)
-            (else (time:sleep-ms 10) (loop))))))
+        (let
+          loop
+          ()
+          (cond ((pred) #t) ((> (time:monotonic-ms) deadline) #f) (else (time:sleep-ms 10) (loop))))))
 
     (defun %write-file (path text)
       (let ((port (open-output-file path))) (write-string text port) (close-port port)))
@@ -49,8 +55,9 @@
           "workers call native sidecar primitives in their own VM"
           (lambda ()
             (let ((p (pool:start 'handler native-stats 'local 2)))
-              (assert-equal (list (list 2.0 1.0) (list 5.0 4.0))
-                            (pool:map p (list (vector 1.0 2.0 3.0) (vector 3.0 5.0 7.0)) 10000))
+              (assert-equal
+                (list (list 2.0 1.0) (list 5.0 4.0))
+                (pool:map p (list (vector 1.0 2.0 3.0) (vector 3.0 5.0 7.0)) 10000))
               (assert-equal 0 (hash-map-ref (pool:stats p) 'failed))
               (pool:stop p))))
         (make-test
@@ -90,7 +97,11 @@
           "a job that cannot be sent fails on its own"
           (lambda ()
             (let* ((p (pool:start 'handler square 'local 2))
-                   (outcomes (pool:await p (list (pool:submit p 3) (pool:submit p (lambda () 1)) (pool:submit p 4)) 10000)))
+                   (outcomes
+                     (pool:await
+                       p
+                       (list (pool:submit p 3) (pool:submit p (lambda () 1)) (pool:submit p 4))
+                       10000)))
               (assert-equal '(#t . 9) (car outcomes))
               (assert-true (pool:failed? (car (cdr outcomes))))
               (assert-equal '(#t . 16) (car (cdr (cdr outcomes))))
@@ -99,7 +110,12 @@
         (make-test
           "jobs and results may be hash maps"
           (lambda ()
-            (let* ((p (pool:start 'handler (lambda (h) (hash-map 'y (* 10 (hash-map-ref h 'x)))) 'local 2))
+            (let* ((p
+                     (pool:start
+                       'handler
+                       (lambda (h) (hash-map 'y (* 10 (hash-map-ref h 'x))))
+                       'local
+                       2))
                    (results (pool:map p (list (hash-map 'x 1) (hash-map 'x 2)) 10000)))
               (assert-equal 10 (hash-map-ref (car results) 'y))
               (assert-equal 20 (hash-map-ref (car (cdr results)) 'y))
@@ -107,7 +123,14 @@
         (make-test
           "pool:cancel! drops queued jobs; jobs on a worker finish"
           (lambda ()
-            (let* ((p (pool:start 'handler (lambda (x) (time:sleep-ms 150) (* x 10)) 'local 1 'max-outstanding 1))
+            (let* ((p
+                     (pool:start
+                       'handler
+                       (lambda (x) (time:sleep-ms 150) (* x 10))
+                       'local
+                       1
+                       'max-outstanding
+                       1))
                    (ids (map (lambda (n) (pool:submit p n)) '(1 2 3 4))))
               ;; One worker holding one job: the first is running, three are queued.
               (assert-equal 3 (pool:cancel! p (cdr ids)))
@@ -138,8 +161,7 @@
         (make-test
           "pool:submit and pool:poll! work without blocking"
           (lambda ()
-            (let* ((p (pool:start 'handler square 'local 2))
-                   (id (pool:submit p 9)))
+            (let* ((p (pool:start 'handler square 'local 2)) (id (pool:submit p 9)))
               (assert-true (%wait-for (lambda () (pool:poll! p) (pool:result p id)) 5000))
               (assert-equal '(#t . 81) (pool:result p id))
               (let ((stats (pool:stats p)))
@@ -191,9 +213,31 @@
               (let ((script (%temp-path ".eta")))
                 (%write-file script worker-script)
                 (assert-true
-                  (string? (node-listen "tcp://127.0.0.1:0" 'name "eta@pool-test" 'cookie "pool-test-cookie")))
-                (let ((p (pool:start 'processes 2 'script script 'cookie "pool-test-cookie" 'per-node 2
-                                     'local 1 'handler square 'stdout 'null 'tick-ms 200)))
+                  (string?
+                    (node-listen
+                      "tcp://127.0.0.1:0"
+                      'name
+                      "eta@pool-test"
+                      'cookie
+                      "pool-test-cookie")))
+                (let ((p
+                        (pool:start
+                          'processes
+                          2
+                          'script
+                          script
+                          'cookie
+                          "pool-test-cookie"
+                          'per-node
+                          2
+                          'local
+                          1
+                          'handler
+                          square
+                          'stdout
+                          'null
+                          'tick-ms
+                          200)))
                   (assert-equal 5 (pool:size p))
                   (assert-equal 2 (length (nodes)))
                   (assert-equal (map square (iota 40)) (pool:map p (iota 40) 30000))

@@ -1,5 +1,6 @@
 ;;; stdlib/tests/os_fs.test.eta - Unit tests for std.os and std.fs.
 
+;; eta-lint:disable-file=ETA501
 (module os-fs.tests
   (import std.test std.os std.fs)
   (begin
@@ -61,7 +62,9 @@
                     (by-string (fs:module-source-path "std.fs")))
                 (assert-true (string? causal))
                 (assert-true (fs:file-exists? causal))
-                (assert-equal ".eta" (substring causal (- (string-length causal) 4) (string-length causal)))
+                (assert-equal
+                  ".eta"
+                  (substring causal (- (string-length causal) 4) (string-length causal)))
                 (assert-true (string? by-string))
                 (assert-true (fs:file-exists? by-string)))
               (assert-equal #f (fs:module-source-path 'no.such.module_xyz))

@@ -14,6 +14,12 @@
 ;;;
 ;;; JUnit XML output:
 ;;;   (print-junit results)  ; emits JUnit XML to stdout
+;;;
+;;; Progress: as each test runs, its name goes to stderr, then its time
+;;; when it passes, so a slow test reads as slow, not stalled (a runner
+;;; such as eta-test holds stdout until the file is done; stderr shows at
+;;; once). A test that fails shows its start line only; the report says
+;;; why. ETA_TEST_QUIET=1 turns the lines off.
 
 (module std.test
   (import std.core)
@@ -181,7 +187,25 @@
       ;; Execute the thunk; on success return pass, on error return fail.
       ;; NOTE: Until try/catch exists, a failing assertion (error) will
       ;; propagate up. For now, tests either all pass or abort on first failure.
-      (begin ((test-thunk t)) (%make-result (test-name t) 'pass '())))
+      (%progress (string-append (test-name t) " ..."))
+      (let ((t0 (%time-monotonic-ms)))
+        ((test-thunk t))
+        (%progress
+          (string-append
+            "ok ("
+            (number->string (/ (round (/ (- (%time-monotonic-ms) t0) 100.0)) 10.0))
+            " s)"))
+        (%make-result (test-name t) 'pass '())))
+
+    ;; Whether progress lines are off: ETA_TEST_QUIET set, and not "0".
+    (define %quiet
+      (let ((v (getenv "ETA_TEST_QUIET"))) (and v (> (string-length v) 0) (not (equal? v "0")))))
+
+    ;; One progress line on stderr, indented under eta-test's file line.
+    (defun %progress (text)
+      (unless %quiet
+        (display (string-append "      " text) (current-error-port))
+        (newline (current-error-port))))
 
     ;;@doc (%all-pass? rs)
     ;;@category Runner

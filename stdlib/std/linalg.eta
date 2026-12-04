@@ -124,7 +124,8 @@
     ;;@example
     ;; (linalg:sub (linalg:identity 3) '(0 2) '(0 2))
     (defun linalg:sub (a rows cols)
-      (list->vector (map* (lambda (i) (list->vector (map* (lambda (j) (linalg:ref a i j)) cols))) rows)))
+      (list->vector
+        (map* (lambda (i) (list->vector (map* (lambda (j) (linalg:ref a i j)) cols))) rows)))
 
     ;;@doc (linalg:mul a b)
     ;;@category Linear algebra

@@ -3,14 +3,16 @@
 ;;; Everything here runs in one process: two nodes need two processes (a
 ;;; node refuses a peer with its own id), see actor_agent.test.eta.
 
+;; eta-lint:disable-file=ETA501
 (module actor_node.tests
   (import std.test std.actor std.actor.node)
   (begin
 
     (defun %starts-with? (s head)
-      (and (string? s)
-           (>= (string-length s) (string-length head))
-           (equal? (substring s 0 (string-length head)) head)))
+      (and
+        (string? s)
+        (>= (string-length s) (string-length head))
+        (equal? (substring s 0 (string-length head)) head)))
 
     (defun %ok? (r) (and (pair? r) (eq? (car r) '%ok)))
 
@@ -35,7 +37,13 @@
           (make-test
             "node-listen on port 0 returns the bound endpoint"
             (lambda ()
-              (let ((endpoint (node-listen "tcp://127.0.0.1:0" 'name "eta@node-test" 'cookie "node-test-cookie")))
+              (let ((endpoint
+                      (node-listen
+                        "tcp://127.0.0.1:0"
+                        'name
+                        "eta@node-test"
+                        'cookie
+                        "node-test-cookie")))
                 (assert-true (%starts-with? endpoint "tcp://127.0.0.1:"))
                 (assert-false (equal? endpoint "tcp://127.0.0.1:0"))
                 (assert-equal "eta@node-test" (node-name))
@@ -45,7 +53,8 @@
             "listening again with the same identity is allowed"
             (lambda ()
               (assert-true
-                (string? (node-listen "tcp://127.0.0.1:0" 'name "eta@node-test" 'cookie "node-test-cookie")))))
+                (string?
+                  (node-listen "tcp://127.0.0.1:0" 'name "eta@node-test" 'cookie "node-test-cookie")))))
           (make-test
             "node-listen refuses inproc and non-loopback tcp"
             (lambda ()
@@ -57,7 +66,14 @@
             (lambda ()
               (assert-true
                 (string?
-                  (node-listen "tcp://127.0.0.1:0" 'tick-ms 250 'fingerprint "" 'max-frame-bytes 1048576)))))
+                  (node-listen
+                    "tcp://127.0.0.1:0"
+                    'tick-ms
+                    250
+                    'fingerprint
+                    ""
+                    'max-frame-bytes
+                    1048576)))))
           (make-test
             "node-connect to a closed port fails"
             (lambda () (assert-false (node-connect "tcp://127.0.0.1:1"))))
@@ -81,9 +97,7 @@
             (lambda ()
               (register 'node-test-inbox (self))
               (send (cons 'node-test-inbox (node-name)) 'hello)
-              (let ((m (receive-after 1000)))
-                (unregister 'node-test-inbox)
-                (assert-equal 'hello m))))
+              (let ((m (receive-after 1000))) (unregister 'node-test-inbox) (assert-equal 'hello m))))
           (make-test
             "send/checked to (name . unknown-node) is no-route"
             (lambda () (assert-equal 'no-route (send/checked (cons 'svc "eta@nowhere") 'x))))

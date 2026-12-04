@@ -3,6 +3,7 @@
 ;;; Expected values are worked by hand (2 x 2 and 3 x 2 systems), so each
 ;;; is exact up to rounding.
 
+;; eta-lint:disable-file=ETA501
 (module linalg.tests
   (import std.test std.linalg std.core std.collections)
   (begin
@@ -15,7 +16,9 @@
     ;; (assert-vector-approx (vector 1.0) (vector 1.0))
     (defun assert-vector-approx (expected actual)
       (assert-equal (vector-length expected) (vector-length actual))
-      (let loop ((i 0))
+      (let
+        loop
+        ((i 0))
         (when (< i (vector-length expected))
           (assert-approx-equal (vector-ref expected i) (vector-ref actual i) 1e-9)
           (loop (+ i 1)))))
@@ -28,7 +31,9 @@
     ;; (assert-matrix-approx (linalg:identity 1) (linalg:identity 1))
     (defun assert-matrix-approx (expected actual)
       (assert-equal (vector-length expected) (vector-length actual))
-      (let loop ((i 0))
+      (let
+        loop
+        ((i 0))
         (when (< i (vector-length expected))
           (assert-vector-approx (vector-ref expected i) (vector-ref actual i))
           (loop (+ i 1)))))
@@ -49,7 +54,9 @@
                 (assert-equal 5.0 (linalg:ref a 1 2))
                 (assert-equal 5.0 (linalg:ref (linalg:transpose a) 2 1))
                 (assert-matrix-approx (vector (vector 4.0)) (linalg:sub m22 '(1) '(1)))
-                (assert-matrix-approx (vector (vector 1.0 0.0) (vector 0.0 1.0)) (linalg:identity 2)))))
+                (assert-matrix-approx
+                  (vector (vector 1.0 0.0) (vector 0.0 1.0))
+                  (linalg:identity 2)))))
           (make-test
             "copy is independent of the original"
             (lambda ()
@@ -86,7 +93,9 @@
             "inverse of [[4 7] [2 6]] and determinant 10"
             (lambda ()
               (let ((a (vector (vector 4.0 7.0) (vector 2.0 6.0))))
-                (assert-matrix-approx (vector (vector 0.6 -0.7) (vector -0.2 0.4)) (linalg:inverse a))
+                (assert-matrix-approx
+                  (vector (vector 0.6 -0.7) (vector -0.2 0.4))
+                  (linalg:inverse a))
                 (assert-approx-equal 10.0 (linalg:det a) 1e-9)
                 (assert-matrix-approx (linalg:identity 2) (linalg:mul a (linalg:inverse a))))))
           (make-test
@@ -101,7 +110,9 @@
             (lambda ()
               (assert-vector-approx
                 (vector (/ 5.0 6.0) 1.5)
-                (linalg:lstsq (vector (vector 1.0 0.0) (vector 1.0 1.0) (vector 1.0 2.0)) (vector 1.0 2.0 4.0)))))
+                (linalg:lstsq
+                  (vector (vector 1.0 0.0) (vector 1.0 1.0) (vector 1.0 2.0))
+                  (vector 1.0 2.0 4.0)))))
           (make-test
             "matrix exponential: zero, nilpotent and diagonal"
             (lambda ()

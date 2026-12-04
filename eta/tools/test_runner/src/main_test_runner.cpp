@@ -9,6 +9,7 @@
  * Options:
  *   --path <dirs>          Module search path (colon/semicolon-separated)
  *   --format tap|junit     Output format (default: tap)
+ *   --quiet                No per-file progress on stderr
  *   --help                 Show this message
  *
  * Any argument beginning with `--` that isn't in this list is a hard error
@@ -25,9 +26,15 @@
  * Each *.test.eta file is expected to call (print-tap (run ...)) at top level.
  * eta-test captures that output, re-emits it aggregated, and reports a
  * combined summary.
+ *
+ * While it runs, each file is reported on stderr as it starts and as it
+ * finishes (passed / failed counts and time), so a long suite is not
+ * silent; stdout carries only the aggregated report.
  */
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -226,6 +233,7 @@ static void print_usage(const char* prog) {
     std::cerr << "-separated).  Current working directory is searched first; falls back to ETA_MODULE_PATH.\n"
               << "  --format tap      Output TAP 13 (default).\n"
               << "  --format junit    Output JUnit XML.\n"
+              << "  --quiet           No per-file progress on stderr.\n"
               << "  --help            Show this message.\n\n"
               << "If no paths are given, searches the current directory for tests.\n";
 }
@@ -233,6 +241,7 @@ static void print_usage(const char* prog) {
 int main(int argc, char* argv[]) {
     std::string cli_path;
     std::string format = "tap";
+    bool quiet = false;
     std::vector<std::string> raw_paths;
 
     /// Helper: append a dir to cli_path using the platform-native separator.
@@ -253,6 +262,7 @@ int main(int argc, char* argv[]) {
             if (i + 1 >= argc) { std::cerr << "error: --path requires a value\n"; return 1; }
             append_to_cli_path(argv[++i]); continue;
         }
+        if (arg == "--quiet" || arg == "-q") { quiet = true; continue; }
         if (arg == "--format") {
             if (i + 1 >= argc) { std::cerr << "error: --format requires a value\n"; return 1; }
             format = argv[++i];
@@ -298,7 +308,17 @@ int main(int argc, char* argv[]) {
     std::vector<FileResult> file_results;
     file_results.reserve(test_files.size());
 
+    const auto suite_begin = std::chrono::steady_clock::now();
+    const std::size_t file_count = test_files.size();
+    std::size_t file_index = 0;
     for (const auto& test_file : test_files) {
+        ++file_index;
+        const auto file_begin = std::chrono::steady_clock::now();
+        if (!quiet) {
+            std::fprintf(stderr, "[%3zu/%zu] %s ...\n", file_index, file_count,
+                         test_file.filename().string().c_str());
+            std::fflush(stderr);
+        }
         const std::size_t heap_bytes =
             eta::session::Driver::parse_heap_env_var("ETA_HEAP_SOFT_LIMIT");
 
@@ -318,6 +338,31 @@ int main(int argc, char* argv[]) {
         }
 
         file_results.push_back({ test_file, sp->get_string(), ok });
+
+        if (!quiet) {
+            /// Count the file's own TAP lines: "ok N" and "not ok N".
+            int passed = 0, failed = 0;
+            std::istringstream lines(file_results.back().tap_output);
+            std::string line;
+            while (std::getline(lines, line)) {
+                if (line.rfind("not ok ", 0) == 0) ++failed;
+                else if (line.rfind("ok ", 0) == 0) ++passed;
+            }
+            using secs = std::chrono::duration<double>;
+            const double took = secs(std::chrono::steady_clock::now() - file_begin).count();
+            const double total = secs(std::chrono::steady_clock::now() - suite_begin).count();
+            if (!ok) {
+                std::fprintf(stderr, "[%3zu/%zu] %s: LOAD ERROR (%.1f s)\n", file_index, file_count,
+                             test_file.filename().string().c_str(), took);
+            } else {
+                std::fprintf(stderr, "[%3zu/%zu] %s: %d passed%s%s (%.1f s; %.0f s so far)\n",
+                             file_index, file_count, test_file.filename().string().c_str(), passed,
+                             failed > 0 ? ", FAILED " : "",
+                             failed > 0 ? std::to_string(failed).c_str() : "",
+                             took, total);
+            }
+            std::fflush(stderr);
+        }
     }
 
 

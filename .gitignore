@@ -94,3 +94,6 @@ eta/qa/fuzz/corpus/*
 packages/stdlib/native/ui/web/
 
 .claude/settings.local.json
+
+# Private plans and notes, kept out of the repository
+docs/private/

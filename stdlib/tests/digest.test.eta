@@ -13,13 +13,19 @@
           (make-test
             "SHA-256 of the empty string and of \"abc\" (FIPS 180-2)"
             (lambda ()
-              (assert-equal "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" (digest:sha256 ""))
-              (assert-equal "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" (digest:sha256 "abc"))))
+              (assert-equal
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                (digest:sha256 ""))
+              (assert-equal
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                (digest:sha256 "abc"))))
           (make-test
             "a non-ASCII string is hashed as UTF-8"
             (lambda ()
               ;; hashlib.sha256("é".encode("utf-8"))
-              (assert-equal "4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c" (digest:sha256 "é"))))
+              (assert-equal
+                "4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c"
+                (digest:sha256 "é"))))
           (make-test
             "a missing file gives #f"
             (lambda () (assert-false (digest:sha256-file "no-such-file-for-digest-test.bin"))))

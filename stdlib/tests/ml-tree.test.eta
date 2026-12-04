@@ -1,5 +1,6 @@
 ;;; stdlib/tests/ml-tree.test.eta -- Tests for std.ml.tree and std.ml.forest
 
+;; eta-lint:disable-file=ETA501
 (module ml.tree.tests
   (import std.test std.core std.collections std.ml.tree std.ml.forest)
   (begin
@@ -171,7 +172,7 @@
                      (yte (cadr test))
                      (single (tree:fit xtr ytr 'min-leaf 1 'max-depth 18 'seed 31))
                      (rf
-                       (forest:fit
+                       (forest:fit-parallel
                          xtr
                          ytr
                          'n-trees
@@ -189,6 +190,16 @@
                      (mse-tree (mse yte (tree:predict single xte)))
                      (mse-rf (mse yte (forest:predict rf xte))))
                 (assert-true (< mse-rf mse-tree)))))
+          (make-test
+            "forest:fit-parallel fits the same forest as forest:fit, on actors"
+            (lambda ()
+              (let* ((train (make-noisy-train-data 60 5)) (x (car train)) (y (cadr train)))
+                (assert-equal
+                  (forest:fit x y 'n-trees 6 'max-depth 4 'seed 3)
+                  (forest:fit-parallel x y 'n-trees 6 'max-depth 4 'seed 3 'workers 3))
+                (assert-equal
+                  (forest:fit x y 'n-trees 3 'seed 9)
+                  (forest:fit-parallel x y 'n-trees 3 'seed 9 'workers 1)))))
           (make-test
             "RF learner-spec follows the regressor protocol"
             (lambda ()

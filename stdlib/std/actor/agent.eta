@@ -25,13 +25,7 @@
 
 (module std.actor.agent
   (import std.actor std.actor.node)
-  (export agent:name
-    agent:serve
-    agent:main
-    agent:handle
-    agent:parse-arguments
-    agent:ping
-    spawn-on)
+  (export agent:name agent:serve agent:main agent:handle agent:parse-arguments agent:ping spawn-on)
   (begin
 
     (define agent:name 'eta_node_agent)
@@ -42,17 +36,17 @@
       (vector-set! %counter 0 (+ 1 (vector-ref %counter 0)))
       (vector-ref %counter 0))
 
-    (defun %describe (e)
-      (let ((out (open-output-string))) (display e out) (get-output-string out)))
+    (defun %describe (e) (let ((out (open-output-string))) (display e out) (get-output-string out)))
 
     (defun %spawn-entry (entries entry args)
       (let ((found (assq entry entries)))
         (cond ((not found)
-               (cons #f (string-append "no entry point '" (%describe entry) "' on node " (node-name))))
+               (cons
+                 #f
+                 (string-append "no entry point '" (%describe entry) "' on node " (node-name))))
           ((not (or (null? args) (pair? args))) (cons #f "spawn-request args must be a list"))
           (else
-            (let* ((proc (cdr found))
-                   (r (catch (cons '%ok (spawn (lambda () (apply proc args)))))))
+            (let* ((proc (cdr found)) (r (catch (cons '%ok (spawn (lambda () (apply proc args)))))))
               (if (and (pair? r) (eq? (car r) '%ok) (pid? (cdr r)))
                 (cons #t (cdr r))
                 (cons #f (string-append "spawn failed: " (%describe r)))))))))
@@ -70,8 +64,11 @@
                     (ref (list-ref msg 2))
                     (result (%spawn-entry entries (list-ref msg 3) (list-ref msg 4))))
                (when (pid? reply-to)
-                 (send reply-to
-                   (if (car result) (list 'spawned ref (cdr result)) (list 'spawn-error ref (cdr result)))))
+                 (send
+                   reply-to
+                   (if (car result)
+                     (list 'spawned ref (cdr result))
+                     (list 'spawn-error ref (cdr result)))))
                'handled))
         ((and (pair? msg) (eq? (car msg) 'ping) (= (length msg) 3))
          (when (pid? (list-ref msg 1))
@@ -90,10 +87,13 @@
     ;;@example
     ;; (agent:serve (list (cons 'score score)) 'parent "main")
     (defun agent:serve (entries . opts)
-      (let ((parent (let loop ((o opts))
-                      (cond ((or (null? o) (null? (cdr o))) #f)
-                        ((eq? (car o) 'parent) (car (cdr o)))
-                        (else (loop (cdr (cdr o))))))))
+      (let ((parent
+              (let
+                loop
+                ((o opts))
+                (cond ((or (null? o) (null? (cdr o))) #f)
+                  ((eq? (car o) 'parent) (car (cdr o)))
+                  (else (loop (cdr (cdr o))))))))
         (unless (register agent:name (self))
           (error "agent:serve: the name eta_node_agent is already registered on this node"))
         (%serve-loop entries parent)))
@@ -101,14 +101,17 @@
     (defun %serve-loop (entries parent)
       (begin
         (when parent (monitor-node parent))
-        (let loop ()
+        (let
+          loop
+          ()
           (let ((msg (receive-after 'wait)))
             (cond ((eq? (agent:handle entries msg) 'stop) (unregister agent:name) 'stopped)
-              ((and parent
-                    (pair? msg)
-                    (eq? (car msg) 'nodedown)
-                    (>= (length msg) 3)
-                    (equal? (list-ref msg 2) parent))
+              ((and
+                 parent
+                 (pair? msg)
+                 (eq? (car msg) 'nodedown)
+                 (>= (length msg) 3)
+                 (equal? (list-ref msg 2) parent))
                (unregister agent:name)
                'parent-down)
               (else (loop)))))))
@@ -122,30 +125,34 @@
     ;;@example
     ;; (agent:parse-arguments '("--name" "w1" "--listen" "tcp://127.0.0.1:0"))
     (defun agent:parse-arguments (args)
-      (let loop ((a args) (acc '()))
+      (let
+        loop
+        ((a args) (acc '()))
         (cond ((null? a) (reverse acc))
           ((equal? (car a) "--insecure") (loop (cdr a) (cons (cons 'insecure #t) acc)))
           ((null? (cdr a)) (error "agent: flag needs a value" (car a)))
           (else
-            (let ((key (cond ((equal? (car a) "--name") 'name)
-                         ((equal? (car a) "--listen") 'listen)
-                         ((equal? (car a) "--connect") 'connect)
-                         ((equal? (car a) "--cookie") 'cookie)
-                         ((equal? (car a) "--cookie-file") 'cookie-file)
-                         ((equal? (car a) "--ready-file") 'ready-file)
-                         ((equal? (car a) "--parent") 'parent)
-                         ((equal? (car a) "--fingerprint") 'fingerprint)
-                         ((equal? (car a) "--tick-ms") 'tick-ms)
-                         (else (error "agent: unknown flag" (car a))))))
-              (loop (cdr (cdr a))
-                (cons (cons key (if (eq? key 'tick-ms) (string->number (car (cdr a))) (car (cdr a)))) acc)))))))
+            (let ((key
+                    (cond ((equal? (car a) "--name") 'name)
+                      ((equal? (car a) "--listen") 'listen)
+                      ((equal? (car a) "--connect") 'connect)
+                      ((equal? (car a) "--cookie") 'cookie)
+                      ((equal? (car a) "--cookie-file") 'cookie-file)
+                      ((equal? (car a) "--ready-file") 'ready-file)
+                      ((equal? (car a) "--parent") 'parent)
+                      ((equal? (car a) "--fingerprint") 'fingerprint)
+                      ((equal? (car a) "--tick-ms") 'tick-ms)
+                      (else (error "agent: unknown flag" (car a))))))
+              (loop
+                (cdr (cdr a))
+                (cons
+                  (cons key (if (eq? key 'tick-ms) (string->number (car (cdr a))) (car (cdr a))))
+                  acc)))))))
 
     (defun %opt (alist key) (let ((p (assq key alist))) (and p (cdr p))))
 
     (defun %write-file (path text)
-      (let ((port (open-output-file path)))
-        (write-string text port)
-        (close-port port)))
+      (let ((port (open-output-file path))) (write-string text port) (close-port port)))
 
     ;;@doc (agent:main entries args)
     ;;@category Actor
@@ -159,17 +166,23 @@
     (defun agent:main (entries args)
       (let* ((o (agent:parse-arguments args))
              (name (or (%opt o 'name) (error "agent: --name is required")))
-             (cookie (or (%opt o 'cookie)
-                         (and (%opt o 'cookie-file) (read-cookie-file (%opt o 'cookie-file)))
-                         (error "agent: --cookie or --cookie-file is required")))
-             (settings (append
-                         (list 'name name 'cookie cookie)
-                         (if (%opt o 'fingerprint) (list 'fingerprint (%opt o 'fingerprint)) '())
-                         (if (%opt o 'tick-ms) (list 'tick-ms (%opt o 'tick-ms)) '())
-                         (if (%opt o 'insecure) (list 'insecure #t) '())))
-             (bound (and (%opt o 'listen)
-                         (or (apply node-listen (%opt o 'listen) settings)
-                             (error "agent: cannot listen on" (%opt o 'listen))))))
+             (cookie
+               (or
+                 (%opt o 'cookie)
+                 (and (%opt o 'cookie-file) (read-cookie-file (%opt o 'cookie-file)))
+                 (error "agent: --cookie or --cookie-file is required")))
+             (settings
+               (append
+                 (list 'name name 'cookie cookie)
+                 (if (%opt o 'fingerprint) (list 'fingerprint (%opt o 'fingerprint)) '())
+                 (if (%opt o 'tick-ms) (list 'tick-ms (%opt o 'tick-ms)) '())
+                 (if (%opt o 'insecure) (list 'insecure #t) '())))
+             (bound
+               (and
+                 (%opt o 'listen)
+                 (or
+                   (apply node-listen (%opt o 'listen) settings)
+                   (error "agent: cannot listen on" (%opt o 'listen))))))
         (when (%opt o 'connect)
           (unless (apply node-connect (%opt o 'connect) (if bound '() settings))
             (error "agent: cannot connect to" (%opt o 'connect))))
@@ -184,10 +197,11 @@
 
     (defun %reply-to? (ref)
       (lambda (m)
-        (and (pair? m)
-             (or (eq? (car m) 'spawned) (eq? (car m) 'spawn-error) (eq? (car m) 'pong))
-             (pair? (cdr m))
-             (equal? (car (cdr m)) ref))))
+        (and
+          (pair? m)
+          (or (eq? (car m) 'spawned) (eq? (car m) 'spawn-error) (eq? (car m) 'pong))
+          (pair? (cdr m))
+          (equal? (car (cdr m)) ref))))
 
     ;;@doc (spawn-on node entry args [timeout-ms])
     ;;@category Actor
@@ -201,7 +215,8 @@
     (defun spawn-on (node entry args . rest)
       (let* ((timeout (if (null? rest) 5000 (car rest)))
              (ref (%next-ref))
-             (status (send/checked (cons agent:name node) (list 'spawn-request (self) ref entry args))))
+             (status
+               (send/checked (cons agent:name node) (list 'spawn-request (self) ref entry args))))
         (unless (eq? status 'ok)
           (error (string-append "spawn-on: cannot reach agent on node " (%describe node)) status))
         (let ((reply (receive-match (%reply-to? ref) timeout)))
@@ -219,6 +234,7 @@
     ;; (agent:ping "worker-1")
     (defun agent:ping (node . rest)
       (let* ((timeout (if (null? rest) 2000 (car rest))) (ref (%next-ref)))
-        (and (eq? (send/checked (cons agent:name node) (list 'ping (self) ref)) 'ok)
-             (let ((reply (receive-match (%reply-to? ref) timeout)))
-               (and reply (eq? (car reply) 'pong) (list-ref reply 3))))))))
+        (and
+          (eq? (send/checked (cons agent:name node) (list 'ping (self) ref)) 'ok)
+          (let ((reply (receive-match (%reply-to? ref) timeout)))
+            (and reply (eq? (car reply) 'pong) (list-ref reply 3))))))))

@@ -740,7 +740,7 @@ loadable sidecar, the Eta smoke tests are green, and
 > §12 Q4). This section stays as the design if HiGHS is added later,
 > for a tighter gap at scale or the portfolio-level problem.
 
-The [verified WWR bound plan](xva_wwr_verified_bound.md) is the first
+The verified WWR bound plan is the first
 consumer that needs HiGHS at scale and needs its **duals**, not just
 its objective. This section adds what that requires. It is delivered
 as milestone **M2b** (§13.7), between M2 and M3, so the WWR work does

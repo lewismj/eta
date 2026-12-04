@@ -199,6 +199,62 @@
         (let ((c (string-ref s i)))
           (or (eqv? c #\space) (eqv? c #\newline) (eqv? c #\return) (eqv? c #\))))))
 
+    ;; Every definition in `s`, in one pass over its lines: a hash map from
+    ;; name to the index of the `(` that opens it. A definition is a line
+    ;; whose first non-blank text is (defun name, (define name or
+    ;; (define (name, the name ending at a delimiter; when a name has
+    ;; several, defun wins over define over (define (, then the first line
+    ;; (as %ui-find-definition chooses).
+    (defun %ui-definition-index (s)
+      (let ((n (string-length s)) (index (vector (hash-map))))
+        (let
+          line
+          ((ls 0))
+          (if (>= ls n)
+            (vector-ref index 0)
+            (let* ((le (%ui-line-end s ls)) (j (%ui-first-nonblank s ls le)))
+              (when (and j (eqv? (string-ref s j) #\())
+                (let* ((kind
+                         (cond ((%ui-prefix-at? s "(defun " j le) 0)
+                           ((%ui-prefix-at? s "(define (" j le) 2)
+                           ((%ui-prefix-at? s "(define " j le) 1)
+                           (else #f)))
+                       (from (and kind (+ j (if (= kind 0) 7 (if (= kind 2) 9 8)))))
+                       (to (and kind (%ui-name-stop s from le))))
+                  (when (and kind (> to from))
+                    (let* ((name (substring s from to))
+                           (seen (hash-map-ref (vector-ref index 0) name #f)))
+                      (when (or (not seen) (< kind (car seen)))
+                        (vector-set!
+                          index
+                          0
+                          (hash-map-assoc (vector-ref index 0) name (cons kind j))))))))
+              (line (+ le 1)))))))
+
+    ;; Whether `pat` is at index `i` of `s`, within [i, end).
+    (defun %ui-prefix-at? (s pat i end)
+      (and (<= (+ i (string-length pat)) end) (%ui-match-at? s pat i)))
+
+    ;; Index of the delimiter ending a name that starts at `i` (or `end`).
+    (defun %ui-name-stop (s i end)
+      (let loop ((j i)) (if (or (>= j end) (%ui-name-end? s j)) j (loop (+ j 1)))))
+
+    ;; Each file's text and definition index, read once: path -> (stamp
+    ;; text . index), reread when the file's time or size changes.
+    (define %ui-source-cache (vector (hash-map)))
+
+    (defun %ui-source-entry (path)
+      (let* ((stamp (list (file-modification-time path) (file-size path)))
+             (hit (hash-map-ref (vector-ref %ui-source-cache 0) path #f)))
+        (if (and hit (equal? (car hit) stamp))
+          (cdr hit)
+          (let* ((text (%ui-read-file path)) (entry (cons text (%ui-definition-index text))))
+            (vector-set!
+              %ui-source-cache
+              0
+              (hash-map-assoc (vector-ref %ui-source-cache 0) path (cons stamp entry)))
+            entry))))
+
     ;; Index of the `(` opening the top-level definition of `name`, or #f:
     ;; the first line that starts with (defun name, (define name or
     ;; (define (name, followed by a delimiter.
@@ -287,10 +343,13 @@
     (defun ui:source (path . names)
       (if (not (file-exists? path))
         '()
-        (let ((text (%ui-read-file path)) (file (%ui-basename path)))
+        (let* ((entry (%ui-source-entry path))
+               (text (car entry))
+               (index (cdr entry))
+               (file (%ui-basename path)))
           (map
             (lambda (name)
-              (let ((p (%ui-find-definition text name)))
+              (let ((p (let ((hit (hash-map-ref index name #f))) (and hit (cdr hit)))))
                 (unless p (error "ui:source: no top-level definition in file" name path))
                 (let* ((ls (%ui-line-start text p)) (start (%ui-comment-start text ls)))
                   (hash-map
