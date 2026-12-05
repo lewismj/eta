@@ -49,11 +49,11 @@ struct DatasetModel {
 struct BoosterStorage {
     BoosterHandle handle{nullptr};
     std::shared_ptr<DatasetStorage> training_data{};
-    /// Parameters for prediction: the booster's own thread count, if it
-    /// set one. LightGBM applies a predict call's num_threads to OpenMP
-    /// globally, so predicting with the default would undo a booster's
-    /// num_threads=1 for the training rounds that follow.
-    std::string predict_parameters{};
+    /// The booster's LightGBM verbosity (-1 quiet, 0 warnings, 1 info, 2
+    /// debug). LightGBM keeps its log level per OS thread and an actor
+    /// can run on any of the scheduler's threads, so it is set again
+    /// before each call.
+    int verbosity{-1};
 
     BoosterStorage() = default;
     BoosterStorage(const BoosterStorage&) = delete;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(eta VERSION 0.3.1 LANGUAGES C CXX)
+project(eta VERSION 0.3.2 LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 23)

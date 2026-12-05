@@ -4,6 +4,24 @@
 
 ---
 
+## 0.3.2 (2026-12-05)
+
+### Fixed
+
+- `ml.lightgbm` with several actors training at once: LightGBM's thread
+  count is one setting for the whole process, and building a dataset or
+  predicting reset it to OpenMP's default, so other actors' boosters
+  warned "num_threads changed during training" every round, resized
+  their buffers and could run a round with more threads than they were
+  sized for. Every call now passes one thread count: the last
+  `'num-threads` a booster was created with.
+- `ml.lightgbm` keeps a booster's `'verbosity` (quiet by default) when an
+  actor moves to another scheduler thread; LightGBM keeps its log level
+  per thread, so warnings such as "No further splits with positive gain"
+  were printed.
+
+---
+
 ## 0.3.1 (2026-12-05)
 
 ### Added

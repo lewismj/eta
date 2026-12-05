@@ -1,6 +1,8 @@
 #include "eta/lightgbm/lightgbm_model.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -9,8 +11,14 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <span>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#if defined(ETA_LIGHTGBM_STATIC)
+#include <LightGBM/utils/log.h>
+#endif
 
 namespace eta::lightgbm_sidecar {
 
@@ -31,12 +39,12 @@ namespace {
     return std::unexpected(last_error(context));
 }
 
-/// "num_threads=N" when the parameter text sets the thread count (under
-/// any of LightGBM's aliases, the last one winning), else "".
-[[nodiscard]] std::string thread_parameters(const std::string_view parameters) {
-    static constexpr std::string_view kAliases[] = {
-        "num_threads", "num_thread", "nthread", "nthreads", "n_jobs"};
-    std::string found;
+/// The value parameter text gives under any of `aliases` (the last one
+/// winning), if any.
+[[nodiscard]] std::optional<std::string> parameter_value(
+    const std::string_view parameters,
+    const std::span<const std::string_view> aliases) {
+    std::optional<std::string> found;
     std::size_t pos = 0;
     while (pos < parameters.size()) {
         const auto end = std::min(parameters.find(' ', pos), parameters.size());
@@ -44,13 +52,60 @@ namespace {
         const auto eq = token.find('=');
         if (eq != std::string_view::npos) {
             const auto key = token.substr(0, eq);
-            for (const auto alias : kAliases) {
-                if (key == alias) found = "num_threads=" + std::string(token.substr(eq + 1));
+            for (const auto alias : aliases) {
+                if (key == alias) found = std::string(token.substr(eq + 1));
             }
         }
         pos = end + 1;
     }
     return found;
+}
+
+[[nodiscard]] std::optional<int> parameter_int(
+    const std::string_view parameters,
+    const std::span<const std::string_view> aliases) {
+    auto text = parameter_value(parameters, aliases);
+    if (!text) return std::nullopt;
+    int value = 0;
+    const auto* first = text->data();
+    const auto* last = first + text->size();
+    auto [ptr, ec] = std::from_chars(first, last, value);
+    if (ec != std::errc{} || ptr != last) return std::nullopt;
+    return value;
+}
+
+constexpr std::array<std::string_view, 5> kThreadAliases = {
+    "num_threads", "num_thread", "nthread", "nthreads", "n_jobs"};
+constexpr std::array<std::string_view, 2> kVerbosityAliases = {"verbosity", "verbose"};
+
+/// LightGBM's thread count is one setting for the whole process (OpenMP):
+/// every C API call that takes parameters sets it, to OpenMP's default when
+/// they name none, and a tree learner that finds it changed between rounds
+/// warns ("num_threads changed during training") and resizes its buffers.
+/// Spawned actors share the process, so every call the sidecar makes
+/// passes the same count: the last one a booster was created with (0,
+/// OpenMP's default, until then).
+std::atomic<int> g_num_threads{0};
+
+[[nodiscard]] std::string thread_parameter() {
+    return "num_threads=" + std::to_string(g_num_threads.load());
+}
+
+/// LightGBM keeps its log level per OS thread, set when parameters name a
+/// verbosity; an actor may run on any of the scheduler's threads, so the
+/// booster's level is set again before each call that can log.
+void apply_log_level(const int verbosity) {
+#if defined(ETA_LIGHTGBM_STATIC)
+    using LightGBM::Log;
+    using LightGBM::LogLevel;
+    Log::ResetLogLevel(
+        verbosity < 0 ? LogLevel::Fatal
+        : verbosity == 0 ? LogLevel::Warning
+        : verbosity == 1 ? LogLevel::Info
+                         : LogLevel::Debug);
+#else
+    (void)verbosity;
+#endif
 }
 
 /// Datasets are built so that booster parameters (min_data_in_leaf in
@@ -368,7 +423,7 @@ std::expected<DatasetModel, std::string> make_dataset_from_lists(
             storage->row_count,
             storage->feature_count,
             1,
-            kDatasetParameters,
+            (std::string(kDatasetParameters) + " " + thread_parameter()).c_str(),
             nullptr,
             &storage->handle),
         "lgbm: failed to create dataset from matrix");
@@ -483,12 +538,20 @@ std::expected<BoosterModel, std::string> make_booster(
         return std::unexpected(std::string("lgbm: dataset handle is invalid"));
     }
 
+    std::string text(parameters);
+    if (parameter_value(text, kThreadAliases)) {
+        if (auto threads = parameter_int(text, kThreadAliases)) g_num_threads.store(*threads);
+    } else {
+        text += " " + thread_parameter();
+    }
+
     auto storage = std::make_shared<BoosterStorage>();
+    storage->verbosity = parameter_int(text, kVerbosityAliases).value_or(1);
+    apply_log_level(storage->verbosity);
     auto create = check_status(
-        LGBM_BoosterCreate(dataset.storage->handle, std::string(parameters).c_str(), &storage->handle),
+        LGBM_BoosterCreate(dataset.storage->handle, text.c_str(), &storage->handle),
         "lgbm: failed to create booster");
     if (!create) return std::unexpected(create.error());
-    storage->predict_parameters = thread_parameters(parameters);
 
     storage->training_data = dataset.storage;
     return BoosterModel{.storage = std::move(storage)};
@@ -504,6 +567,7 @@ std::expected<void, std::string> train_one_round(
         return std::unexpected(std::string("lgbm: dataset handle is invalid"));
     }
 
+    apply_log_level(booster.storage->verbosity);
     if (!booster.storage->training_data
         || booster.storage->training_data->handle != dataset.storage->handle) {
         auto reset = check_status(
@@ -539,9 +603,10 @@ std::expected<PredictBatch, std::string> predict_batch(
     auto width_ok = check_feature_width(booster.storage->handle, feature_count);
     if (!width_ok) return std::unexpected(width_ok.error());
 
+    apply_log_level(booster.storage->verbosity);
     auto outputs = predict_for_matrix(
         booster.storage->handle,
-        booster.storage->predict_parameters,
+        thread_parameter(),
         matrix,
         row_count,
         feature_count,
@@ -608,9 +673,10 @@ std::expected<double, std::string> eval_score(
         ndcg_k = *k;
     }
 
+    apply_log_level(booster.storage->verbosity);
     auto outputs = predict_for_matrix(
         booster.storage->handle,
-        booster.storage->predict_parameters,
+        thread_parameter(),
         dataset.storage->features,
         dataset.storage->row_count,
         dataset.storage->feature_count,

@@ -87,6 +87,10 @@
     ;; defaults are objective=regression, num_leaves=8, min_data_in_leaf=1,
     ;; verbosity=-1; for ranking pass `'objective 'lambdarank` with integer
     ;; relevance labels (0..30 unless `'label-gain` is given) and groups.
+    ;; LightGBM's thread count is one setting for the whole process: the
+    ;; last `'num-threads` given to any booster applies to every dataset,
+    ;; booster and prediction after it. When actors train in parallel, give
+    ;; every booster the same count (1 for one model per actor).
     ;;@example
     ;; (booster-create ds 'learning-rate 0.05 'num-leaves 31
     ;;                    'min-data-in-leaf 20 'feature-fraction 0.8

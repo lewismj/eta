@@ -119,6 +119,11 @@ set_target_properties(eta_lightgbm PROPERTIES
 target_compile_definitions(eta_lightgbm PRIVATE
     ETA_NATIVE_EXPORT_SYMBOLS=1
 )
+# LightGBM built from source is linked in statically, so the sidecar can set
+# LightGBM's (per-thread) log level itself before each call.
+if(ETA_LIGHTGBM_LIBRARY_TARGET STREQUAL "_lightgbm")
+    target_compile_definitions(eta_lightgbm PRIVATE ETA_LIGHTGBM_STATIC=1)
+endif()
 target_include_directories(eta_lightgbm PRIVATE
     ${ETA_CORE_SRC_DIR}
     ${ETA_LIGHTGBM_INCLUDE_DIR}
@@ -149,6 +154,9 @@ if(ETA_LIGHTGBM_ENABLE_TESTS)
     target_link_libraries(eta_lightgbm_unit_tests PRIVATE
         ${ETA_LIGHTGBM_LIBRARY_TARGET}
     )
+    if(ETA_LIGHTGBM_LIBRARY_TARGET STREQUAL "_lightgbm")
+        target_compile_definitions(eta_lightgbm_unit_tests PRIVATE ETA_LIGHTGBM_STATIC=1)
+    endif()
     add_test(NAME eta_lightgbm_unit_tests COMMAND eta_lightgbm_unit_tests)
 
     if(ETA_LIGHTGBM_ENABLE_ETA_TESTS)
