@@ -25,7 +25,7 @@ primitives = [
 [[native.targets]]
 triple = "x86_64-pc-windows-msvc"
 artifact = "libs/amd64/eta_duckdb.dll"
-sha256 = "7e7b1e017061db5ebe66cdc397281bbf4e04728c95987b51f8d4d0a76eeceab1"
+sha256 = "9e1c03387900d4b771c7e679323498682d87f8cfe2ba27615001b36693f39dbc"
 
 [[native.targets]]
 triple = "x86_64-unknown-linux-gnu"
