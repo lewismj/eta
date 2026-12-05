@@ -19,8 +19,10 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -56,7 +58,16 @@ struct NativeRuntime {
     Heap* heap{nullptr};
 };
 
-NativeRuntime g_runtime{};
+/// The runtime (heap, intern table, object allocator) of the call in
+/// progress on this thread. Each runtime that binds the sidecar (the main VM
+/// and every spawned actor's VM, each with its own heap) gets its own
+/// primitives, which set this around the call.
+thread_local const NativeRuntime* t_runtime = nullptr;
+const NativeRuntime k_no_runtime{};
+
+[[nodiscard]] const NativeRuntime& rt() {
+    return t_runtime != nullptr ? *t_runtime : k_no_runtime;
+}
 
 extern "C" void dataset_destroy(void* user_data) {
     delete static_cast<DatasetModel*>(user_data);
@@ -102,21 +113,21 @@ constexpr EtaNativeObjectVTable kBoosterVTable{
 
 template <typename Payload>
 [[nodiscard]] Payload* get_payload(const LispVal value, const EtaNativeObjectVTable* vtable) {
-    if (g_runtime.runtime_context == nullptr || g_runtime.get_native_object == nullptr) {
+    if (rt().runtime_context == nullptr || rt().get_native_object == nullptr) {
         return nullptr;
     }
     return static_cast<Payload*>(
-        g_runtime.get_native_object(g_runtime.runtime_context, value, vtable));
+        rt().get_native_object(rt().runtime_context, value, vtable));
 }
 
 [[nodiscard]] PrimitiveResult alloc_payload(const EtaNativeObjectVTable* vtable, void* payload_ptr) {
-    if (g_runtime.runtime_context == nullptr || g_runtime.alloc_native_object == nullptr) {
+    if (rt().runtime_context == nullptr || rt().alloc_native_object == nullptr) {
         return std::unexpected(internal_error("lgbm: native-object allocator unavailable"));
     }
 
     std::uint64_t raw_value = 0;
-    const int status = g_runtime.alloc_native_object(
-        g_runtime.runtime_context,
+    const int status = rt().alloc_native_object(
+        rt().runtime_context,
         vtable,
         payload_ptr,
         &raw_value);
@@ -185,11 +196,11 @@ template <typename Payload>
             std::string(who) + ": " + what + " must be a string"));
     }
 
-    if (g_runtime.intern_table == nullptr) {
+    if (rt().intern_table == nullptr) {
         return std::unexpected(internal_error("lgbm: runtime intern table unavailable"));
     }
 
-    auto path = eta::runtime::StringView::try_from(value, *g_runtime.intern_table);
+    auto path = eta::runtime::StringView::try_from(value, *rt().intern_table);
     if (!path) {
         return std::unexpected(internal_error(
             std::string(who) + ": failed to decode string path"));
@@ -208,14 +219,14 @@ template <typename Payload>
     const char* what) {
     std::vector<LispVal> out;
     if (value == Nil) return out;
-    if (g_runtime.heap == nullptr) {
+    if (rt().heap == nullptr) {
         return std::unexpected(internal_error("lgbm: runtime heap unavailable"));
     }
     if (!is_boxed(value) || tag(value) != Tag::HeapObject) {
         return std::unexpected(type_error(
             std::string(who) + ": " + what + " must be a list or vector"));
     }
-    if (auto* vec = g_runtime.heap->try_get_as<ObjectKind::Vector, eta::runtime::types::Vector>(
+    if (auto* vec = rt().heap->try_get_as<ObjectKind::Vector, eta::runtime::types::Vector>(
             payload(value))) {
         out = vec->elements;
         return out;
@@ -223,7 +234,7 @@ template <typename Payload>
     LispVal cur = value;
     while (cur != Nil) {
         auto* cons = (is_boxed(cur) && tag(cur) == Tag::HeapObject)
-            ? g_runtime.heap->try_get_as<ObjectKind::Cons, eta::runtime::types::Cons>(payload(cur))
+            ? rt().heap->try_get_as<ObjectKind::Cons, eta::runtime::types::Cons>(payload(cur))
             : nullptr;
         if (cons == nullptr) {
             return std::unexpected(type_error(
@@ -300,14 +311,14 @@ struct DecodedMatrix {
 
 /// The text of a symbol or string, or nullopt for any other value.
 [[nodiscard]] std::optional<std::string> symbol_or_string_text(const LispVal value) {
-    if (!is_boxed(value) || g_runtime.intern_table == nullptr) return std::nullopt;
+    if (!is_boxed(value) || rt().intern_table == nullptr) return std::nullopt;
     if (tag(value) == Tag::Symbol) {
-        auto interned = g_runtime.intern_table->get_string(payload(value));
+        auto interned = rt().intern_table->get_string(payload(value));
         if (!interned) return std::nullopt;
         return std::string(*interned);
     }
     if (tag(value) == Tag::String) {
-        auto text = eta::runtime::StringView::try_from(value, *g_runtime.intern_table);
+        auto text = eta::runtime::StringView::try_from(value, *rt().intern_table);
         if (!text) return std::nullopt;
         return std::string(text->view());
     }
@@ -401,14 +412,14 @@ decode_options(const PrimitiveArgs args, const std::size_t first, const char* wh
         if (!boxed) return std::unexpected(RuntimeError{boxed.error()});
         elems.push_back(*boxed);
     }
-    auto vec = eta::runtime::memory::factory::make_vector(*g_runtime.heap, std::move(elems));
+    auto vec = eta::runtime::memory::factory::make_vector(*rt().heap, std::move(elems));
     if (!vec) return std::unexpected(vec.error());
     return *vec;
 }
 
 /// A vector of row vectors, the matrix shape std.linalg uses.
 [[nodiscard]] PrimitiveResult make_row_matrix(const PredictBatch& batch) {
-    auto roots = g_runtime.heap->make_external_root_frame();
+    auto roots = rt().heap->make_external_root_frame();
     std::vector<LispVal> rows;
     rows.reserve(static_cast<std::size_t>(batch.rows));
     const auto width = static_cast<std::size_t>(batch.width);
@@ -418,7 +429,7 @@ decode_options(const PrimitiveArgs args, const std::size_t first, const char* wh
         roots.push(*row);
         rows.push_back(*row);
     }
-    auto vec = eta::runtime::memory::factory::make_vector(*g_runtime.heap, std::move(rows));
+    auto vec = eta::runtime::memory::factory::make_vector(*rt().heap, std::move(rows));
     if (!vec) return std::unexpected(vec.error());
     return *vec;
 }
@@ -862,20 +873,40 @@ PrimitiveResult primitive_current_iteration(const PrimitiveArgs args) {
     return encode_fixnum(*iteration);
 }
 
-PrimitiveFunc g_dataset_from_list = primitive_dataset_from_list;
-PrimitiveFunc g_dataset_from_rows = primitive_dataset_from_rows;
-PrimitiveFunc g_dataset_set_group = primitive_dataset_set_group;
-PrimitiveFunc g_predict_batch = primitive_predict_batch;
-PrimitiveFunc g_predict_contrib = primitive_predict_contrib;
-PrimitiveFunc g_current_iteration = primitive_current_iteration;
-PrimitiveFunc g_booster_create = primitive_booster_create;
-PrimitiveFunc g_train = primitive_train;
-PrimitiveFunc g_predict = primitive_predict;
-PrimitiveFunc g_save = primitive_save;
-PrimitiveFunc g_load = primitive_load;
-PrimitiveFunc g_eval = primitive_eval;
-PrimitiveFunc g_num_trees = primitive_num_trees;
-PrimitiveFunc g_feature_importance = primitive_feature_importance;
+/// One runtime's primitives: each call runs with that runtime's binding.
+struct BoundPrimitives {
+    NativeRuntime runtime;
+    PrimitiveFunc dataset_from_list;
+    PrimitiveFunc dataset_from_rows;
+    PrimitiveFunc dataset_set_group;
+    PrimitiveFunc predict_batch;
+    PrimitiveFunc predict_contrib;
+    PrimitiveFunc current_iteration;
+    PrimitiveFunc booster_create;
+    PrimitiveFunc train;
+    PrimitiveFunc predict;
+    PrimitiveFunc save;
+    PrimitiveFunc load;
+    PrimitiveFunc eval;
+    PrimitiveFunc num_trees;
+    PrimitiveFunc feature_importance;
+};
+
+/// Keyed by runtime context. The host copies each callable when it is
+/// registered, so a batch only has to outlive registration; a later runtime
+/// at the same address (an actor VM that has since exited) replaces it.
+std::mutex g_bound_mutex;
+std::unordered_map<const void*, std::unique_ptr<BoundPrimitives>> g_bound;
+
+[[nodiscard]] PrimitiveFunc bind_to(const NativeRuntime* runtime, PrimitiveResult (*fn)(PrimitiveArgs)) {
+    return [runtime, fn](const PrimitiveArgs args) -> PrimitiveResult {
+        const NativeRuntime* saved = t_runtime;
+        t_runtime = runtime;
+        auto result = fn(args);
+        t_runtime = saved;
+        return result;
+    };
+}
 
 [[nodiscard]] bool native_object_api_available(const EtaNativeApiV1* api) {
     if (api == nullptr || api->runtime_context == nullptr) return false;
@@ -924,18 +955,40 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    g_runtime.runtime_context = api->runtime_context;
-    g_runtime.alloc_native_object = api->alloc_native_object;
-    g_runtime.get_native_object = api->get_native_object;
-    g_runtime.intern_table = binding->intern_table;
-    g_runtime.heap = binding->heap;
+    BoundPrimitives* bound = nullptr;
+    {
+        const std::lock_guard<std::mutex> guard(g_bound_mutex);
+        auto batch = std::make_unique<BoundPrimitives>();
+        batch->runtime.runtime_context = api->runtime_context;
+        batch->runtime.alloc_native_object = api->alloc_native_object;
+        batch->runtime.get_native_object = api->get_native_object;
+        batch->runtime.intern_table = binding->intern_table;
+        batch->runtime.heap = binding->heap;
+        const NativeRuntime* runtime = &batch->runtime;
+        batch->dataset_from_list = bind_to(runtime, &primitive_dataset_from_list);
+        batch->dataset_from_rows = bind_to(runtime, &primitive_dataset_from_rows);
+        batch->dataset_set_group = bind_to(runtime, &primitive_dataset_set_group);
+        batch->predict_batch = bind_to(runtime, &primitive_predict_batch);
+        batch->predict_contrib = bind_to(runtime, &primitive_predict_contrib);
+        batch->current_iteration = bind_to(runtime, &primitive_current_iteration);
+        batch->booster_create = bind_to(runtime, &primitive_booster_create);
+        batch->train = bind_to(runtime, &primitive_train);
+        batch->predict = bind_to(runtime, &primitive_predict);
+        batch->save = bind_to(runtime, &primitive_save);
+        batch->load = bind_to(runtime, &primitive_load);
+        batch->eval = bind_to(runtime, &primitive_eval);
+        batch->num_trees = bind_to(runtime, &primitive_num_trees);
+        batch->feature_importance = bind_to(runtime, &primitive_feature_importance);
+        bound = batch.get();
+        g_bound.insert_or_assign(api->runtime_context, std::move(batch));
+    }
 
     if (register_one(
             api,
             "lgbm/dataset-from-list",
             2u,
             1u,
-            static_cast<void*>(&g_dataset_from_list))
+            static_cast<void*>(&bound->dataset_from_list))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
@@ -945,37 +998,37 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
             "lgbm/booster-create",
             1u,
             1u,
-            static_cast<void*>(&g_booster_create))
+            static_cast<void*>(&bound->booster_create))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    if (register_one(api, "lgbm/train!", 2u, 0u, static_cast<void*>(&g_train))
+    if (register_one(api, "lgbm/train!", 2u, 0u, static_cast<void*>(&bound->train))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    if (register_one(api, "lgbm/predict", 1u, 1u, static_cast<void*>(&g_predict))
+    if (register_one(api, "lgbm/predict", 1u, 1u, static_cast<void*>(&bound->predict))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    if (register_one(api, "lgbm/save", 2u, 0u, static_cast<void*>(&g_save))
+    if (register_one(api, "lgbm/save", 2u, 0u, static_cast<void*>(&bound->save))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    if (register_one(api, "lgbm/load", 1u, 0u, static_cast<void*>(&g_load))
+    if (register_one(api, "lgbm/load", 1u, 0u, static_cast<void*>(&bound->load))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    if (register_one(api, "lgbm/eval", 2u, 1u, static_cast<void*>(&g_eval))
+    if (register_one(api, "lgbm/eval", 2u, 1u, static_cast<void*>(&bound->eval))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    if (register_one(api, "lgbm/num-trees", 1u, 0u, static_cast<void*>(&g_num_trees))
+    if (register_one(api, "lgbm/num-trees", 1u, 0u, static_cast<void*>(&bound->num_trees))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
@@ -985,7 +1038,7 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
             "lgbm/feature-importance",
             1u,
             0u,
-            static_cast<void*>(&g_feature_importance))
+            static_cast<void*>(&bound->feature_importance))
         != ETA_NATIVE_STATUS_OK) {
         return ETA_NATIVE_STATUS_ERROR;
     }
@@ -997,11 +1050,11 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
         PrimitiveFunc* callable;
     };
     const std::array<Registration, 5> added{{
-        {"lgbm/dataset-from-rows", 2u, 0u, &g_dataset_from_rows},
-        {"lgbm/dataset-set-group!", 2u, 0u, &g_dataset_set_group},
-        {"lgbm/predict-batch", 2u, 1u, &g_predict_batch},
-        {"lgbm/predict-contrib", 2u, 1u, &g_predict_contrib},
-        {"lgbm/current-iteration", 1u, 0u, &g_current_iteration},
+        {"lgbm/dataset-from-rows", 2u, 0u, &bound->dataset_from_rows},
+        {"lgbm/dataset-set-group!", 2u, 0u, &bound->dataset_set_group},
+        {"lgbm/predict-batch", 2u, 1u, &bound->predict_batch},
+        {"lgbm/predict-contrib", 2u, 1u, &bound->predict_contrib},
+        {"lgbm/current-iteration", 1u, 0u, &bound->current_iteration},
     }};
     for (const auto& r : added) {
         if (register_one(api, r.name, r.arity, r.has_rest, static_cast<void*>(r.callable))

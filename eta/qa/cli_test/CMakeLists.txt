@@ -56,3 +56,7 @@ eta_copy_nng_dlls(${PROJECT_NAME})
 
 enable_testing()
 add_test(NAME ${PROJECT_NAME} COMMAND ${PROJECT_NAME})
+# The CLI under test must find this tree's stdlib, not one an installed
+# Eta's ETA_MODULE_PATH points at.
+set_tests_properties(${PROJECT_NAME} PROPERTIES
+    ENVIRONMENT "ETA_MODULE_PATH=")

@@ -4,7 +4,7 @@
 
 ---
 
-## Unreleased
+## 0.3.1 (2026-12-05)
 
 ### Added
 
@@ -21,6 +21,25 @@
 - `ml.lightgbm`: `dataset-from-list` accepts vectors as well as lists and
   passes rows to the sidecar in one call; datasets are built with
   `feature_pre_filter=false` and LightGBM's logging off.
+- `ml.lightgbm` declares its primitives, so it loads on first call from
+  any program that imports it, as `db.duckdb` does (0.3.0's could not be
+  imported by `eta run`).
+
+### Fixed
+
+- `ml.lightgbm` in spawned actors: the sidecar kept one runtime (heap)
+  for every VM, so actors training at once, and the main VM after them,
+  read their arguments from another VM's heap ("rows must be a proper
+  list or a vector", "expected lgbm booster"). Each VM now gets its own
+  binding.
+- Sidecar primitives are available in spawned actors (the actor's
+  builtin table counts sidecar primitives).
+- `ml.lightgbm` prediction and evaluation use the configured thread
+  count instead of LightGBM's default, which was up to 8x slower.
+- Staging the LightGBM and HTTP sidecars no longer flattens a multi-line
+  `primitives = [...]` array in their `eta.toml`.
+- `eta_cli_test` clears `ETA_MODULE_PATH`, so an installed Eta on the
+  machine cannot shadow the tree under test.
 
 ---
 

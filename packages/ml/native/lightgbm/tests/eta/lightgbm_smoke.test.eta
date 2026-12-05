@@ -89,6 +89,21 @@
                 ((> (time:monotonic-ms) deadline) (list #f "timed out"))
                 (else (time:sleep-ms 10) (loop))))))
 
+    ;; Several workers at once: each actor VM has its own heap, so each must
+    ;; call the sidecar with its own runtime, not the last one bound. Then
+    ;; the main VM, after every worker has bound, must still use its own.
+    (define crowd-pool (pool:start 'handler %worker-train 'local 4))
+    (define crowd-jobs (map* (lambda (n) (pool:submit crowd-pool n)) '(2 3 4 5 2 3 4 5)))
+    (define crowd-outcomes
+      (let ((deadline (+ (time:monotonic-ms) 60000)))
+        (let loop ()
+          (pool:poll! crowd-pool)
+          (let ((got (map* (lambda (j) (pool:result crowd-pool j)) crowd-jobs)))
+            (cond ((null? (filter not got)) got)
+                  ((> (time:monotonic-ms) deadline) '())
+                  (else (time:sleep-ms 10) (loop)))))))
+    (define after-workers (catch (cons '%ok (%worker-train 3))))
+
     (define suite
       (make-group "lightgbm"
         (list
@@ -151,6 +166,15 @@
             (lambda ()
               (assert-true (car worker-outcome))
               (assert-equal 4 (car (cdr worker-outcome)))))
+          (make-test "trains-in-four-workers-at-once"
+            (lambda ()
+              (assert-equal 8 (length crowd-outcomes))
+              (assert-true (null? (filter not (map* car crowd-outcomes))))
+              (assert-equal '(2 3 4 5 2 3 4 5) (map* (lambda (r) (car (cdr r))) crowd-outcomes))))
+          (make-test "main-vm-trains-after-workers-bound"
+            (lambda ()
+              (assert-true (%ok? after-workers))
+              (assert-equal 3 (car (cdr after-workers)))))
           (make-test "unknown-option-refused"
             (lambda ()
               (assert-false (%ok? (catch (cons '%ok (predict-batch tuned probe-rows 'iterations 3))))))))))

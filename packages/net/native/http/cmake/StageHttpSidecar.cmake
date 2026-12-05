@@ -43,13 +43,25 @@ file(MAKE_DIRECTORY "${artifact_dir}")
 
 file(SHA256 "${artifact_path}" artifact_sha256)
 
-file(STRINGS "${manifest_path}" manifest_lines)
+# Split into lines by hand: file(STRINGS) gives a CMake list, and an
+# unbalanced "[" (as in a multi-line `primitives = [` array) stops ";" from
+# separating list elements, which would join those lines on rewrite.
+file(READ "${manifest_path}" manifest_text)
+string(REPLACE "\r" "" manifest_text "${manifest_text}")
+string(REGEX REPLACE "\n$" "" manifest_text "${manifest_text}")
+string(REPLACE "[" "<eta-lb>" manifest_text "${manifest_text}")
+string(REPLACE "]" "<eta-rb>" manifest_text "${manifest_text}")
+string(REPLACE ";" "<eta-sc>" manifest_text "${manifest_text}")
+string(REPLACE "\n" ";" manifest_lines "${manifest_text}")
 set(updated_manifest "")
 set(in_target FALSE)
 set(current_triple "")
 set(updated_sha FALSE)
 
-foreach(line IN LISTS manifest_lines)
+foreach(raw_line IN LISTS manifest_lines)
+    string(REPLACE "<eta-lb>" "[" line "${raw_line}")
+    string(REPLACE "<eta-rb>" "]" line "${line}")
+    string(REPLACE "<eta-sc>" ";" line "${line}")
     set(out_line "${line}")
 
     if("${line}" STREQUAL "[[native.targets]]")
