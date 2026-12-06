@@ -58,11 +58,11 @@ public:
 
     /**
      * Construct from CLI --path argument, falling back to ETA_MODULE_PATH env var.
-     * The current working directory is always searched first. When either
-     * source provides an explicit path list, only that list is appended.
-     * Otherwise, project-local package roots are discovered
-     * from the current working directory (or one of its ancestors containing
-     * `eta.toml`) and compile-time / bundled stdlib fallbacks are appended.
+     * The current working directory is always searched first, then the
+     * project-local package roots discovered from the current working
+     * directory (or one of its ancestors containing `eta.toml`). When either
+     * source provides an explicit path list, that list is appended next;
+     * otherwise the compile-time / bundled stdlib fallbacks are appended.
      */
     static ModulePathResolver from_args_or_env(const std::string& cli_path,
                                                bool strict_shadow_scan = false) {
@@ -76,12 +76,61 @@ public:
      * Construct from CLI --path argument, falling back to ETA_MODULE_PATH env var.
      * The current working directory is always searched first, independently of
      * @p discovery_start, which controls project-root discovery for `eta.toml`.
+     * Discovered project roots precede any explicit path entries.
      */
     static ModulePathResolver from_args_or_env_at(const std::string& cli_path,
                                                   fs::path discovery_start,
                                                   bool strict_shadow_scan = false,
                                                   const util::RuntimeLayoutConfig& layout =
                                                       util::kDefaultRuntimeLayoutConfig) {
+        std::error_code ec;
+        auto cwd = fs::current_path(ec);
+        if (ec) cwd.clear();
+        return build(cli_path, std::move(discovery_start), cwd, strict_shadow_scan, layout);
+    }
+
+    /**
+     * The project folder for a source location: the root of the enclosing
+     * workspace (the `eta.toml` declaring `[workspace]`), else the nearest
+     * package root, else @p start_dir itself. This is the folder `eta run`
+     * is run from.
+     */
+    static fs::path project_root_for(const fs::path& start_dir) {
+        if (start_dir.empty()) return {};
+        if (auto discovered = eta::package::discover_manifest_context(start_dir); discovered) {
+            if (discovered->workspace_manifest_path.has_value()) {
+                return discovered->workspace_manifest_path->parent_path();
+            }
+            if (discovered->package_manifest_path.has_value()) {
+                return discovered->package_manifest_path->parent_path();
+            }
+        }
+        return util::canonicalize_path(start_dir);
+    }
+
+    /**
+     * Like from_args_or_env_at, for a tool serving an editor (LSP): the
+     * folder searched first is the project folder of @p discovery_start
+     * (see project_root_for), not the process working directory, which is
+     * only whichever folder the editor happened to open.
+     */
+    static ModulePathResolver from_args_or_env_for_project(const std::string& cli_path,
+                                                           fs::path discovery_start,
+                                                           bool strict_shadow_scan = false,
+                                                           const util::RuntimeLayoutConfig& layout =
+                                                               util::kDefaultRuntimeLayoutConfig) {
+        auto first_root = project_root_for(discovery_start);
+        return build(cli_path, std::move(discovery_start), first_root, strict_shadow_scan, layout);
+    }
+
+private:
+    /// Shared constructor: @p first_root is searched first (the CWD for the
+    /// command-line tools, the project folder for editor tooling).
+    static ModulePathResolver build(const std::string& cli_path,
+                                    fs::path discovery_start,
+                                    const fs::path& first_root,
+                                    bool strict_shadow_scan,
+                                    const util::RuntimeLayoutConfig& layout) {
         ModulePathResolver resolver{{}, strict_shadow_scan};
         std::unordered_set<std::string> seen;
 
@@ -328,14 +377,14 @@ public:
             if (ec) discovery_start.clear();
         }
 
-        add_unique_dir(fs::current_path());
+        add_unique_dir(first_root);
 
-        /// Explicit paths replace discovered defaults, but never the CWD prefix.
-        if (!explicit_path_list.empty()) {
-            apply_path_list(explicit_path_list);
-            return resolver;
-        }
-
+        /// Project roots discovered from `eta.toml` are always searched,
+        /// straight after the CWD: an explicit path (often a global
+        /// ETA_MODULE_PATH, or one an editor passes for every folder) adds
+        /// roots, it does not hide the project's own package, its workspace
+        /// members or its locked dependencies. Explicit entries follow the
+        /// project roots; they replace only the stdlib fallbacks below.
         if (!discovery_start.empty()) {
             bool configured_from_context = false;
             if (auto discovered = eta::package::discover_manifest_context(discovery_start);
@@ -366,6 +415,11 @@ public:
             }
         }
 
+        if (!explicit_path_list.empty()) {
+            apply_path_list(explicit_path_list);
+            return resolver;
+        }
+
         /// Append build-tree stdlib when injected by CMake for developer binaries.
 #ifdef ETA_STDLIB_DIR
         add_unique_dir(fs::path(ETA_STDLIB_DIR));
@@ -378,6 +432,7 @@ public:
         return resolver;
     }
 
+public:
     /**
      * Locate the bundled stdlib directory relative to the running executable.
      * Returns nullopt if the directory does not exist on disk.

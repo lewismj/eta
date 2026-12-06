@@ -145,7 +145,7 @@ Debugger type is `eta`.
 |---|---|---:|---|
 | `program` | `string` | `${file}` | Eta source path to run/debug. |
 | `args` | `string[]` | `[]` | Program args passed through launch handling. |
-| `cwd` | `string` | `${workspaceFolder}` | Working directory for adapter launch. |
+| `cwd` | `string` | project folder | Working directory for adapter launch and the program. Defaults to the program's project folder (the enclosing `eta.toml` workspace root, else the nearest `eta.toml` folder), else `${workspaceFolder}`. |
 | `env` | `object` | `{}` | Environment variables for adapter process. |
 | `modulePath` | `string` | `eta.modulePath` | Session-level `ETA_MODULE_PATH` override. |
 | `stopOnEntry` | `boolean` | `false` | Pause on first instruction. |
@@ -386,7 +386,13 @@ You can also add build output folders to `eta.binaries.searchPaths`.
 ### "module not found" during debug/test
 
 Set `eta.modulePath` to your stdlib/modules path. This is propagated as
-`ETA_MODULE_PATH` to LSP, DAP, and `eta_test`.
+`ETA_MODULE_PATH` to LSP, DAP, and `eta_test`. It adds search roots: the
+project roots discovered from the file's nearest `eta.toml` (its package,
+workspace members and locked dependencies) are still searched, ahead of it.
+The language server searches the file's project folder first (the enclosing
+`eta.toml` workspace root, else the nearest `eta.toml` folder, else the file's
+own folder), not the folder VS Code opened, so a multi-project folder resolves
+each file against its own project, as `eta run` from that project would.
 
 ### Environment/Heap inspectors show idle state
 

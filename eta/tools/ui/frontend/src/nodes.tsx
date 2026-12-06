@@ -102,17 +102,50 @@ const Tabs: Component<NodeProps> = (props) => {
   );
 };
 
-const Panel: Component<NodeProps> = (props) => (
-  <section class={props.node.t === 'card' ? 'card' : 'panel'} style={boxStyle(props.node.p)}>
-    <Show when={str(props.node.p.title) || hasInfo(props.node.p)}>
-      <div class="panel-head">
-        <div class="panel-title">{str(props.node.p.title)}</div>
-        <InfoButton id={props.node.id} title={str(props.node.p.title)} p={props.node.p as Record<string, unknown>} />
-      </div>
-    </Show>
-    <Children node={props.node} />
-  </section>
-);
+/**
+ * A panel, or a card. A card given 'on-click is itself the control: the
+ * whole card is clickable and keyboard-focusable (Enter or Space), with no
+ * button inside it. Clicks on controls inside the card (an info button, say)
+ * stay with those controls.
+ */
+const Panel: Component<NodeProps> = (props) => {
+  const clickable = () => props.node.t === 'card' && isHandler(props.node.p['on-click']);
+  const fire = () => {
+    const h = props.node.p['on-click'];
+    if (isHandler(h)) emitHandler(h);
+  };
+  const onClick = (ev: MouseEvent) => {
+    if (!clickable()) return;
+    if ((ev.target as HTMLElement).closest('button, input, select, textarea, a') !== null) return;
+    fire();
+  };
+  const onKey = (ev: KeyboardEvent) => {
+    if (!clickable() || ev.target !== ev.currentTarget) return;
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      fire();
+    }
+  };
+  return (
+    <section
+      class={props.node.t === 'card' ? (clickable() ? 'card clickable' : 'card') : 'panel'}
+      style={boxStyle(props.node.p)}
+      role={clickable() ? 'button' : undefined}
+      tabindex={clickable() ? 0 : undefined}
+      aria-label={clickable() ? str(props.node.p.title) || undefined : undefined}
+      onClick={onClick}
+      onKeyDown={onKey}
+    >
+      <Show when={str(props.node.p.title) || hasInfo(props.node.p)}>
+        <div class="panel-head">
+          <div class="panel-title">{str(props.node.p.title)}</div>
+          <InfoButton id={props.node.id} title={str(props.node.p.title)} p={props.node.p as Record<string, unknown>} />
+        </div>
+      </Show>
+      <Children node={props.node} />
+    </section>
+  );
+};
 
 /** A box floating over the page, pinned to a corner of the window. */
 const CORNERS = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
@@ -229,7 +262,13 @@ const Kv: Component<NodeProps> = (props) => {
 
 const Button: Component<NodeProps> = (props) => (
   <button
-    class={props.node.p.variant === 'primary' ? 'button primary' : 'button'}
+    class={
+      props.node.p.variant === 'primary'
+        ? 'button primary'
+        : props.node.p.variant === 'highlight'
+          ? 'button highlight'
+          : 'button'
+    }
     disabled={props.node.p.disabled === true}
     onClick={() => {
       const h = props.node.p['on-click'];

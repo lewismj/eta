@@ -22,6 +22,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as cp from 'child_process';
 import { discoverBinaries } from './binaries';
+import { findProjectRoot } from './projectRoot';
 
 // ---------------------------------------------------------------------------
 // TAP parser — batch entry point preserved for unit tests.
@@ -390,7 +391,11 @@ async function runOneFile(
     await new Promise<void>((resolve) => {
         const proc = cp.spawn(etaTest, args, {
             env,
-            cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+            /// Run from the test file's project folder (as `eta test` would be),
+            /// not whichever folder VS Code opened; --path above still applies.
+            cwd: findProjectRoot(path.dirname(item.uri!.fsPath))
+                ?? vscode.workspace.getWorkspaceFolder(item.uri!)?.uri.fsPath
+                ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         });
 
         const cancelSub = token.onCancellationRequested(() => {

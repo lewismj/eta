@@ -435,6 +435,114 @@ BOOST_AUTO_TEST_CASE(from_args_or_env_at_prefixes_cwd_not_discovery_dir) {
     BOOST_TEST(*resolved == fs::weakly_canonical(local_module));
 }
 
+BOOST_AUTO_TEST_CASE(from_args_or_env_at_explicit_path_keeps_workspace_discovery) {
+    /// A global ETA_MODULE_PATH must not hide the project: workspace members
+    /// are searched ahead of the explicit entries.
+    TempDir cwd_dir;
+    TempDir ws;
+    TempDir env_dir;
+    CurrentPathGuard cwd_guard;
+    EnvVarGuard env_guard("ETA_MODULE_PATH");
+    fs::current_path(cwd_dir.path);
+
+    ws.create_file("eta.toml", R"toml(
+[package]
+name = "lab"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+
+[workspace]
+members = ["packages/*"]
+)toml");
+    ws.create_file("packages/core/eta.toml", R"toml(
+[package]
+name = "core"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+)toml");
+    const auto member_module =
+        ws.create_file("packages/core/src/app/main.eta", "(module app.main)\n");
+    ws.create_file("src/lab.eta", "(module lab (import app.main))\n");
+    env_dir.create_file("app/main.eta", "(module app.main)\n");
+
+#ifdef _WIN32
+    _putenv_s("ETA_MODULE_PATH", env_dir.path.string().c_str());
+#else
+    setenv("ETA_MODULE_PATH", env_dir.path.string().c_str(), 1);
+#endif
+
+    auto r = ModulePathResolver::from_args_or_env_at("", ws.path / "src");
+    const auto& dirs = r.dirs();
+    const bool has_env_dir =
+        std::find(dirs.begin(), dirs.end(), fs::weakly_canonical(env_dir.path)) != dirs.end();
+    BOOST_TEST(has_env_dir);
+
+    auto matches = r.resolve_all("app.main");
+    BOOST_REQUIRE_EQUAL(matches.size(), 2u);
+    BOOST_TEST(matches[0] == fs::weakly_canonical(member_module));
+    BOOST_TEST(matches[1] == fs::weakly_canonical(env_dir.path / "app" / "main.eta"));
+}
+
+BOOST_AUTO_TEST_CASE(from_args_or_env_for_project_searches_project_root_not_cwd) {
+    /// Editor tooling: the folder searched first is the file's project
+    /// (workspace root), not the folder the editor opened.
+    TempDir opened;
+    CurrentPathGuard cwd_guard;
+    EnvVarGuard env_guard("ETA_MODULE_PATH");
+#ifdef _WIN32
+    _putenv_s("ETA_MODULE_PATH", "");
+#else
+    unsetenv("ETA_MODULE_PATH");
+#endif
+    fs::current_path(opened.path);
+
+    opened.create_file("lab/eta.toml", R"toml(
+[package]
+name = "lab"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+
+[workspace]
+members = ["packages/*"]
+)toml");
+    opened.create_file("lab/packages/core/eta.toml", R"toml(
+[package]
+name = "core"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+)toml");
+    const auto member_module =
+        opened.create_file("lab/packages/core/src/app/main.eta", "(module app.main)\n");
+    /// A same-named module in the opened folder must not shadow the project.
+    opened.create_file("app/main.eta", "(module app.main)\n");
+
+    const auto project = opened.path / "lab";
+    BOOST_TEST(ModulePathResolver::project_root_for(project / "packages" / "core" / "src")
+               == fs::weakly_canonical(project));
+    BOOST_TEST(ModulePathResolver::project_root_for(opened.path)
+               == fs::weakly_canonical(opened.path));
+
+    auto r = ModulePathResolver::from_args_or_env_for_project(
+        "", project / "packages" / "core" / "src" / "app");
+    BOOST_REQUIRE(!r.empty());
+    BOOST_TEST(r.dirs()[0] == fs::weakly_canonical(project));
+    auto resolved = r.resolve("app.main");
+    BOOST_REQUIRE(resolved.has_value());
+    BOOST_TEST(*resolved == fs::weakly_canonical(member_module));
+}
+
 BOOST_AUTO_TEST_CASE(from_args_or_env_deduplicates_cwd_in_explicit_paths) {
     TempDir cwd_dir;
     CurrentPathGuard cwd_guard;

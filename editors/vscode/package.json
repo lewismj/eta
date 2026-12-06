@@ -562,8 +562,7 @@
                             },
                             "cwd": {
                                 "type": "string",
-                                "description": "Working directory for the Eta debug adapter process.",
-                                "default": "${workspaceFolder}"
+                                "description": "Working directory for the Eta debug adapter process (and the program). Defaults to the program's project folder: the enclosing eta.toml workspace root, else the nearest eta.toml folder, else the workspace folder."
                             },
                             "env": {
                                 "type": "object",

@@ -149,7 +149,7 @@ void LspServer::init_module_path() {
         resolver_ = interpreter::ModulePathResolver::from_args_or_env("");
         return;
     }
-    resolver_ = interpreter::ModulePathResolver::from_args_or_env_at("", cwd);
+    resolver_ = interpreter::ModulePathResolver::from_args_or_env_for_project("", cwd);
 }
 
 std::optional<std::filesystem::path> LspServer::uri_to_path(const std::string& uri) {
@@ -261,7 +261,7 @@ void LspServer::ensure_workspace_for_uri(const std::string& uri) {
     }
 
     if (!start_dir.empty()) {
-        resolver_ = interpreter::ModulePathResolver::from_args_or_env_at("", start_dir);
+        resolver_ = interpreter::ModulePathResolver::from_args_or_env_for_project("", start_dir);
     } else {
         resolver_ = interpreter::ModulePathResolver::from_args_or_env("");
     }

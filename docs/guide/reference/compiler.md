@@ -64,9 +64,9 @@ Usage: etac [options] <file.eta> [-o <file.etac>]
 | `--path <dirs>` | Module search path (semicolon-separated on Windows, colon-separated on Linux). Falls back to `ETA_MODULE_PATH`. |
 | `--help` | Show the help message. |
 
-Imports are searched in the current working directory and configured module
-paths first (or discovered project/stdlib roots when no explicit path is set),
-followed by the directory of the source file containing each import. This
+Imports are searched in the current working directory, the project roots
+discovered from the nearest `eta.toml`, and then configured module paths (or
+the stdlib roots when no explicit path is set), followed by the directory of the source file containing each import. This
 fallback also applies when `--path` or `ETA_MODULE_PATH` is set and follows
 transitive imports.
 

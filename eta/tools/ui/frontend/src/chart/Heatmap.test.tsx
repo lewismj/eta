@@ -34,7 +34,7 @@ describe('Heatmap', () => {
     render(() => <Heatmap node={node()} />);
     const cell = (r: number, c: number) => document.querySelector(`[data-row="${r}"][data-col="${c}"]`) as HTMLElement;
     expect(cell(0, 2).style.background).toBe(rgb('#3a4048'));
-    expect(cell(1, 0).style.background).toBe(rgb('#e66767'));
+    expect(cell(1, 0).style.background).toBe(rgb('#f3ada9'));
   });
 
   it('labels cells for screen readers', () => {

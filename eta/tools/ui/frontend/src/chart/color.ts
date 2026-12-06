@@ -5,7 +5,8 @@
  * references/palette.md):
  *  - categorical: eight fixed slots, assigned in order, never cycled;
  *  - sequential: one hue (blue), magnitude = distance from the surface;
- *  - diverging: blue <-> red with a neutral grey midpoint, equal steps per arm.
+ *  - diverging: blue <-> red with a neutral grey midpoint, equal steps per arm,
+ *    each arm a multi-step ramp of steadily changing lightness.
  *
  * Ramps are interpolated in OKLab so equal value steps look equally different.
  */
@@ -21,10 +22,24 @@ export const CATEGORICAL: Record<Theme, string[]> = {
 /** Sequential blue ramp, lightest (100) to darkest (700). */
 const BLUE_RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
 
-const DIVERGING: Record<Theme, { neg: string; mid: string; pos: string }> = {
-  // Negative = blue, positive = red (risk up reads warm).
-  dark: { neg: '#3987e5', mid: '#3a4048', pos: '#e66767' },
-  light: { neg: '#2a78d6', mid: '#f0efec', pos: '#e34948' },
+/**
+ * Red ramp matched step for step to BLUE_RAMP's OKLab lightness (same order,
+ * 100 to 700), so the two diverging arms are symmetric in lightness.
+ */
+const RED_RAMP = ['#fbd5d3', '#f3ada9', '#e78380', '#da5356', '#b43a3f', '#8c282c', '#64181c'];
+
+/**
+ * Diverging arms, each listed from just past the midpoint out to the pole.
+ * Negative = blue, positive = red (risk up reads warm). An arm is a
+ * multi-step ramp whose lightness moves steadily away from the midpoint (dark
+ * theme: brighter; light theme: darker), so values bunched in one part of an
+ * arm stay distinguishable instead of blending into one shade.
+ */
+const DIVERGING: Record<Theme, { neg: string[]; mid: string; pos: string[] }> = {
+  // Dark: steps 600 -> 200 (L 0.43 -> 0.81) from a mid of L 0.37.
+  dark: { neg: BLUE_RAMP.slice(1, 6).reverse(), mid: '#3a4048', pos: RED_RAMP.slice(1, 6).reverse() },
+  // Light: steps 200 -> 700 (L 0.81 -> 0.34) from a mid of L 0.95.
+  light: { neg: BLUE_RAMP.slice(1), mid: '#f0efec', pos: RED_RAMP.slice(1) },
 };
 
 export function hexToRgb(hex: string): Rgb {
@@ -111,8 +126,8 @@ export function sequentialScale(min: number, max: number, theme: Theme = 'dark')
  */
 export function divergingScale(min: number, mid: number, max: number, theme: Theme = 'dark'): ColorScale {
   const d = DIVERGING[theme];
-  const negArm = [d.mid, d.neg];
-  const posArm = [d.mid, d.pos];
+  const negArm = [d.mid, ...d.neg];
+  const posArm = [d.mid, ...d.pos];
   const color = (v: number): Rgb => {
     if (!Number.isFinite(v)) return hexToRgb(d.mid);
     if (v >= mid) return rampAt(posArm, max > mid ? (v - mid) / (max - mid) : 0);
@@ -122,8 +137,13 @@ export function divergingScale(min: number, mid: number, max: number, theme: The
     kind: 'diverging',
     domain: [min, mid, max],
     color,
+    // Each half of the legend spans one arm, so the midpoint sits at the
+    // centre (where its tick is) even when the arms differ in length.
     legend: (n) =>
-      Array.from({ length: n }, (_, i) => rgbToHex(color(min + ((max - min) * i) / Math.max(1, n - 1)))),
+      Array.from({ length: n }, (_, i) => {
+        const t = (2 * i) / Math.max(1, n - 1) - 1; // -1 .. 1
+        return rgbToHex(color(t < 0 ? mid + (mid - min) * t : mid + (max - mid) * t));
+      }),
   };
 }
 

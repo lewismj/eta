@@ -32,6 +32,8 @@ import {
     ServerOptions,
     Executable,
 } from 'vscode-languageclient/node';
+import * as nodePath from 'path';
+import { findProjectRoot } from './projectRoot';
 import { HeapInspectorPanel } from './heapView';
 import { EtaAppPanel, findAppUrl, openEtaApp } from './appPanel';
 import { EnvironmentInspectorPanel } from './environmentView';
@@ -116,32 +118,6 @@ function resolveModulePath(): string {
         || '';
 }
 
-function hasExplicitSetting(section: string, key: string): boolean {
-    const inspect = workspace.getConfiguration(section).inspect<string>(key);
-    return inspect?.globalValue !== undefined
-        || inspect?.workspaceValue !== undefined
-        || inspect?.workspaceFolderValue !== undefined;
-}
-
-function seedModulePathFromEnvIfUnset(): void {
-    const envModulePath = process.env['ETA_MODULE_PATH'];
-    if (!envModulePath || envModulePath.trim().length === 0) {
-        return;
-    }
-    if (hasExplicitSetting('eta', 'modulePath')) {
-        return;
-    }
-    if (hasExplicitSetting('eta.lsp', 'modulePath')) {
-        return;
-    }
-    void workspace.getConfiguration('eta')
-        .update('modulePath', envModulePath, ConfigurationTarget.Global)
-        .then(
-            () => log(`Seeded eta.modulePath from ETA_MODULE_PATH: ${envModulePath}`),
-            err => log(`Failed to seed eta.modulePath from ETA_MODULE_PATH: ${String(err)}`),
-        );
-}
-
 export function activate(context: ExtensionContext) {
     extensionCtx = context;
     outputChannel = window.createOutputChannel('Eta Language', { log: true });
@@ -149,7 +125,6 @@ export function activate(context: ExtensionContext) {
     context.subscriptions.push(outputChannel, programOutputChannel);
     log('Eta extension activating...');
     log(`Eta extension version: ${context.extension.packageJSON.version}`);
-    seedModulePathFromEnvIfUnset();
 
     // -- std.ui apps (independent of the debugger) --------------------------
     context.subscriptions.push(
@@ -673,9 +648,6 @@ class EtaDebugConfigurationProvider implements DebugConfigurationProvider {
         if (!Array.isArray(config.args)) {
             config.args = [];
         }
-        if (!config.cwd || typeof config.cwd !== 'string') {
-            config.cwd = '${workspaceFolder}';
-        }
         if (!config.env || typeof config.env !== 'object' || Array.isArray(config.env)) {
             config.env = {};
         }
@@ -713,6 +685,25 @@ class EtaDebugConfigurationProvider implements DebugConfigurationProvider {
             config.modulePath = resolveModulePath();
         }
 
+        return config;
+    }
+
+    /**
+     * Default `cwd` to the program's project folder, the folder `eta run`
+     * is run from, rather than whichever folder the editor opened. Runs after
+     * variable substitution so `${file}` programs are real paths.
+     */
+    resolveDebugConfigurationWithSubstitutedVariables(
+        folder: WorkspaceFolder | undefined,
+        config: DebugConfiguration,
+        _token?: CancellationToken,
+    ): DebugConfiguration {
+        if (typeof config.cwd !== 'string' || config.cwd.length === 0) {
+            const program = typeof config.program === 'string' ? config.program : '';
+            config.cwd = (program && findProjectRoot(nodePath.dirname(program)))
+                || folder?.uri.fsPath
+                || (program ? nodePath.dirname(program) : undefined);
+        }
         return config;
     }
 }

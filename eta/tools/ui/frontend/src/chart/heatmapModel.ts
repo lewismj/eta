@@ -17,6 +17,12 @@ export interface HeatmapSpec {
   /** Optional explicit domain: [min, max] (diverging uses [-m, m] if absent). */
   min?: number;
   max?: number;
+  /**
+   * Diverging only: the neutral value (default 0). When given, each arm is
+   * scaled to its own side: [min, mid] and [mid, max], from the data where
+   * min or max is absent (e.g. portfolio weights around equal weight).
+   */
+  mid?: number;
   format: string;
   selectedRow: number | null;
   showValues: boolean;
@@ -36,6 +42,7 @@ export function parseHeatmap(p: Record<string, unknown>): HeatmapSpec {
     scale: p.scale === 'sequential' ? 'sequential' : 'diverging',
     min: typeof p.min === 'number' ? p.min : undefined,
     max: typeof p.max === 'number' ? p.max : undefined,
+    mid: typeof p.mid === 'number' ? p.mid : undefined,
     format: typeof p.format === 'string' ? p.format : 'num',
     selectedRow: typeof sel === 'number' ? sel : typeof sel === 'string' ? Math.max(-1, rows.indexOf(sel)) : null,
     showValues: p['show-values'] === true,
@@ -51,17 +58,25 @@ export function validateHeatmap(h: HeatmapSpec): string | null {
   return null;
 }
 
+function dataExtent(values: NumArray): [number, number] {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (!Number.isFinite(v)) continue;
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  }
+  return Number.isFinite(lo) ? [lo, hi] : [0, 1];
+}
+
 export function heatmapScale(h: HeatmapSpec, theme: Theme): ColorScale {
   if (h.scale === 'sequential') {
-    let lo = Infinity, hi = -Infinity;
-    for (let i = 0; i < h.values.length; i++) {
-      const v = h.values[i];
-      if (!Number.isFinite(v)) continue;
-      lo = Math.min(lo, v);
-      hi = Math.max(hi, v);
-    }
-    if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
+    const [lo, hi] = dataExtent(h.values);
     return sequentialScale(h.min ?? lo, h.max ?? hi, theme);
+  }
+  if (h.mid !== undefined) {
+    const [lo, hi] = dataExtent(h.values);
+    return divergingScale(Math.min(h.min ?? lo, h.mid), h.mid, Math.max(h.max ?? hi, h.mid), theme);
   }
   const m = h.max !== undefined || h.min !== undefined
     ? Math.max(Math.abs(h.min ?? 0), Math.abs(h.max ?? 0))

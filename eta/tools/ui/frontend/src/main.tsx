@@ -109,7 +109,11 @@ function App() {
   return (
     <div class={`app${info() ? ' info-open' : ''}${drawerOnCode() ? ' info-code' : ''}`}>
       <header class="app-header">
-        <span class="app-title">{title()}</span>
+        {/* 'show-title #f on the window: the page shows its own heading, so
+            the bar shows only the brand (the OS window keeps the title). */}
+        <Show when={state.tree?.p['show-title'] !== false}>
+          <span class="app-title">{title()}</span>
+        </Show>
         <span class="app-brand">Eta</span>
         <Show when={!hostControlsTheme(location.search)}>
           <button

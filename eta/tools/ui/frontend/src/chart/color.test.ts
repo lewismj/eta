@@ -74,35 +74,47 @@ describe('divergingScale', () => {
   it('midpoint is the neutral grey', () => {
     expect(rgbToHex(d.color(0))).toBe('#3a4048');
   });
-  it('poles are the palette blue and red', () => {
-    expect(rgbToHex(d.color(-1))).toBe('#3987e5');
-    expect(rgbToHex(d.color(1))).toBe('#e66767');
+  it('poles are the light ends of the blue and red ramps', () => {
+    expect(rgbToHex(d.color(-1))).toBe('#9ec5f4');
+    expect(rgbToHex(d.color(1))).toBe('#f3ada9');
   });
   it('saturates beyond the domain and is neutral for NaN', () => {
-    expect(rgbToHex(d.color(-5))).toBe('#3987e5');
-    expect(rgbToHex(d.color(5))).toBe('#e66767');
+    expect(rgbToHex(d.color(-5))).toBe('#9ec5f4');
+    expect(rgbToHex(d.color(5))).toBe('#f3ada9');
     expect(rgbToHex(d.color(NaN))).toBe('#3a4048');
   });
-  it('equal distances from the midpoint get equally strong colours', () => {
-    const mid = rgbToOklab(hexToRgb('#3a4048'));
-    const dist = (v: number) => {
-      const c = rgbToOklab(d.color(v));
-      return Math.hypot(c[0] - mid[0], c[1] - mid[1], c[2] - mid[2]);
-    };
-    // Each arm is linear in OKLab from the midpoint toward its pole.
-    expect(dist(0.5) / dist(1)).toBeCloseTo(0.5, 2);
-    expect(dist(-0.5) / dist(-1)).toBeCloseTo(0.5, 2);
+  const lightness = (s: typeof d, v: number) => rgbToOklab(s.color(v))[0];
+  it('dark arms brighten steadily away from the midpoint', () => {
+    for (const sign of [1, -1]) {
+      let prev = lightness(d, 0);
+      for (let i = 1; i <= 20; i++) {
+        const L = lightness(d, (sign * i) / 20);
+        expect(L).toBeGreaterThan(prev);
+        prev = L;
+      }
+    }
   });
-  it('light theme uses the light poles and midpoint', () => {
+  it('values bunched high in an arm stay distinguishable', () => {
+    // Correlations of 0.6 and 0.9 must differ by a visible lightness step.
+    expect(lightness(d, 0.9) - lightness(d, 0.6)).toBeGreaterThan(0.1);
+  });
+  it('equal distances from the midpoint get equal lightness on both arms', () => {
+    for (const v of [0.25, 0.5, 0.75, 1]) {
+      expect(lightness(d, v)).toBeCloseTo(lightness(d, -v), 2);
+    }
+  });
+  it('light theme uses the light midpoint and darkens toward the poles', () => {
     const l = divergingScale(-2, 0, 2, 'light');
     expect(rgbToHex(l.color(0))).toBe('#f0efec');
-    expect(rgbToHex(l.color(2))).toBe('#e34948');
+    expect(rgbToHex(l.color(2))).toBe('#64181c');
+    expect(rgbToHex(l.color(-2))).toBe('#0d366b');
+    expect(lightness(l, 1)).toBeLessThan(lightness(l, 0.5));
   });
   it('legend runs from negative pole to positive pole', () => {
     const stops = d.legend(5);
-    expect(stops[0]).toBe('#3987e5');
+    expect(stops[0]).toBe('#9ec5f4');
     expect(stops[2]).toBe('#3a4048');
-    expect(stops[4]).toBe('#e66767');
+    expect(stops[4]).toBe('#f3ada9');
   });
 });
 

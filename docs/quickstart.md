@@ -281,9 +281,9 @@ Create **`app.eta`** in the same directory:
     (say-hello "world")))
 ```
 
-`etai` searches the current working directory and configured `--path` /
-`ETA_MODULE_PATH` roots first (or discovered project/stdlib roots when no
-explicit path is set), then searches the directory of the source file that
+`etai` searches the current working directory, the project roots discovered
+from the nearest `eta.toml`, and then configured `--path` / `ETA_MODULE_PATH`
+roots (or the stdlib roots when no explicit path is set), then searches the directory of the source file that
 contains each import. This sibling fallback applies even when an explicit
 module path is configured and follows transitive imports into each imported
 file's directory. Last, it searches the **program root**, the directory of the

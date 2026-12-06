@@ -58,6 +58,18 @@ describe('heatmapScale', () => {
     const s = heatmapScale(parseHeatmap({ ...p, scale: 'sequential' }), 'dark');
     expect(s.domain).toEqual([-1.5, 2.9]);
   });
+  it('an explicit mid centres the diverging scale, each arm on its own side', () => {
+    const w = { ...p, values: [0.0, 0.02, 0.028, 0.03, 0.1, 0.15], mid: 0.028, min: 0 };
+    const s = heatmapScale(parseHeatmap(w), 'dark');
+    expect(s.domain).toEqual([0, 0.028, 0.15]);
+    expect(cellColor(s, 0.028)).toBe('#3a4048');
+    expect(cellColor(s, 0)).toBe(cellColor(s, -1)); // full negative pole
+    expect(cellColor(s, 0.15)).toBe(cellColor(s, 1)); // full positive pole
+  });
+  it('the legend keeps the midpoint at its centre for an uneven domain', () => {
+    const s = heatmapScale(parseHeatmap({ ...p, values: [0, 0.15], mid: 0.03 }), 'dark');
+    expect(s.legend(5)[2]).toBe('#3a4048');
+  });
   it('zero maps to the neutral midpoint', () => {
     const s = heatmapScale(parseHeatmap(p), 'dark');
     expect(cellColor(s, 0)).toBe('#3a4048');

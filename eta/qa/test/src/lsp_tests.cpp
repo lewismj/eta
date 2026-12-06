@@ -2269,6 +2269,63 @@ BOOST_AUTO_TEST_CASE(import_resolution_accepts_vscode_encoded_drive_uri) {
     BOOST_TEST(!has_unknown_import);
 }
 
+/// A global ETA_MODULE_PATH (which the editor passes to the server) must not
+/// hide workspace members: a root-package file imports a member's module.
+BOOST_AUTO_TEST_CASE(import_resolution_finds_workspace_member_with_explicit_module_path) {
+    TempDir tmp;
+    LspCurrentPathGuard cwd_guard;
+    LspEnvVarGuard env_guard("ETA_MODULE_PATH");
+    const auto cwd = tmp.path / "cwd";
+    const auto configured = tmp.path / "stdlib";
+    fs::create_directories(cwd);
+    fs::create_directories(configured);
+    fs::current_path(cwd);
+    env_guard.set(configured.string());
+
+    tmp.create_file("lab/eta.toml", R"toml(
+[package]
+name = "lab"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+
+[workspace]
+members = ["packages/*"]
+)toml");
+    tmp.create_file("lab/packages/core/eta.toml", R"toml(
+[package]
+name = "core"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+)toml");
+    tmp.create_file("lab/packages/core/src/app/main.eta",
+                    "(module app.main (export run-lab) (define (run-lab) 1))\n");
+    const std::string text = "(module lab (import app.main) (begin (run-lab)))\n";
+    const auto source = tmp.create_file("lab/src/lab.eta", text);
+    const auto uri = eta::lsp::LspServer::path_to_uri(source.string());
+
+    const auto msgs = run_server(build_input(uri, text, {}));
+    const auto batches = find_diagnostics_for_uri(msgs, uri);
+    BOOST_REQUIRE(!batches.empty());
+
+    bool has_unknown_import = false;
+    for (const auto& batch : batches) {
+        if (!batch.is_array()) continue;
+        for (const auto& diag : batch.as_array()) {
+            const auto message = diag.get_string("message").value_or("");
+            if (message.find("unknown module in import:") != std::string::npos) {
+                has_unknown_import = true;
+            }
+        }
+    }
+    BOOST_TEST(!has_unknown_import);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 
