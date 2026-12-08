@@ -1,0 +1,17 @@
+;;; launcher.eta - Entry point of the actor image.
+;;;
+;;; `eta run` always loads a package's entry file from source, so this file
+;;; stays a small shim. Everything it calls lives in the `cluster` package,
+;;; which `eta build --workspace` compiles (-O, no debug info) and `eta run`
+;;; then loads as .etac.
+;;;
+;;;   worker ... | coordinator ...   see cluster.eta
+;;;   selftest                       load every native sidecar (cluster/selftest.eta)
+
+(module launcher
+  (import cluster cluster.selftest)
+  (begin
+    (let ((args (command-line-arguments)))
+      (if (and (pair? args) (equal? (car args) "selftest"))
+        (selftest:main)
+        (cluster:main args)))))

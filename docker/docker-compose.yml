@@ -1,0 +1,45 @@
+# docker-compose.yml - One coordinator and N workers on one machine.
+#
+#   docker compose -f docker/docker-compose.yml up --build \
+#     --abort-on-container-exit --exit-code-from coordinator
+#   ... --scale worker=6        # more workers
+#
+# Needs docker/secrets/eta-cookie and docker/dist/eta-linux-x86_64.tar.gz
+# (see README.md).
+
+x-eta-node: &eta-node
+  image: eta-actor:dev
+  build:
+    context: .
+    dockerfile: actor.dockerfile
+  init: true                 # forward signals and reap children (etai is not PID 1)
+  secrets: [eta-cookie]
+
+services:
+  coordinator:
+    <<: *eta-node
+    command: ["coordinator"]
+    hostname: coordinator
+    environment:
+      ETA_NODE_NAME: eta@coordinator
+      ETA_MIN_NODES: "3"
+      ETA_WORKERS_PER_NODE: "2"
+      ETA_JOBS: "64"
+      ETA_SAMPLES: "200000"
+
+  worker:
+    <<: *eta-node
+    command: ["worker"]
+    environment:
+      ETA_COORDINATOR: tcp://coordinator:9100
+      ETA_PARENT: eta@coordinator    # exit when the coordinator goes
+    depends_on: [coordinator]
+    # A worker that starts before the coordinator listens fails to connect
+    # and exits non-zero; restart it until it gets in.
+    restart: on-failure
+    deploy:
+      replicas: 3
+
+secrets:
+  eta-cookie:
+    file: ./secrets/eta-cookie

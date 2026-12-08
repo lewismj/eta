@@ -1,0 +1,6 @@
+# Never bake the cookie into an image; compose mounts it as a secret.
+secrets/
+# Build outputs from running the workspace on the host; the image builds its own.
+**/.eta/
+**/eta.lock
+README.md

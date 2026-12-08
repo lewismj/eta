@@ -1,0 +1,206 @@
+;;; cluster.eta - The two roles of the actor image: worker and coordinator.
+;;;
+;;;   worker       an agent process (std.actor.agent): connects to the
+;;;                coordinator, then waits for it to spawn pool workers here.
+;;;   coordinator  listens for workers, adds each node that joins to a
+;;;                std.actor.pool, runs the jobs and prints the result.
+;;;
+;;; Workers dial the coordinator, so only the coordinator needs an open port
+;;; and workers can come and go (docker compose --scale, cloud VMs). A worker
+;;; lost mid-run has its jobs queued again by the pool; a node that joins
+;;; mid-run is added at once.
+;;;
+;;; The work itself is `cluster:handle` (a Monte Carlo estimate of pi as a
+;;; placeholder). Replace it with real work: a job and its result must be
+;;; plain data (numbers, strings, symbols, lists, vectors, hash maps).
+
+(module cluster
+  (import std.core
+    std.collections
+    std.io
+    std.time
+    std.args
+    std.actor
+    std.actor.node
+    std.actor.agent
+    std.actor.pool)
+  (export cluster:main cluster:handle)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; The work
+    ;; ------------------------------------------------------------------
+
+    (defun %lcg (x) (modulo (+ (* 1103515245 x) 12345) 2147483648))
+
+    ;; One job: (seed samples) -> how many random points fell inside the
+    ;; quarter circle. Deterministic, so a job re-run after a lost worker
+    ;; gives the same answer.
+    (defun cluster:handle (job)
+      (let
+        loop
+        ((i 0) (x (car job)) (n 0))
+        (if (= i (car (cdr job)))
+          n
+          (let* ((x1 (%lcg x)) (x2 (%lcg x1)) (u (/ x1 2147483648.0)) (v (/ x2 2147483648.0)))
+            (loop (+ i 1) x2 (if (<= (+ (* u u) (* v v)) 1.0) (+ n 1) n))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Worker
+    ;; ------------------------------------------------------------------
+
+    ;; Entry points the coordinator may spawn on this node. The pool spawns
+    ;; 'pool-worker; add more (name . procedure) pairs for spawn-on.
+    (define %entries (list (cons 'pool-worker (pool:worker-entry cluster:handle))))
+
+    ;; args: --name N --connect EP --cookie-file F [--parent NODE]
+    ;;       [--fingerprint S] [--insecure]  (see std.actor.agent)
+    (defun %run-worker (args) (agent:main %entries args))
+
+    ;; ------------------------------------------------------------------
+    ;; Coordinator
+    ;; ------------------------------------------------------------------
+
+    (define %coordinator-spec
+      '((name (--name) string "eta@coordinator")
+        (listen (--listen) string "tcp://0.0.0.0:9100")
+        (cookie-file (--cookie-file) string "/run/secrets/eta-cookie")
+        (fingerprint (--fingerprint) string "")
+        (insecure (--insecure) flag)
+        (min-nodes (--min-nodes) int 1)
+        (per-node (--per-node) int 2)
+        (jobs (--jobs) int 64)
+        (samples (--samples) int 200000)
+        (wait-ms (--wait-ms) int 120000)))
+
+    (defun %say parts
+      (for-each display parts)
+      (newline))
+
+    (defun %contains? (x xs)
+      (cond ((null? xs) #f) ((equal? x (car xs)) #t) (#t (%contains? x (cdr xs)))))
+
+    ;; Coordinator state, a vector so helpers can update it:
+    ;;   0 pool (#f until the first node joins)
+    ;;   1 names of the nodes in the pool
+    ;;   2 workers to start on each node
+    (defun %pool-of (st) (vector-ref st 0))
+
+    (defun %added (st) (vector-ref st 1))
+
+    (defun %add-node! (st node)
+      (let ((per-node (vector-ref st 2)))
+        (if (%pool-of st)
+          (pool:add-node! (%pool-of st) node per-node)
+          (vector-set! st 0 (pool:start 'nodes (list node) 'per-node per-node 'local 0)))
+        (vector-set! st 1 (cons node (%added st)))))
+
+    ;; Forget nodes that have gone, and add every connected node whose agent
+    ;; answers and that is not in the pool yet. A node that connected but has
+    ;; not registered its agent yet is tried again on the next call.
+    (defun %join-nodes! (st)
+      (let* ((current (map car (nodes)))
+             (gone (filter (lambda (n) (not (%contains? n current))) (%added st))))
+        (for-each (lambda (n) (%say "node left:   " n)) gone)
+        (vector-set! st 1 (filter (lambda (n) (%contains? n current)) (%added st)))
+        (for-each
+          (lambda (n)
+            (unless (%contains? n (%added st))
+              (when (agent:ping n 1000)
+                (let ((r (catch (cons 'ok (%add-node! st n)))))
+                  (if (and (pair? r) (eq? (car r) 'ok))
+                    (%say "node joined: " n "  (workers in pool: " (pool:size (%pool-of st)) ")")
+                    (%say "node " n " could not be added yet; retrying"))))))
+          current)))
+
+    (defun %await-nodes! (st min-nodes wait-ms)
+      (let
+        ((deadline (+ (time:monotonic-ms) wait-ms)))
+        (%say "waiting for " min-nodes " worker node(s)...")
+        (let
+          loop
+          ()
+          (%join-nodes! st)
+          (cond ((>= (length (%added st)) min-nodes) #t)
+            ((> (time:monotonic-ms) deadline)
+             (error "coordinator: timed out waiting for worker nodes; nodes in pool:" (%added st)))
+            (#t (time:sleep-ms 250) (loop))))))
+
+    ;; Run until every job has an outcome. Polls the pool every 20 ms, looks
+    ;; for new or lost nodes every second, and reports progress every 5 s.
+    (defun %drive! (st ids)
+      (let
+        loop
+        ((last-join (time:monotonic-ms)) (last-report (time:monotonic-ms)))
+        (let ((p (%pool-of st)) (now (time:monotonic-ms)))
+          (pool:poll! p)
+          (unless (every? (lambda (id) (pool:result p id)) ids)
+            (when (>= (- now last-join) 1000) (%join-nodes! st))
+            (when (>= (- now last-report) 5000)
+              (%say
+                "progress: "
+                (length (filter (lambda (id) (pool:result p id)) ids))
+                "/"
+                (length ids)
+                " jobs, "
+                (pool:size p)
+                " workers on "
+                (length (%added st))
+                " node(s)"))
+            (time:sleep-ms 20)
+            (loop
+              (if (>= (- now last-join) 1000) now last-join)
+              (if (>= (- now last-report) 5000) now last-report))))))
+
+    (defun %run-coordinator (argv)
+      (let* ((o (args:parse %coordinator-spec argv))
+             (name (args:get o 'name))
+             (settings
+               (append
+                 (list
+                   'name
+                   name
+                   'cookie-file
+                   (args:get o 'cookie-file)
+                   'fingerprint
+                   (args:get o 'fingerprint))
+                 (if (args:get o 'insecure #f)(list 'insecure #t) '())))
+             (endpoint (apply node-listen (args:get o 'listen) settings)))
+        (unless endpoint (error "coordinator: cannot listen on" (args:get o 'listen)))
+        (%say "coordinator " name " listening on " endpoint)
+        (let ((st (vector #f '() (args:get o 'per-node))))
+          (%await-nodes! st (args:get o 'min-nodes) (args:get o 'wait-ms))
+          (let* ((p (%pool-of st))
+                 (samples (args:get o 'samples))
+                 (jobs (map (lambda (k) (list (+ 1 k) samples)) (iota (args:get o 'jobs))))
+                 (started (time:monotonic-ms))
+                 (ids (map (lambda (job) (pool:submit p job)) jobs)))
+            (%say "running " (length ids) " jobs of " samples " samples")
+            (%drive! st ids)
+            (let* ((outcomes (map (lambda (id) (pool:result p id)) ids))
+                   (ok (filter (lambda (r) (not (pool:failed? r))) outcomes))
+                   (failed (filter pool:failed? outcomes))
+                   (hits (foldl + 0 (map cdr ok))))
+              (%say "jobs: " (length ok) " ok, " (length failed) " failed")
+              (for-each (lambda (r) (%say "  failed: " (cdr r))) failed)
+              (when (pair? ok)
+                (%say "pi ~ " (* 4.0 (/ hits (* (length ok) samples)))))
+              (%say "elapsed ms: " (- (time:monotonic-ms) started))
+              (%say "nodes: " (%added st))
+              (%say "per worker (node outstanding completed): " (hash-map-ref (pool:stats p) 'workers))
+              (%say "retried after lost workers: " (hash-map-ref (pool:stats p) 'retried))
+              (pool:stop p))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Entry
+    ;; ------------------------------------------------------------------
+
+    (defun %usage ()
+      (%say "usage: eta run -p launcher -- worker --name N --connect EP --cookie-file F ...")
+      (%say "       eta run -p launcher -- coordinator [--listen EP] [--min-nodes N] ..."))
+
+    (defun cluster:main (argv)
+      (cond ((null? argv) (%usage))
+        ((equal? (car argv) "worker") (%run-worker (cdr argv)))
+        ((equal? (car argv) "coordinator") (%run-coordinator (cdr argv)))
+        (#t (%usage))))))

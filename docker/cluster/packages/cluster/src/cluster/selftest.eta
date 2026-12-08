@@ -1,0 +1,91 @@
+;;; cluster/selftest.eta - Check that every native sidecar loads in this image.
+;;;
+;;;   docker run --rm eta-actor:dev selftest
+;;;
+;;; Each check calls one primitive of a sidecar, which loads it. Checks run
+;;; on the main thread and again in a spawned actor, because each actor VM
+;;; binds the sidecars again (pool workers are actors). Prints one line per
+;;; check and `selftest: ok` or `selftest: FAILED`.
+;;;
+;;; eta-http is not loaded on demand; the cluster package lists it as a
+;;; dependency, which is what makes net.http importable here.
+
+(module cluster.selftest
+  (import std.core
+    std.collections
+    std.io
+    std.actor
+    (only std.torch ones numel)
+    (only std.stats stats:mean)
+    (only std.log log:info)
+    (only ml.lightgbm dataset-from-list)
+    (only db.duckdb duckdb:open duckdb:query duckdb:close!)
+    (only net.http http-version))
+  (export selftest:main)
+  (begin
+
+    (defun %check-duckdb ()
+      (let* ((c (duckdb:open ":memory:")) (r (duckdb:query c "select 42 as answer")))
+        (duckdb:close! c)
+        r))
+
+    ;; (name . thunk); a thunk that returns normally passes.
+    (define %checks
+      (list
+        (cons "torch" (lambda () (numel (ones '(2 3)))))
+        (cons "stats" (lambda () (stats:mean '(1.0 2.0 3.0))))
+        (cons "log" (lambda () (log:info "selftest: log sidecar")))
+        (cons "lightgbm" (lambda () (dataset-from-list '((1.0 2.0) (2.0 1.0)) '(0.0 1.0))))
+        (cons "duckdb" %check-duckdb)
+        (cons "http" (lambda () (http-version)))))
+
+    ;; A list of (name ok? detail) for every check.
+    (defun %run-checks ()
+      (map
+        (lambda (check)
+          (let ((r (catch (cons 'ok ((cdr check))))))
+            (if (and (pair? r) (eq? (car r) 'ok))
+              (list (car check) #t "")
+              (list (car check) #f r))))
+        %checks))
+
+    (defun %report (where results)
+      (for-each
+        (lambda (r)
+          (display (string-append "  " where " " (car r) ": "))
+          (if (car (cdr r)) (display "ok") (begin (display "FAILED ") (write (car (cdr (cdr r))))))
+          (newline))
+        results)
+      (every? (lambda (r) (car (cdr r))) results))
+
+    ;; Results from inside an actor, sent back as plain data (the error
+    ;; values are turned into strings so they can cross the mailbox).
+    (defun %actor-results ()
+      (let ((parent (self)))
+        (spawn
+          (lambda ()
+            (send
+              parent
+              (list
+                'selftest
+                (map
+                  (lambda (r)
+                    (list
+                      (car r)
+                      (car (cdr r))
+                      (let ((out (open-output-string)))
+                        (write (car (cdr (cdr r))) out)
+                        (get-output-string out))))
+                  (%run-checks))))))
+        (let ((m (receive-after 60000)))
+          (if (and (pair? m) (eq? (car m) 'selftest))
+            (car (cdr m))
+            (list (list "actor" #f "no reply from the spawned actor within 60 s"))))))
+
+    (defun selftest:main ()
+      (display "selftest: native sidecars")
+      (newline)
+      (let* ((main-ok (%report "main " (%run-checks))) (actor-ok (%report "actor" (%actor-results))))
+        (display (if (and main-ok actor-ok) "selftest: ok" "selftest: FAILED"))
+        (newline)
+        (and main-ok actor-ok)))))

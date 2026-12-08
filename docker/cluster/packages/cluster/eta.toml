@@ -1,0 +1,14 @@
+[package]
+name = "cluster"
+version = "0.1.0"
+license = "Apache-2.0"
+
+[compatibility]
+eta = ">=0.3, <0.4"
+
+[dependencies]
+# eta-http is the one sidecar that is not loaded on demand, so it is listed
+# here. The path is relative so it resolves both in the repo (repo root
+# packages/) and in the image, where this workspace sits at
+# /opt/eta/docker/cluster next to the bundle's /opt/eta/packages/.
+eta-http = { path = "../../../../packages/net/native/http" }
