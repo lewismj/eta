@@ -835,13 +835,31 @@ void PrimReg::register_actor_bridge() {
             auto timeout = decode_receive_timeout(heap, intern_table, args[1]);
             if (!timeout.has_value()) return std::unexpected(timeout.error());
 
+            /**
+             * An actor on the pool scheduler must not wait on its thread
+             * (see VM::receive_may_suspend): it looks without waiting and,
+             * finding nothing it wants, suspends; the VM runs this receive
+             * again when a newer message arrives or the deadline passes.
+             */
+            const auto now = std::chrono::steady_clock::now();
+            const bool may_suspend = vm->receive_may_suspend()
+                && (!timeout->has_value() || (*timeout)->count() > 0);
+            auto& deadline = vm->receive_deadline();
+            std::size_t seen_before = 0;
+            std::optional<std::chrono::milliseconds> wait_for = *timeout;
+            if (may_suspend) {
+                if (!deadline.has_value() && timeout->has_value()) deadline = now + **timeout;
+                seen_before = vm->actor_system()->mailbox_size(*pid).value_or(0);
+                wait_for = std::chrono::milliseconds(0);
+            }
+
             std::optional<actor::ActorSystem::Message> payload;
             if (args[0] == nanbox::False) {
-                payload = vm->actor_system()->receive(*pid, *timeout);
+                payload = vm->actor_system()->receive(*pid, wait_for);
             } else {
                 auto matched_payload = vm->actor_system()->receive_matching(
                     *pid,
-                    *timeout,
+                    wait_for,
                     [&heap, &intern_table, vm, matcher = args[0]](
                         const actor::ActorSystem::Message& candidate)
                         -> std::expected<bool, RuntimeError> {
@@ -856,9 +874,21 @@ void PrimReg::register_actor_bridge() {
                         return *matched != nanbox::False;
                     });
                 if (!matched_payload.has_value()) {
+                    if (may_suspend) deadline.reset();
                     return std::unexpected(matched_payload.error());
                 }
                 payload = *matched_payload;
+            }
+
+            if (may_suspend) {
+                if (!payload.has_value()
+                    && !(deadline.has_value() && std::chrono::steady_clock::now() >= *deadline)) {
+                    vm->actor_system()->prepare_receive_suspend(*pid, seen_before, deadline);
+                    vm->request_receive_suspend();
+                    return nanbox::Nil;
+                }
+                /// Received, or timed out: this receive is over.
+                deadline.reset();
             }
 
             if (!payload.has_value()) return nanbox::False;

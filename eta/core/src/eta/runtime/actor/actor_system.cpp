@@ -717,6 +717,65 @@ void ActorSystem::complete_actor(const types::Pid& pid, ExitReason reason) {
     apply_remote_down_signals(remote_down_signals);
 }
 
+bool ActorSystem::current_actor_is_scheduled() const {
+    const auto pid = current_pid();
+    if (!pid.has_value()) return false;
+    std::lock_guard lock(mutex_);
+    auto process = lookup_process_unsafe(*pid);
+    return process && process->managed_by_scheduler;
+}
+
+void ActorSystem::prepare_receive_suspend(
+    const types::Pid& pid,
+    std::size_t seen_mailbox_size,
+    std::optional<std::chrono::steady_clock::time_point> deadline) {
+    {
+        std::lock_guard lock(mutex_);
+        auto process = lookup_process_unsafe(pid);
+        if (!process) return;
+        process->receive_seen_size.store(seen_mailbox_size, std::memory_order_release);
+        process->receive_suspended.store(true, std::memory_order_release);
+    }
+    if (!deadline.has_value()) return;
+
+    std::lock_guard timer_lock(receive_timer_mutex_);
+    if (receive_timer_stop_) return;
+    /// A receive resumed early suspends again with the same deadline: one timer is enough.
+    auto [first, last] = receive_timers_.equal_range(*deadline);
+    for (auto it = first; it != last; ++it) {
+        if (it->second == pid) return;
+    }
+    receive_timers_.emplace(*deadline, pid);
+    if (!receive_timer_thread_.joinable()) {
+        receive_timer_thread_ = std::thread([this] { receive_timer_loop(); });
+    }
+    receive_timer_cv_.notify_one();
+}
+
+void ActorSystem::receive_timer_loop() {
+    std::unique_lock lock(receive_timer_mutex_);
+    while (!receive_timer_stop_) {
+        if (receive_timers_.empty()) {
+            receive_timer_cv_.wait(lock);
+            continue;
+        }
+        const auto next = receive_timers_.begin()->first;
+        if (std::chrono::steady_clock::now() < next) {
+            receive_timer_cv_.wait_until(lock, next);
+            continue;
+        }
+        std::vector<types::Pid> due;
+        const auto now = std::chrono::steady_clock::now();
+        while (!receive_timers_.empty() && receive_timers_.begin()->first <= now) {
+            due.push_back(receive_timers_.begin()->second);
+            receive_timers_.erase(receive_timers_.begin());
+        }
+        lock.unlock();
+        for (const auto& pid : due) notify_external_runnable(pid);
+        lock.lock();
+    }
+}
+
 std::optional<ActorSystem::Message> ActorSystem::receive(
     const types::Pid& pid,
     std::optional<std::chrono::milliseconds> timeout) {
@@ -1101,11 +1160,21 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
         auto refreshed = lookup_process_unsafe(pid);
         if (!refreshed) return;
         if (!refreshed->alive.load(std::memory_order_acquire)) return;
+        /**
+         * A receive that suspended has already looked at the first
+         * `seen` messages and wanted none of them: only a newer one (or
+         * its deadline's timer) makes it worth running again.
+         */
+        const bool receive_suspended =
+            refreshed->receive_suspended.exchange(false, std::memory_order_acq_rel);
+        const std::size_t seen = receive_suspended
+            ? refreshed->receive_seen_size.load(std::memory_order_acquire)
+            : 0;
         if (refreshed->run_state.load(std::memory_order_relaxed) == RunState::Runnable) {
             enqueue_runnable_unsafe(refreshed);
             return;
         }
-        if (refreshed->mailbox->size() > 0) {
+        if (refreshed->mailbox->size() > seen) {
             refreshed->run_state.store(RunState::Runnable, std::memory_order_relaxed);
             enqueue_runnable_unsafe(refreshed);
         } else {
@@ -1223,6 +1292,16 @@ void ActorSystem::set_current_thread_last_yield_reason(YieldReason reason) noexc
 
 void ActorSystem::shutdown() {
     if (shutting_down_.exchange(true, std::memory_order_acq_rel)) return;
+    {
+        std::lock_guard timer_lock(receive_timer_mutex_);
+        receive_timer_stop_ = true;
+        receive_timers_.clear();
+    }
+    receive_timer_cv_.notify_all();
+    if (receive_timer_thread_.joinable()
+        && receive_timer_thread_.get_id() != std::this_thread::get_id()) {
+        receive_timer_thread_.join();
+    }
     if (node_transport_) {
         node_transport_->shutdown();
     }

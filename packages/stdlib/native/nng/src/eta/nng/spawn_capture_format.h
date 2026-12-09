@@ -507,17 +507,25 @@ serialize_spawn_capture(
         }
     }
 
+    /**
+     * Breadth-first over the closure graph: encoding a closure's upvalues
+     * appends any closure not seen yet to writer.closures, which may
+     * reallocate it. So no reference into writer.closures is held across
+     * write_value: the upvalues are copied out and the encoding is stored
+     * back by index afterwards.
+     */
     for (std::size_t i = 0; i < writer.closures.size(); ++i) {
-        auto& node = writer.closures[i];
-        node.encoded_upvals.resize(node.upvals.size());
-        for (std::size_t j = 0; j < node.upvals.size(); ++j) {
+        const std::vector<LispVal> node_upvals = writer.closures[i].upvals;
+        std::vector<std::vector<uint8_t>> encoded(node_upvals.size());
+        for (std::size_t j = 0; j < node_upvals.size(); ++j) {
             const auto root = std::string("closure-upvalue[") + std::to_string(i)
                             + "][" + std::to_string(j) + "]";
-            if (!writer.write_value(node.upvals[j], node.encoded_upvals[j], root)) {
+            if (!writer.write_value(node_upvals[j], encoded[j], root)) {
                 return std::unexpected(writer.error_msg.empty()
                     ? std::string("failed to encode closure upvalue") : writer.error_msg);
             }
         }
+        writer.closures[i].encoded_upvals = std::move(encoded);
     }
 
     std::vector<uint8_t> out;

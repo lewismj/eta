@@ -420,6 +420,47 @@ BOOST_AUTO_TEST_CASE(actor_repeated_spawn_reuses_bytecode_but_not_captures) {
     BOOST_TEST(harness.as_int(result) == 2646700);
 }
 
+BOOST_AUTO_TEST_CASE(actor_spawn_captures_closures_nested_in_closure_upvalues) {
+    /// The thunk reaches `holder`, whose upvalues are lists of closures the
+    /// capture writer has not seen yet. Encoding them grows the writer's
+    /// closure table while it walks holder's upvalues; the walk must not keep
+    /// a reference into that table (it once did: a use-after-free that
+    /// crashed the parent or sent children corrupt captures). Each child
+    /// calls every nested closure and replies with the sum, so a damaged
+    /// capture shows as a wrong total, not only as a crash.
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.nested_closure_captures
+  (import std.actor)
+  (define me (self))
+  (define (make-fns i n)
+    (if (< i n) (cons (lambda () i) (make-fns (+ i 1) n)) '()))
+  (define (sum-calls fns)
+    (if (null? fns) 0 (+ ((car fns)) (sum-calls (cdr fns)))))
+  (define fns-a (make-fns 0 64))
+  (define fns-b (make-fns 64 128))
+  (define fns-c (make-fns 128 192))
+  (define holder
+    (let ((a fns-a) (b fns-b) (c fns-c))
+      (lambda () (+ (sum-calls a) (sum-calls b) (sum-calls c)))))
+  (define (spawn-all k n)
+    (if (< k n)
+        (begin
+          (spawn (lambda () (send me (holder))))
+          (spawn-all (+ k 1) n))
+        #t))
+  (define (collect k acc)
+    (if (= k 0)
+        acc
+        (let ((msg (receive-after 10000)))
+          (if msg (collect (- k 1) (+ acc msg)) -1))))
+  (spawn-all 0 40)
+  (define result (collect 40 0)))
+)eta");
+    /// 40 children, each summing 0..191 = 18336.
+    BOOST_TEST(harness.as_int(result) == 40 * 18336);
+}
+
 BOOST_AUTO_TEST_CASE(actor_receive_timeout_returns_false) {
     ActorHarness harness;
     auto result = harness.run_module(R"eta(
@@ -729,6 +770,94 @@ BOOST_AUTO_TEST_CASE(actor_scheduler_env_thread_per_actor_is_honored) {
     BOOST_TEST(
         static_cast<int>(actor_system->scheduler_mode())
         == static_cast<int>(ActorSystem::SchedulerMode::ThreadPerActor));
+}
+
+BOOST_AUTO_TEST_CASE(actor_waiting_actors_do_not_hold_scheduler_threads) {
+    /// Eight actors wait in receive on one scheduler thread. A receive with
+    /// no message must suspend the actor, not block the thread: once it
+    /// blocked, the first waiting actor held the only thread and the other
+    /// seven never ran (a worker pool larger than the scheduler hung).
+    ScopedEnvVar schedulers("ETA_ACTOR_SCHEDULERS", "1");
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.waiting_actors
+  (import std.actor)
+  (define me (self))
+  (define (spawn-waiters k n acc)
+    (if (< k n)
+        (spawn-waiters (+ k 1) n
+          (cons (spawn (lambda ()
+                         (let ((msg (receive-after 'wait)))
+                           (send me (* 2 msg)))))
+                acc))
+        acc))
+  (define waiters (spawn-waiters 0 8 '()))
+  (define (send-all ws i)
+    (if (null? ws) #t (begin (send (car ws) i) (send-all (cdr ws) (+ i 1)))))
+  (send-all waiters 1)
+  (define (collect k acc)
+    (if (= k 0)
+        acc
+        (let ((msg (receive-after 10000)))
+          (if msg (collect (- k 1) (+ acc msg)) -1))))
+  (define result (collect 8 0)))
+)eta");
+    /// 2 * (1 + ... + 8)
+    BOOST_TEST(harness.as_int(result) == 72);
+}
+
+BOOST_AUTO_TEST_CASE(actor_suspended_receive_times_out_on_deadline) {
+    /// A finite receive-after in a suspended actor still times out, at its
+    /// deadline counted from the first attempt, while another actor on the
+    /// same single scheduler thread waits with no deadline at all.
+    ScopedEnvVar schedulers("ETA_ACTOR_SCHEDULERS", "1");
+    ActorHarness harness;
+    const auto start = std::chrono::steady_clock::now();
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.suspended_timeout
+  (import std.actor)
+  (define me (self))
+  (define sleeper (spawn (lambda () (send me (list 'sleeper (receive-after 'wait))))))
+  (spawn (lambda () (send me (list 'timer (receive-after 150)))))
+  (define first (receive-after 10000))
+  (send sleeper 'wake)
+  (define second (receive-after 10000))
+  (define result
+    (and (equal? first '(timer #f))
+         (equal? second '(sleeper wake)))))
+)eta");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    BOOST_TEST(result == eta::runtime::nanbox::True);
+    BOOST_TEST(elapsed >= 150);
+    BOOST_TEST(elapsed < 5000);
+}
+
+BOOST_AUTO_TEST_CASE(actor_suspended_selective_receive_waits_past_unwanted_messages) {
+    /// receive-match suspends while only unwanted messages are queued, and
+    /// wakes for the wanted one sent later; the unwanted ones stay queued
+    /// in order.
+    ScopedEnvVar schedulers("ETA_ACTOR_SCHEDULERS", "1");
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.suspended_selective
+  (import std.actor)
+  (define me (self))
+  (define picky
+    (spawn
+      (lambda ()
+        (let* ((wanted (receive-match (lambda (m) (eq? (car m) 'wanted)) 10000))
+               (rest1 (receive-after 0))
+               (rest2 (receive-after 0)))
+          (send me (list wanted rest1 rest2))))))
+  (send picky '(noise 1))
+  (send picky '(noise 2))
+  (receive-after 100)
+  (send picky '(wanted 3))
+  (define reply (receive-after 10000))
+  (define result (equal? reply '((wanted 3) (noise 1) (noise 2)))))
+)eta");
+    BOOST_TEST(result == eta::runtime::nanbox::True);
 }
 
 BOOST_AUTO_TEST_CASE(actor_selective_receive_preserves_unmatched_order) {

@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <utility>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <condition_variable>
 #include <mutex>
@@ -388,6 +389,24 @@ public:
     }
 
     /**
+     * Suspending receive. A receive that finds no message must not block
+     * the thread of an actor run by the pool scheduler: that thread serves
+     * every actor, so actors waiting for messages would starve the rest.
+     * While a receive primitive called by such an actor runs,
+     * receive_may_suspend() is true; finding no message, the primitive
+     * calls request_receive_suspend() instead of waiting. The VM then
+     * leaves the call to be run again and ends the slice BlockedOnReceive;
+     * the scheduler resumes the actor when a message arrives, or at the
+     * receive's deadline (kept in receive_deadline() across the retries,
+     * so a timeout counts from the first attempt).
+     */
+    [[nodiscard]] bool receive_may_suspend() const noexcept { return receive_may_suspend_; }
+    void request_receive_suspend() noexcept { receive_suspend_requested_ = true; }
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>& receive_deadline() noexcept {
+        return receive_deadline_;
+    }
+
+    /**
      * @brief Install actor spawn callback used by `%actor-spawn`.
      */
     void set_actor_spawn_hook(ActorSpawnHook hook) {
@@ -692,6 +711,11 @@ private:
     std::optional<ExecuteSliceStatus> pending_run_loop_status_{};
     std::optional<PendingBlockingPrimitive> pending_blocking_primitive_{};
 
+    /// Suspending receive (see receive_may_suspend()).
+    bool receive_may_suspend_{false};
+    bool receive_suspend_requested_{false};
+    std::optional<std::chrono::steady_clock::time_point> receive_deadline_{};
+
     void charge_reductions(std::uint64_t units = 1) noexcept;
 
     /**
@@ -727,9 +751,15 @@ private:
 
     void unpack_to_stack(LispVal value);
 
-    /// Unified call dispatch helper
+    /**
+     * Unified call dispatch helper. `retry_on_block`: the call comes
+     * straight from a Call/TailCall instruction, so it can be re-run by
+     * rewinding pc_ (the callee is pushed back above its arguments). Only
+     * such calls may suspend an actor in a receive.
+     */
     std::expected<DispatchResult, RuntimeError> dispatch_callee(
-        LispVal callee, uint32_t argc, bool is_tail, reader::lexer::Span call_span = {});
+        LispVal callee, uint32_t argc, bool is_tail, reader::lexer::Span call_span = {},
+        bool retry_on_block = false);
 
     /// Type-checked heap object accessor
     template<ObjectKind Kind, typename T>

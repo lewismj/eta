@@ -295,6 +295,7 @@ std::expected<VM::ExecuteSliceResult, RuntimeError> VM::execute_with_status(
         clear_exception_transfer();
         pending_run_loop_status_.reset();
         pending_blocking_primitive_.reset();
+        if (execute_depth_ <= 1) receive_deadline_.reset();
         /**
          * Push a sentinel frame to mark the bottom of this execution call.
          * This prevents CallCC from capturing frames above the point where execute() was called.
@@ -329,6 +330,7 @@ std::expected<VM::ExecuteSliceResult, RuntimeError> VM::execute_with_status(
         active_slice_entry_ = nullptr;
         pending_run_loop_status_.reset();
         pending_blocking_primitive_.reset();
+        if (execute_depth_ <= 1) receive_deadline_.reset();
         slice_reduction_budget_remaining_ = 0;
         return std::unexpected(run_result.error());
     }
@@ -362,6 +364,8 @@ std::expected<VM::ExecuteSliceResult, RuntimeError> VM::execute_with_status(
     active_slice_entry_ = nullptr;
     pending_run_loop_status_.reset();
     pending_blocking_primitive_.reset();
+    /// Only the actor's own execution owns a receive deadline, not a nested call (a matcher).
+    if (execute_depth_ <= 1) receive_deadline_.reset();
     slice_reduction_budget_remaining_ = 0;
     return out;
 }
@@ -591,7 +595,8 @@ std::expected<LispVal, RuntimeError> VM::tape_binary_op(OpCode op, LispVal a, Li
 
 /// Unified helper to dispatch a callee (Closure, Continuation, or Primitive)
 std::expected<DispatchResult, RuntimeError> VM::dispatch_callee(
-    LispVal callee, uint32_t argc, bool is_tail, reader::lexer::Span call_span) {
+    LispVal callee, uint32_t argc, bool is_tail, reader::lexer::Span call_span,
+    bool retry_on_block) {
     charge_reductions();
 
     /// Use try_get_as for consistent heap access pattern
@@ -825,8 +830,40 @@ std::expected<DispatchResult, RuntimeError> VM::dispatch_callee(
             }
         }
 
+        /**
+         * A receive by an actor that the pool scheduler runs may suspend
+         * instead of blocking the scheduler thread (see
+         * receive_may_suspend()). Only at the top of the actor's execution
+         * and for a call that can be re-run from its instruction. Kept in a
+         * local too: a receive-match runs its matcher through nested calls,
+         * whose own primitive calls reset the member.
+         */
+        const bool may_suspend_receive = retry_on_block
+            && execute_depth_ == 1
+            && !pending_blocking_primitive_.has_value()
+            && actor_system_
+            && actor_system_->scheduler_mode() == actor::ActorSystem::SchedulerMode::Pool
+            && prim->debug_name == "%actor-receive"
+            && actor_system_->current_actor_is_scheduled();
+        receive_may_suspend_ = may_suspend_receive;
+        receive_suspend_requested_ = false;
+
         prof::ScopedPrimitiveCall primitive_scope(prim_name);
         auto res = prim->func(args_span);
+        const bool suspend_receive = may_suspend_receive && receive_suspend_requested_;
+        receive_may_suspend_ = false;
+        receive_suspend_requested_ = false;
+        if (suspend_receive && res) {
+            /**
+             * No message yet: leave the arguments where they are, put the
+             * callee back above them and step back onto the Call/TailCall,
+             * so that resuming the actor runs the receive again.
+             */
+            push(callee);
+            --pc_;
+            pending_run_loop_status_ = ExecuteSliceStatus::BlockedOnReceive;
+            return DispatchResult{DispatchAction::NonLocalTransfer, nullptr, 0};
+        }
         stack_.resize(args_start);
         if (!res) {
             if (is_non_local_transfer_error(res.error())) {
@@ -1165,7 +1202,8 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 LispVal callee = pop();
 
                 temp_roots_.push_back(callee);
-                auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/false, instr_span);
+                auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/false, instr_span,
+                                                   /*retry_on_block=*/true);
                 temp_roots_.pop_back();
                 if (!dispatch_res) return std::unexpected(dispatch_res.error());
 
@@ -1292,7 +1330,8 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 LispVal callee = pop();
 
                 temp_roots_.push_back(callee);
-                auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/true, instr_span);
+                auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/true, instr_span,
+                                                   /*retry_on_block=*/true);
                 temp_roots_.pop_back();
                 if (!dispatch_res) return std::unexpected(dispatch_res.error());
 

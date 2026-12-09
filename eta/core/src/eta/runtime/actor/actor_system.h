@@ -2,7 +2,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <map>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -295,6 +297,25 @@ public:
      * @brief Mark one actor runnable due to an external completion event.
      */
     void notify_external_runnable(const types::Pid& pid);
+
+    /**
+     * @brief True when this thread runs an actor that the pool scheduler
+     * dispatches (so its receive may suspend instead of blocking).
+     */
+    [[nodiscard]] bool current_actor_is_scheduled() const;
+
+    /**
+     * @brief Record that actor `pid` is about to suspend in a receive that
+     * found no message, having seen `seen_mailbox_size` messages before it
+     * looked (none of which it wanted). The scheduler parks it until a
+     * message beyond those arrives, or until `deadline`, when a timer
+     * makes it runnable so the receive can time out.
+     */
+    void prepare_receive_suspend(
+        const types::Pid& pid,
+        std::size_t seen_mailbox_size,
+        std::optional<std::chrono::steady_clock::time_point> deadline);
+
     [[nodiscard]] bool pid_exists(const types::Pid& pid) const;
     [[nodiscard]] bool register_name(std::string name, const types::Pid& pid);
     [[nodiscard]] bool unregister_name(std::string_view name);
@@ -358,6 +379,9 @@ private:
         std::atomic<std::uint64_t> reductions{0};
         std::atomic<RunState> run_state{RunState::Runnable};
         std::atomic<YieldReason> last_yield_reason{YieldReason::None};
+        /// Set by prepare_receive_suspend, read once when the slice ends.
+        std::atomic<bool> receive_suspended{false};
+        std::atomic<std::size_t> receive_seen_size{0};
     };
 
     [[nodiscard]] types::Pid allocate_pid_unsafe();
@@ -434,6 +458,19 @@ private:
     std::atomic<bool> shutting_down_{false};
     SchedulerMode scheduler_mode_{SchedulerMode::ThreadPerActor};
     std::unique_ptr<Scheduler> scheduler_{};
+
+    /**
+     * Receive deadlines: one thread, started on first use, makes each actor
+     * runnable when its deadline passes. A wake-up for an actor that has
+     * since moved on is harmless: its receive just finds nothing and
+     * suspends again.
+     */
+    void receive_timer_loop();
+    std::mutex receive_timer_mutex_{};
+    std::condition_variable receive_timer_cv_{};
+    std::multimap<std::chrono::steady_clock::time_point, types::Pid> receive_timers_{};
+    std::thread receive_timer_thread_{};
+    bool receive_timer_stop_{false};
 };
 
 } // namespace eta::runtime::actor
