@@ -15,7 +15,7 @@ entry = "eta_register_http_extension_v1"
 [[native.targets]]
 triple = "x86_64-pc-windows-msvc"
 artifact = "libs/amd64/eta_http.dll"
-sha256 = "c87632de82afaa48c255926c0677cb9f380e7e96a924edf6fccb414b006260b0"
+sha256 = "bb5414a7138076fbc7e05fa2bc96657d114ee662c0ff819ba8494c3d08d5d01e"
 
 [[native.targets]]
 triple = "x86_64-unknown-linux-gnu"
