@@ -14,7 +14,9 @@ import { areaTriangles, planArea } from '../geometry';
 
 export class AreaLayer {
   readonly mesh: THREE.Mesh;
-  private readonly geometry = new THREE.BufferGeometry();
+  private geometry = new THREE.BufferGeometry();
+  /** Vertices the current geometry was built for. */
+  private vertices = 0;
   private readonly material = flatMaterial();
   private readonly uColor = uniform(new THREE.Color());
   private readonly uOpacity = uniform(0.3);
@@ -49,6 +51,18 @@ export class AreaLayer {
 
   private setAttributes(from: Float32Array, to: Float32Array, v: Float32Array, alpha: Float32Array): void {
     const n = v.length;
+    // A new vertex count needs a new geometry. The WebGPU renderer keeps the
+    // GPU buffers it made for a geometry's attributes, so swapping in larger
+    // arrays leaves it drawing n vertices from the old, smaller buffers: the
+    // draw fails validation and the whole plot goes blank (a histogram whose
+    // bins grow as results arrive).
+    if (n !== this.vertices && this.mesh) {
+      const old = this.geometry;
+      this.geometry = new THREE.BufferGeometry();
+      this.mesh.geometry = this.geometry;
+      old.dispose();
+    }
+    this.vertices = n;
     const g = this.geometry;
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * n), 3));
     g.setAttribute('aFrom', new THREE.BufferAttribute(from, 2));

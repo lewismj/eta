@@ -81,7 +81,8 @@
     ;;@doc (chart:axis label . props)
     ;;@category Chart
     ;;@module std.chart
-    ;; Axis description. Props: 'format ("num", "pct", "bp", "int", "usd"),
+    ;; Axis description. Props: 'format ("num", "pct", "bp", "int", "usd",
+    ;; "year": calendar years, e.g. 2013 for 2013.5),
     ;; 'min, 'max, 'zero (include zero in the domain).
     ;;@example
     ;; (chart:axis "Return" 'format "pct")
@@ -235,7 +236,10 @@
     ;; default, symmetric around 0; or "sequential"), 'min, 'max, 'format,
     ;; 'show-values, 'selected-row (a row label), 'on-select (called with
     ;; the row label and the column label), 'title, 'height (pixels; the
-    ;; rows then share it instead of keeping their natural height).
+    ;; rows then share it instead of keeping their natural height),
+    ;; 'legend (a caption for the colour scale drawn under the grid, which
+    ;; labels five values). With more than 24 columns the cells shrink to
+    ;; fit and only about twelve columns are labelled.
     ;;@example
     ;; (chart:heatmap '("CP-01") '("oil" "fx") '((0.5 -0.2)))
     (defun chart:heatmap (row-labels col-labels cells . opts)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cellColor, cellInk, heatmapScale, legendGradient, legendTicks, parseHeatmap, validateHeatmap, valueAt,
+  cellColor, cellInk, columnLabelStride, heatmapScale, isDense, legendGradient, legendTicks, parseHeatmap,
+  validateHeatmap, valueAt,
 } from './heatmapModel';
 
 const p = {
@@ -77,13 +78,28 @@ describe('heatmapScale', () => {
 });
 
 describe('legend and ink', () => {
-  it('diverging legend shows min, mid and max', () => {
-    const s = heatmapScale(parseHeatmap(p), 'dark');
-    expect(legendTicks(s, 'num').map((t) => t.at)).toEqual([0, 0.5, 1]);
+  it('diverging legend labels the ends, the midpoint and each arm halfway', () => {
+    const s = heatmapScale(parseHeatmap({ ...p, scale: 'diverging', mid: 1, min: -1, max: 5 }), 'dark');
+    const t = legendTicks(s, 'num');
+    expect(t.map((x) => x.at)).toEqual([0, 0.25, 0.5, 0.75, 1]);
+    expect(t.map((x) => x.label)).toEqual(['−1.00', '0', '1.00', '3.00', '5.00']);
   });
-  it('sequential legend shows the two ends', () => {
-    const s = heatmapScale(parseHeatmap({ ...p, scale: 'sequential' }), 'dark');
-    expect(legendTicks(s, 'num')).toHaveLength(2);
+  it('sequential legend labels five evenly spaced values', () => {
+    const s = heatmapScale(parseHeatmap({ ...p, scale: 'sequential', min: 0, max: 0.2 }), 'dark');
+    const t = legendTicks(s, 'pct');
+    expect(t.map((x) => x.at)).toEqual([0, 0.25, 0.5, 0.75, 1]);
+    expect(t.map((x) => x.label)).toEqual(['0%', '5.00%', '10.00%', '15.00%', '20.00%']);
+  });
+  it('a legend caption is read from the props', () => {
+    expect(parseHeatmap({ ...p, legend: 'Share' }).legend).toBe('Share');
+    expect(parseHeatmap(p).legend).toBe('');
+  });
+  it('many columns make the grid dense, labelling about twelve of them', () => {
+    expect(isDense(24)).toBe(false);
+    expect(columnLabelStride(24)).toBe(1);
+    expect(isDense(240)).toBe(true);
+    expect(columnLabelStride(240)).toBe(20);
+    expect(columnLabelStride(151)).toBe(13);
   });
   it('gradient lists every stop with a position', () => {
     const g = legendGradient(heatmapScale(parseHeatmap(p), 'dark'), 5);

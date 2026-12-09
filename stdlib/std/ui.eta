@@ -373,6 +373,17 @@
     (defun ui:row args (apply ui:node 'row args))
     (defun ui:column args (apply ui:node 'column args))
     (defun ui:panel args (apply ui:node 'panel args))
+    ;;@doc (ui:card . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A surface like ui:panel; with 'on-click the whole card is the
+    ;; control. Both take 'title and 'icon, a Lucide icon drawn before the
+    ;; title: "chart-line", "cloud", "cpu", "database", "file-text",
+    ;; "flask-conical", "folder-open", "layers", "network", "play",
+    ;; "server", "settings", "shield-check" or "workflow" (any other name
+    ;; draws nothing).
+    ;;@example
+    ;; (ui:card 'title "Data" 'icon "database" (ui:text "Local files"))
     (defun ui:card args (apply ui:node 'card args))
     (defun ui:spacer args (apply ui:node 'spacer args))
     (defun ui:divider args (apply ui:node 'divider args))

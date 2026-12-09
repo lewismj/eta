@@ -122,6 +122,26 @@ export function surfaceScene(): Node {
   ]);
 }
 
+/**
+ * A histogram of `bins` bins with a marker line. Ids are fixed, so sending
+ * it again with another bin count updates the same layers in place.
+ */
+export function histogramScene(bins: number): Node {
+  const xs = Array.from({ length: bins }, (_, i) => i / 10);
+  const ys = xs.map((_, i) => 1 + ((i * 7) % 5));
+  const fixed = (id: string, t: string, p: Record<string, unknown>, c: Node[] = []): Node => ({ t, id, p, c });
+  return fixed('h', 'window', { title: 'Histogram' }, [
+    fixed('h/0', 'plot', {
+      title: 'Growing histogram',
+      x: fixed('h/x', 'axis', { label: 'Value', format: 'num' }),
+      y: fixed('h/y', 'axis', { label: 'Count', format: 'int' }),
+    }, [
+      fixed('h/0/0', 'area', { xs, y1s: ys, y0s: false, label: 'Counts', key: 'hist' }),
+      fixed('h/0/1', 'line', { xs: [0.5, 0.5], ys: [0, 5], label: 'Marker', key: 'marker' }),
+    ]),
+  ]);
+}
+
 export function render(tree: Node) {
   return [{ type: 'render', rev: 1, tree }];
 }

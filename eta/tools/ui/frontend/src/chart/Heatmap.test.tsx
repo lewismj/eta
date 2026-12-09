@@ -37,6 +37,24 @@ describe('Heatmap', () => {
     expect(cell(1, 0).style.background).toBe(rgb('#f3ada9'));
   });
 
+  it('a dense grid labels only some columns but names every one for screen readers', () => {
+    const cols = Array.from({ length: 48 }, (_, i) => `c${i}`);
+    render(() => <Heatmap node={node({ rows: ['r'], cols, values: cols.map((_, i) => i), 'show-values': true })} />);
+    const heads = screen.getAllByRole('columnheader');
+    expect(heads).toHaveLength(48);
+    expect(heads.filter((h) => h.textContent !== '').map((h) => h.textContent)).toEqual(
+      ['c0', 'c4', 'c8', 'c12', 'c16', 'c20', 'c24', 'c28', 'c32', 'c36', 'c40', 'c44']);
+    expect(heads[5].getAttribute('aria-label')).toBe('c5');
+    expect(document.querySelector('.heatmap-grid.dense')).toBeTruthy();
+    // No numbers printed in cells a few pixels wide.
+    expect(screen.getAllByRole('gridcell').every((c) => c.textContent === '')).toBe(true);
+  });
+
+  it('shows a caption beside the colour scale when given one', () => {
+    render(() => <Heatmap node={node({ legend: 'Elasticity' })} />);
+    expect(screen.getByLabelText('Colour scale').textContent).toContain('Elasticity');
+  });
+
   it('labels cells for screen readers', () => {
     render(() => <Heatmap node={node()} />);
     expect(screen.getByLabelText('CP-02 × oil: 2.90')).toBeTruthy();
@@ -96,9 +114,9 @@ describe('Heatmap', () => {
     expect(screen.queryAllByRole('gridcell')).toHaveLength(0);
   });
 
-  it('draws a legend with min, mid and max', () => {
+  it('draws a legend with five values: the ends, the middle and the quarter points', () => {
     render(() => <Heatmap node={node()} />);
     const ticks = Array.from(document.querySelectorAll('.heatmap-legend-ticks span')).map((e) => e.textContent);
-    expect(ticks).toEqual(['−2.90', '0', '2.90']);
+    expect(ticks).toEqual(['−2.90', '−1.45', '0', '1.45', '2.90']);
   });
 });

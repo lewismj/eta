@@ -48,6 +48,8 @@ export function Plot(props: { node: UiNode }) {
   const [cross, setCross] = createSignal<Crosshair | null>(null);
   const [failed, setFailed] = createSignal<string | null>(null);
   const [ready, setReady] = createSignal(false);
+  /** 'WebGPU' or 'WebGL2' once the first frame is drawn (for tests and diagnosis). */
+  const [renderer, setRenderer] = createSignal<string | undefined>(undefined);
 
   const xSpec = createMemo(() => axisSpec(props.node.p.x));
   const ySpec = createMemo(() => axisSpec(props.node.p.y));
@@ -74,7 +76,11 @@ export function Plot(props: { node: UiNode }) {
     }
     engine.init.catch((err) => setFailed(`GPU rendering unavailable: ${err}`));
     engine.onFrame = (d) => setDomain(d);
-    engine.onFirstFrame = () => setReady(true);
+    const e = engine;
+    engine.onFirstFrame = () => {
+      setRenderer(e.backendName);
+      setReady(true);
+    };
 
     const ro = new ResizeObserver(() => {
       const r = area.getBoundingClientRect();
@@ -255,7 +261,7 @@ export function Plot(props: { node: UiNode }) {
   const fixedHeight = () => typeof props.node.p.height === 'number' || !!categories();
 
   return (
-    <section class={fixedHeight() ? 'plot fixed-height' : 'plot'} style={style()} data-testid="plot" data-ready={ready() ? 'true' : undefined}>
+    <section class={fixedHeight() ? 'plot fixed-height' : 'plot'} style={style()} data-testid="plot" data-ready={ready() ? 'true' : undefined} data-renderer={renderer()}>
       <Show when={title() || subtitle() || legend().length > 1 || hasInfo(props.node.p)}>
         <header class="plot-head">
           <span class="plot-title">{title()}</span>

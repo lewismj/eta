@@ -11,6 +11,7 @@ import { FileButton, Slider, Select, TextInput, Toggle } from './inputs';
 import { Table } from './Table';
 import { InfoButton, hasInfo } from './info';
 import { renderMarkdown, typesetMath } from './markdown';
+import { Icon, hasIcon } from './icons';
 
 type NodeProps = { node: UiNode };
 
@@ -103,7 +104,8 @@ const Tabs: Component<NodeProps> = (props) => {
 };
 
 /**
- * A panel, or a card. A card given 'on-click is itself the control: the
+ * A panel, or a card, with an optional 'title and 'icon (a name from
+ * icons.tsx, drawn before the title). A card given 'on-click is itself the control: the
  * whole card is clickable and keyboard-focusable (Enter or Space), with no
  * button inside it. Clicks on controls inside the card (an info button, say)
  * stay with those controls.
@@ -136,9 +138,14 @@ const Panel: Component<NodeProps> = (props) => {
       onClick={onClick}
       onKeyDown={onKey}
     >
-      <Show when={str(props.node.p.title) || hasInfo(props.node.p)}>
+      <Show when={str(props.node.p.title) || hasInfo(props.node.p) || hasIcon(props.node.p.icon)}>
         <div class="panel-head">
-          <div class="panel-title">{str(props.node.p.title)}</div>
+          <div class="panel-heading">
+            <Show when={hasIcon(props.node.p.icon)}>
+              <Icon name={str(props.node.p.icon)} />
+            </Show>
+            <div class="panel-title">{str(props.node.p.title)}</div>
+          </div>
           <InfoButton id={props.node.id} title={str(props.node.p.title)} p={props.node.p as Record<string, unknown>} />
         </div>
       </Show>

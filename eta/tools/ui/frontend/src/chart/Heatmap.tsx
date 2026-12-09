@@ -5,7 +5,8 @@ import { formatNumber } from '../format';
 import { InfoButton, hasInfo } from '../info';
 import { theme } from '../theme';
 import {
-  cellColor, cellInk, heatmapScale, legendGradient, legendTicks, parseHeatmap, validateHeatmap, valueAt,
+  cellColor, cellInk, columnLabelStride, heatmapScale, isDense, legendGradient, legendTicks, parseHeatmap,
+  validateHeatmap, valueAt,
 } from './heatmapModel';
 
 interface Hover {
@@ -49,6 +50,8 @@ export function Heatmap(props: { node: UiNode }) {
   const height = () => (typeof props.node.p.height === 'number' ? props.node.p.height : null);
   const title = () => (typeof props.node.p.title === 'string' ? props.node.p.title : '');
   const subtitle = () => (typeof props.node.p.subtitle === 'string' ? props.node.p.subtitle : '');
+  const dense = () => isDense(spec().cols.length);
+  const stride = () => columnLabelStride(spec().cols.length);
 
   return (
     <section
@@ -65,19 +68,25 @@ export function Heatmap(props: { node: UiNode }) {
       </Show>
       <Show when={!problem()} fallback={<div class="plot-fallback" role="alert">{problem()}</div>}>
         <div
-          class="heatmap-grid"
+          class={dense() ? 'heatmap-grid dense' : 'heatmap-grid'}
           ref={grid}
           role="grid"
           aria-rowcount={spec().rows.length}
           aria-colcount={spec().cols.length}
           style={{
-            'grid-template-columns': `max-content repeat(${spec().cols.length}, minmax(44px, 1fr))`,
+            'grid-template-columns': `max-content repeat(${spec().cols.length}, minmax(${dense() ? 3 : 44}px, 1fr))`,
             'grid-template-rows': height() === null ? undefined : `auto repeat(${spec().rows.length}, minmax(0, 1fr))`,
           }}
           onMouseLeave={() => setHover(null)}
         >
           <span class="heatmap-corner" />
-          <For each={spec().cols}>{(c) => <span class="heatmap-col" role="columnheader">{c}</span>}</For>
+          <Index each={spec().cols}>
+            {(c, i) => (
+              <span class="heatmap-col" role="columnheader" aria-label={c()}>
+                {i % stride() === 0 ? c() : ''}
+              </span>
+            )}
+          </Index>
           <Index each={spec().rows}>
             {(rowLabel, r) => (
               <>
@@ -104,7 +113,7 @@ export function Heatmap(props: { node: UiNode }) {
                         onMouseEnter={(ev) => onEnter(r, c, ev)}
                         onClick={() => select(r, c)}
                       >
-                        <Show when={spec().showValues}>{formatNumber(v(), spec().format)}</Show>
+                        <Show when={spec().showValues && !dense()}>{formatNumber(v(), spec().format)}</Show>
                       </button>
                     );
                   }}
@@ -126,11 +135,16 @@ export function Heatmap(props: { node: UiNode }) {
           </Show>
         </div>
         <div class="heatmap-legend" aria-label="Colour scale">
-          <div class="heatmap-legend-bar" style={{ background: legendGradient(scale()) }} />
-          <div class="heatmap-legend-ticks">
-            <For each={legendTicks(scale(), spec().format)}>
-              {(t) => <span class="num" style={{ left: `${t.at * 100}%` }}>{t.label}</span>}
-            </For>
+          <Show when={spec().legend}>
+            <span class="heatmap-legend-label">{spec().legend}</span>
+          </Show>
+          <div class="heatmap-legend-scale">
+            <div class="heatmap-legend-bar" style={{ background: legendGradient(scale()) }} />
+            <div class="heatmap-legend-ticks">
+              <For each={legendTicks(scale(), spec().format)}>
+                {(t) => <span class="num" style={{ left: `${t.at * 100}%` }}>{t.label}</span>}
+              </For>
+            </div>
           </div>
         </div>
       </Show>

@@ -7,7 +7,10 @@ time except the built files.
 - **Stack:** SolidJS + TypeScript, built with Vite. Charts use three.js
   `WebGPURenderer` with TSL node materials (WebGPU, falling back to WebGL2).
   Panel help renders LaTeX with Temml (MathML), loaded as a separate chunk
-  only when a help drawer first opens.
+  only when a help drawer first opens. Panel and card icons are
+  [Lucide](https://lucide.dev) (`lucide-solid`, ISC licence): only the
+  icons named in `src/icons.tsx` are bundled, and the build writes
+  Lucide's licence to `licenses/lucide.txt` beside the bundle.
 - **Output:** `packages/stdlib/native/ui/web/` (git-ignored), which ships in
   the eta-ui sidecar package.
 - **Design tokens:** `src/theme.css`. Chart colours are the validated

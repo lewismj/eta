@@ -80,12 +80,16 @@ declare global {
   interface Window {
     /** Test fixture: render these messages instead of connecting to Eta. */
     __ETA_FIXTURE__?: Message[];
+    /** Test fixture only: deliver a message as if Eta had sent it. */
+    __ETA_SEND__?: (m: Message) => void;
   }
 }
 
 if (window.__ETA_FIXTURE__) {
   setState('status', 'live');
   for (const m of window.__ETA_FIXTURE__) onMessage(m);
+  // Tests send later messages (an update after the first frame) through this.
+  window.__ETA_SEND__ = onMessage;
 } else {
   const connection = Connection.fromLocation({
     onMessage,

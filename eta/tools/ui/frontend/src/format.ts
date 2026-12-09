@@ -39,6 +39,8 @@ function grouped(decimals: number): Intl.NumberFormat {
  */
 export function formatNumber(v: number, kind: FormatKind = 'num', step?: number): string {
   if (v === null || v === undefined || !isFinite(v)) return '–';
+  // Calendar years (time axes in fractional years): whole, ungrouped.
+  if (kind === 'year') return String(Math.floor(v + 1e-9));
   const scale = scaleFor(kind);
   const x = v * scale;
   let decimals: number;

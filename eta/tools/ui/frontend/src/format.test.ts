@@ -20,6 +20,12 @@ describe('formatNumber', () => {
     expect(formatNumber(1234.4, 'usd')).toBe('$1,234');
     expect(formatNumber(-0.0001, 'usd', 1)).toBe('$0');
   });
+  it('formats calendar years whole and without a thousands separator', () => {
+    expect(formatNumber(2013, 'year')).toBe('2013');
+    expect(formatNumber(2013.92, 'year')).toBe('2013');
+    expect(formatNumber(NaN, 'year')).toBe('–');
+  });
+
   it('shows a dash for missing values', () => {
     expect(formatNumber(NaN)).toBe('–');
     expect(formatNumber(Infinity)).toBe('–');

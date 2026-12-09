@@ -75,7 +75,7 @@ and `'()` are ignored, so `(if cond node #f)` and `(map ...)` work inline.
 | --- | --- |
 | `(ui:window title . children)` | Root of an app. `'id` names the app (port, saved session, reconnect); defaults to the title. `'window-width`, `'window-height` size the standalone window. |
 | `(ui:row . children)` / `(ui:column . children)` | Flex layout. `'width` (px), `'height` (px), `'flex` (grow factor; `0` sizes to content), `'align` (`"start"`, `"center"`, `"end"` on the cross axis). Panels in a column keep their natural height; the column scrolls. |
-| `(ui:panel . children)` / `(ui:card . children)` | Surface with an optional `'title`. |
+| `(ui:panel . children)` / `(ui:card . children)` | Surface with an optional `'title` and `'icon`, an icon drawn before the title: `"chart-line"`, `"cloud"`, `"cpu"`, `"database"`, `"file-text"`, `"flask-conical"`, `"folder-open"`, `"layers"`, `"network"`, `"play"`, `"server"`, `"settings"`, `"shield-check"` or `"workflow"` ([Lucide](https://lucide.dev)'s names; any other draws nothing). A card with `'on-click` is itself the control. |
 | `(ui:heading text)` / `(ui:text text)` | Text; `(ui:text s 'muted #t)` for secondary notes, `'tone "critical"` for an error (announced as an alert). |
 | `(ui:progress label)` | Progress of a computation: `'value` 0..1 (omit for unknown length), `'detail` text, `'tone "critical"` on failure. |
 | `(ui:float . children)` | A box floating over the page, pinned to a corner of the window: `'title`, `'corner` (`"bottom-right"` default, `"bottom-left"`, `"top-right"`, `"top-left"`), `'width`. Leave it out of the tree to close it. |

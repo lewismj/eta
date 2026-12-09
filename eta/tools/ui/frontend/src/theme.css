@@ -311,6 +311,24 @@ body {
   outline-offset: 2px;
 }
 
+/* Icon and title together on the left of a panel's header. */
+.panel-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+/* Icons are muted, and a step brighter when their card is hovered. */
+.ui-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-muted);
+  transition: color var(--t-fast) var(--ease-out);
+}
+.card.clickable:hover .ui-icon,
+.card.clickable:focus-visible .ui-icon {
+  color: var(--text-secondary);
+}
 .panel-title {
   font-size: var(--fs-s);
   font-weight: 600;
@@ -703,6 +721,21 @@ body {
   position: relative;
   z-index: 1;
 }
+/* Many columns: cells shrink to a few pixels and only some columns are
+   labelled; a label may run over the unlabelled columns after it. */
+.heatmap-grid.dense {
+  column-gap: 1px;
+}
+.heatmap-grid.dense .heatmap-col {
+  text-align: left;
+  white-space: nowrap;
+  overflow: visible;
+  min-width: 0;
+}
+.heatmap-grid.dense .heatmap-cell {
+  padding: 0;
+  border-radius: 1px;
+}
 .heatmap.sized .heatmap-grid {
   flex: 1 1 0;
   min-height: 0;
@@ -714,8 +747,18 @@ body {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 .heatmap-legend {
-  width: min(320px, 100%);
-  margin-left: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.heatmap-legend-label {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  line-height: 8px;
+}
+.heatmap-legend-scale {
+  width: min(360px, 100%);
 }
 .heatmap-legend-bar {
   height: 8px;

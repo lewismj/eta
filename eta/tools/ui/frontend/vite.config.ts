@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import solid from 'vite-plugin-solid';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import type { Plugin } from 'vite';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 
@@ -10,8 +12,21 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const outDir = process.env.ETA_UI_OUT_DIR
   ?? resolve(here, '../../../../packages/stdlib/native/ui/web');
 
+// Third-party licences that must travel with the bundle, written beside it
+// as licenses/<name>.txt. The minifier drops the banners inside the code.
+function shipLicences(files: Record<string, string>): Plugin {
+  return {
+    name: 'ship-licences',
+    generateBundle() {
+      for (const [name, path] of Object.entries(files)) {
+        this.emitFile({ type: 'asset', fileName: `licenses/${name}.txt`, source: readFileSync(resolve(here, path), 'utf8') });
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [solid()],
+  plugins: [solid(), shipLicences({ lucide: 'node_modules/lucide-solid/LICENSE' })],
   base: './',
   build: {
     outDir,

@@ -76,6 +76,29 @@ describe('element registry', () => {
   });
 });
 
+describe('icons', () => {
+  it("a card's 'icon is drawn before its title, hidden from screen readers", () => {
+    render(() => <NodeView node={n('card', { title: 'Data', icon: 'database', 'on-click': { $h: 'r/c#on-click' } }, [], 'r/c')} />);
+    const card = screen.getByRole('button', { name: 'Data' });
+    const icon = card.querySelector('.ui-icon')!;
+    expect(icon.getAttribute('data-icon')).toBe('database');
+    expect(icon.getAttribute('aria-hidden')).toBe('true');
+    expect(icon.querySelector('svg')).toBeTruthy();
+    expect(icon.nextElementSibling?.textContent).toBe('Data');
+  });
+
+  it('panels take an icon too', () => {
+    render(() => <NodeView node={n('panel', { title: 'Compute', icon: 'cpu' }, [], 'r/p')} />);
+    expect(document.querySelector('[data-icon="cpu"] svg')).toBeTruthy();
+  });
+
+  it('an unknown icon name draws nothing, and the title still shows', () => {
+    render(() => <NodeView node={n('card', { title: 'Odd', icon: 'no-such-icon' }, [], 'r/o')} />);
+    expect(document.querySelector('.ui-icon')).toBeNull();
+    expect(screen.getByText('Odd')).toBeTruthy();
+  });
+});
+
 describe('tabs', () => {
   const tabs = (value: string) =>
     n(

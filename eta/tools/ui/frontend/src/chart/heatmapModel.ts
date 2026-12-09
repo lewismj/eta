@@ -26,6 +26,8 @@ export interface HeatmapSpec {
   format: string;
   selectedRow: number | null;
   showValues: boolean;
+  /** Caption for the colour scale (what the colours measure), or ''. */
+  legend: string;
 }
 
 const labels = (v: unknown): string[] =>
@@ -46,7 +48,22 @@ export function parseHeatmap(p: Record<string, unknown>): HeatmapSpec {
     format: typeof p.format === 'string' ? p.format : 'num',
     selectedRow: typeof sel === 'number' ? sel : typeof sel === 'string' ? Math.max(-1, rows.indexOf(sel)) : null,
     showValues: p['show-values'] === true,
+    legend: typeof p.legend === 'string' ? p.legend : '',
   };
+}
+
+/** Above this many columns the grid is dense: cells may be a few pixels wide. */
+export const DENSE_COLUMNS = 24;
+
+/** Whether the grid is dense (thin cells, sparse column labels, no values). */
+export const isDense = (cols: number): boolean => cols > DENSE_COLUMNS;
+
+/**
+ * Label every stride-th column: all of them in a normal grid, about twelve
+ * across a dense one, so labels never overlap.
+ */
+export function columnLabelStride(cols: number): number {
+  return isDense(cols) ? Math.ceil(cols / 12) : 1;
 }
 
 /** Problems that make the heatmap unrenderable (shown instead of the grid). */
@@ -104,20 +121,26 @@ export interface LegendTick {
   label: string;
 }
 
+/**
+ * Five labelled values along the legend: the ends, the middle, and the
+ * quarter points. Diverging: the midpoint sits at the centre and each arm
+ * is labelled at its own halfway value (the arms may differ in length).
+ */
 export function legendTicks(scale: ColorScale, format: string): LegendTick[] {
   const d = scale.domain;
   const fmt = (v: number) => formatNumber(v, format);
   if (scale.kind === 'diverging') {
+    const [lo, mid, hi] = d;
     return [
-      { at: 0, label: fmt(d[0]) },
-      { at: 0.5, label: fmt(d[1]) },
-      { at: 1, label: fmt(d[2]) },
+      { at: 0, label: fmt(lo) },
+      { at: 0.25, label: fmt((lo + mid) / 2) },
+      { at: 0.5, label: fmt(mid) },
+      { at: 0.75, label: fmt((mid + hi) / 2) },
+      { at: 1, label: fmt(hi) },
     ];
   }
-  return [
-    { at: 0, label: fmt(d[0]) },
-    { at: 1, label: fmt(d[1]) },
-  ];
+  const [lo, hi] = d;
+  return [0, 0.25, 0.5, 0.75, 1].map((at) => ({ at, label: fmt(lo + at * (hi - lo)) }));
 }
 
 /** CSS linear-gradient for the legend bar. */
