@@ -14,15 +14,9 @@ set(ETA_CORE_LIBRARY "" CACHE FILEPATH
 set(ETA_STDLIB_DIR "${ETA_REPO_ROOT_DIR}/stdlib" CACHE PATH
     "Path to the Eta stdlib source directory.")
 set(ETA_ETA_EXECUTABLE "" CACHE FILEPATH
-    "Path to eta CLI executable used by package-local metadata tests.")
+    "Path to eta, for the Eta smoke test of a standalone sidecar build (the top-level build uses its own eta).")
 set(ETA_ETAI_EXECUTABLE "" CACHE FILEPATH
-    "Path to etai executable used by package-local Eta smoke tests.")
-
-option(ETA_DUCKDB_FETCH_UPSTREAM
-    "Fetch pinned DuckDB upstream sources for package development."
-    OFF)
-option(ETA_DUCKDB_ENABLE_TESTS "Build package-local tests." ON)
-option(ETA_DUCKDB_ENABLE_ETA_TESTS "Run package-local Eta smoke tests." ON)
+    "Path to etai, for the Eta smoke test of a standalone sidecar build (the top-level build uses its own etai).")
 
 if(POLICY CMP0167)
     cmake_policy(SET CMP0167 OLD)
@@ -54,10 +48,10 @@ endfunction()
 
 eta_duckdb_resolve_core_target(ETA_DUCKDB_CORE_TARGET)
 
-if(ETA_DUCKDB_FETCH_UPSTREAM)
-    include(cmake/FetchDuckDB.cmake)
-    eta_duckdb_fetch()
-endif()
+# DuckDB is always built from the pinned upstream sources, so every build
+# has the same DuckDB.
+include(cmake/FetchDuckDB.cmake)
+eta_duckdb_fetch()
 
 set(ETA_DUCKDB_LIBRARY_TARGET "")
 set(ETA_DUCKDB_INCLUDE_DIR "")
@@ -78,46 +72,12 @@ elseif(TARGET duckdb)
     endif()
 endif()
 
-if("${ETA_DUCKDB_LIBRARY_TARGET}" STREQUAL "")
-    find_package(DuckDB QUIET CONFIG)
-    if(TARGET DuckDB::duckdb)
-        set(ETA_DUCKDB_LIBRARY_TARGET DuckDB::duckdb)
-    elseif(TARGET DuckDB::duckdb_static)
-        set(ETA_DUCKDB_LIBRARY_TARGET DuckDB::duckdb_static)
-        set(ETA_DUCKDB_NEEDS_STATIC_DEFINE ON)
-    endif()
-endif()
-
 if(DEFINED ETA_DUCKDB_SOURCE_DIR AND NOT "${ETA_DUCKDB_SOURCE_DIR}" STREQUAL "")
     set(ETA_DUCKDB_INCLUDE_DIR "${ETA_DUCKDB_SOURCE_DIR}/src/include")
 endif()
 
-if("${ETA_DUCKDB_LIBRARY_TARGET}" STREQUAL "")
-    find_path(ETA_DUCKDB_INCLUDE_DIR
-        NAMES duckdb.h
-    )
-    find_library(ETA_DUCKDB_LIBRARY_PATH
-        NAMES duckdb duckdb_static
-    )
-    if(ETA_DUCKDB_LIBRARY_PATH)
-        add_library(eta_duckdb_external UNKNOWN IMPORTED)
-        set_target_properties(eta_duckdb_external PROPERTIES
-            IMPORTED_LOCATION "${ETA_DUCKDB_LIBRARY_PATH}"
-        )
-        set(ETA_DUCKDB_LIBRARY_TARGET eta_duckdb_external)
-    endif()
-endif()
-
-if("${ETA_DUCKDB_LIBRARY_TARGET}" STREQUAL "")
-    message(FATAL_ERROR
-        "Could not find DuckDB C API library. "
-        "Set ETA_DUCKDB_FETCH_UPSTREAM=ON or install DuckDB and provide headers/libs via CMake search paths.")
-endif()
-
-if("${ETA_DUCKDB_INCLUDE_DIR}" STREQUAL ""
-   AND "${ETA_DUCKDB_LIBRARY_TARGET}" STREQUAL "eta_duckdb_external")
-    message(FATAL_ERROR
-        "Could not find DuckDB headers (duckdb.h).")
+if("${ETA_DUCKDB_LIBRARY_TARGET}" STREQUAL "" OR "${ETA_DUCKDB_INCLUDE_DIR}" STREQUAL "")
+    message(FATAL_ERROR "Fetching DuckDB did not define a duckdb library target and its headers.")
 endif()
 
 if(ETA_DUCKDB_NEEDS_STATIC_DEFINE)
@@ -221,79 +181,75 @@ if(ETA_DUCKDB_NEEDS_RUNTIME_DLL_COPY)
     )
 endif()
 
-if(ETA_DUCKDB_ENABLE_TESTS)
-    enable_testing()
+# Tests: always built and registered. The Eta smoke test loads the sidecar
+# through the host and calls its primitives, as a program does.
+enable_testing()
 
-    add_executable(eta_duckdb_unit_tests
-        tests/unit/duckdb_metadata_tests.cpp
-        src/eta/duckdb/duckdb_extension.cpp
-        src/eta/duckdb/duckdb_primitives.cpp
-    )
-    set_target_properties(eta_duckdb_unit_tests PROPERTIES
-        CXX_SCAN_FOR_MODULES OFF
-    )
+add_executable(eta_duckdb_unit_tests
+    tests/unit/duckdb_metadata_tests.cpp
+    src/eta/duckdb/duckdb_extension.cpp
+    src/eta/duckdb/duckdb_primitives.cpp
+)
+set_target_properties(eta_duckdb_unit_tests PROPERTIES
+    CXX_SCAN_FOR_MODULES OFF
+)
+target_compile_definitions(eta_duckdb_unit_tests PRIVATE
+    ETA_NATIVE_EXPORT_SYMBOLS=1
+)
+if(ETA_DUCKDB_NEEDS_STATIC_DEFINE)
     target_compile_definitions(eta_duckdb_unit_tests PRIVATE
-        ETA_NATIVE_EXPORT_SYMBOLS=1
+        DUCKDB_STATIC_BUILD=1
     )
-    if(ETA_DUCKDB_NEEDS_STATIC_DEFINE)
-        target_compile_definitions(eta_duckdb_unit_tests PRIVATE
-            DUCKDB_STATIC_BUILD=1
-        )
-    endif()
-    target_include_directories(eta_duckdb_unit_tests PRIVATE
-        ${ETA_CORE_SRC_DIR}
-        ${ETA_DUCKDB_INCLUDE_DIR}
-        ${Boost_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(eta_duckdb_unit_tests PRIVATE
-        ${ETA_DUCKDB_LIBRARY_TARGET}
-        ${ETA_DUCKDB_STATIC_LOADER_TARGET}
-        ${ETA_DUCKDB_CORE_TARGET}
-    )
-    if(ETA_DUCKDB_NEEDS_RUNTIME_DLL_COPY)
-        add_custom_command(TARGET eta_duckdb_unit_tests POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:${ETA_DUCKDB_LIBRARY_TARGET}>
-                $<TARGET_FILE_DIR:eta_duckdb_unit_tests>
-            VERBATIM
-        )
-    endif()
-    add_test(NAME eta_duckdb_unit_tests COMMAND eta_duckdb_unit_tests)
-
-    if(ETA_DUCKDB_ENABLE_ETA_TESTS)
-        if(ETA_ETA_EXECUTABLE STREQUAL "")
-            message(FATAL_ERROR
-                "ETA_ETA_EXECUTABLE must be set when ETA tests are enabled.")
-        endif()
-        if(NOT EXISTS "${ETA_ETA_EXECUTABLE}")
-            message(FATAL_ERROR
-                "ETA_ETA_EXECUTABLE does not exist: ${ETA_ETA_EXECUTABLE}")
-        endif()
-
-        if(ETA_ETAI_EXECUTABLE STREQUAL "")
-            message(FATAL_ERROR
-                "ETA_ETAI_EXECUTABLE must be set when ETA tests are enabled.")
-        endif()
-        if(NOT EXISTS "${ETA_ETAI_EXECUTABLE}")
-            message(FATAL_ERROR
-                "ETA_ETAI_EXECUTABLE does not exist: ${ETA_ETAI_EXECUTABLE}")
-        endif()
-
-        if(NOT IS_DIRECTORY "${ETA_STDLIB_DIR}")
-            message(FATAL_ERROR "ETA_STDLIB_DIR does not exist: ${ETA_STDLIB_DIR}")
-        endif()
-        add_test(
-            NAME eta_duckdb_eta_smoke
-            COMMAND ${CMAKE_COMMAND}
-                -DPACKAGE_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
-                -DFIXTURE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/eta_fixture
-                -DSIDECAR_BINARY=$<TARGET_FILE:eta_duckdb>
-                -DETA_ETA_EXECUTABLE=${ETA_ETA_EXECUTABLE}
-                -DETA_ETAI_EXECUTABLE=${ETA_ETAI_EXECUTABLE}
-                -DETA_STDLIB_DIR=${ETA_STDLIB_DIR}
-                -DHOST_TARGET_TRIPLE=${ETA_DUCKDB_HOST_TRIPLE}
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/eta/run_duckdb_eta_smoke.cmake
-        )
-    endif()
 endif()
+target_include_directories(eta_duckdb_unit_tests PRIVATE
+    ${ETA_CORE_SRC_DIR}
+    ${ETA_DUCKDB_INCLUDE_DIR}
+    ${Boost_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(eta_duckdb_unit_tests PRIVATE
+    ${ETA_DUCKDB_LIBRARY_TARGET}
+    ${ETA_DUCKDB_STATIC_LOADER_TARGET}
+    ${ETA_DUCKDB_CORE_TARGET}
+)
+if(ETA_DUCKDB_NEEDS_RUNTIME_DLL_COPY)
+    add_custom_command(TARGET eta_duckdb_unit_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:${ETA_DUCKDB_LIBRARY_TARGET}>
+            $<TARGET_FILE_DIR:eta_duckdb_unit_tests>
+        VERBATIM
+    )
+endif()
+add_test(NAME eta_duckdb_unit_tests COMMAND eta_duckdb_unit_tests)
+
+# eta and etai: the top-level build's own; a standalone sidecar build must
+# name them.
+if(TARGET eta AND TARGET etai)
+    set(_eta_duckdb_eta "$<TARGET_FILE:eta>")
+    set(_eta_duckdb_etai "$<TARGET_FILE:etai>")
+else()
+    foreach(_exe IN ITEMS ETA_ETA_EXECUTABLE ETA_ETAI_EXECUTABLE)
+        if("${${_exe}}" STREQUAL "" OR NOT EXISTS "${${_exe}}")
+            message(FATAL_ERROR
+                "A standalone eta_duckdb build needs -D${_exe}=<path> "
+                "for its Eta smoke test (got '${${_exe}}').")
+        endif()
+    endforeach()
+    set(_eta_duckdb_eta "${ETA_ETA_EXECUTABLE}")
+    set(_eta_duckdb_etai "${ETA_ETAI_EXECUTABLE}")
+endif()
+if(NOT IS_DIRECTORY "${ETA_STDLIB_DIR}")
+    message(FATAL_ERROR "ETA_STDLIB_DIR does not exist: ${ETA_STDLIB_DIR}")
+endif()
+add_test(
+    NAME eta_duckdb_eta_smoke
+    COMMAND ${CMAKE_COMMAND}
+        -DPACKAGE_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -DFIXTURE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/eta_fixture
+        -DSIDECAR_BINARY=$<TARGET_FILE:eta_duckdb>
+        -DETA_ETA_EXECUTABLE=${_eta_duckdb_eta}
+        -DETA_ETAI_EXECUTABLE=${_eta_duckdb_etai}
+        -DETA_STDLIB_DIR=${ETA_STDLIB_DIR}
+        -DHOST_TARGET_TRIPLE=${ETA_DUCKDB_HOST_TRIPLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/eta/run_duckdb_eta_smoke.cmake
+)

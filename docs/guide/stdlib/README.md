@@ -71,7 +71,7 @@ the distribution and is importable with `(import <name>)`.
 | [std.stats](./stats.md) | `(import std.stats)` | Descriptive statistics, t-tests, and OLS regression. |
 | [std.linalg](./linalg.md) | `(import std.linalg)` | Dense matrices: products, solves, inverses, Cholesky, least squares, matrix exponential (native). |
 | [std.aad](./aad.md) | `(import std.aad)` | Tape-based reverse-mode automatic differentiation. |
-| [std.torch](./torch.md) | `(import std.torch)` | libtorch tensors, modules, optimizers, and device management. *(requires `-DETA_BUILD_TORCH=ON`)* |
+| [std.torch](./torch.md) | `(import std.torch)` | libtorch tensors, modules, optimizers, and device management. |
 
 ---
 

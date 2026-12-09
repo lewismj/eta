@@ -8,7 +8,7 @@
 namespace eta::runtime::prof {
 
 /**
- * @brief Render a pprof payload when pprof support is enabled.
+ * @brief Render a pprof payload (not implemented yet: returns an error).
  */
 [[nodiscard]] std::expected<std::string, std::string> write_pprof_profile(
     const ArchiveSession& session);

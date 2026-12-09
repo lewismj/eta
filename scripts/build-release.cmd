@@ -8,11 +8,11 @@ rem   build-release.cmd
 rem   build-release.cmd -Version v0.3.0
 rem   build-release.cmd -VcpkgRoot C:\src\vcpkg
 rem   build-release.cmd "C:\eta-release" -VcpkgRoot C:\src\vcpkg
-rem   build-release.cmd -EnableTorch
-rem   set ETA_INCLUDE_HTTP=1 && build-release.cmd
+rem   build-release.cmd -TorchBackend cu126
 rem
 rem VcpkgRoot can also be set via the VCPKG_ROOT environment variable.
-rem -EnableTorch builds with libtorch bindings (CPU or CUDA).
+rem Everything is built and every test runs before packaging; -TorchBackend
+rem picks the libtorch build (cpu by default, or cu126/cu128/cu130).
 setlocal EnableExtensions EnableDelayedExpansion
 set "SCRIPT_DIR=%~dp0"
 set "_PS_ARGS="

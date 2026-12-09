@@ -14,22 +14,16 @@ set(ETA_CORE_LIBRARY "" CACHE FILEPATH
 set(ETA_STDLIB_DIR "${ETA_REPO_ROOT_DIR}/stdlib" CACHE PATH
     "Path to the Eta stdlib source directory.")
 set(ETA_ETAI_EXECUTABLE "" CACHE FILEPATH
-    "Path to etai executable used for package-local Eta smoke tests.")
-
-option(ETA_LIGHTGBM_FETCH_UPSTREAM
-    "Fetch pinned LightGBM upstream sources for package development."
-    OFF)
-option(ETA_LIGHTGBM_ENABLE_TESTS "Build package-local tests." ON)
-option(ETA_LIGHTGBM_ENABLE_ETA_TESTS "Run package-local Eta smoke tests." ON)
+    "Path to etai, for the Eta smoke test of a standalone sidecar build (the top-level build uses its own etai).")
 
 if(POLICY CMP0167)
     cmake_policy(SET CMP0167 OLD)
 endif()
 
-if(ETA_LIGHTGBM_FETCH_UPSTREAM)
-    include(cmake/FetchLightGBM.cmake)
-    eta_lightgbm_fetch()
-endif()
+# LightGBM is always built from the pinned upstream sources and linked in
+# statically, so every build has the same LightGBM.
+include(cmake/FetchLightGBM.cmake)
+eta_lightgbm_fetch()
 
 find_package(Boost 1.88 REQUIRED)
 
@@ -57,39 +51,13 @@ endfunction()
 
 eta_lightgbm_resolve_core_target(ETA_LIGHTGBM_CORE_TARGET)
 
-set(ETA_LIGHTGBM_LIBRARY_TARGET "")
-set(ETA_LIGHTGBM_INCLUDE_DIR "")
-
-if(TARGET _lightgbm)
-    set(ETA_LIGHTGBM_LIBRARY_TARGET _lightgbm)
-    if(DEFINED ETA_LIGHTGBM_SOURCE_DIR AND NOT "${ETA_LIGHTGBM_SOURCE_DIR}" STREQUAL "")
-        set(ETA_LIGHTGBM_INCLUDE_DIR "${ETA_LIGHTGBM_SOURCE_DIR}/include")
-    endif()
-else()
-    find_path(ETA_LIGHTGBM_INCLUDE_DIR
-        NAMES LightGBM/c_api.h
-    )
-    find_library(ETA_LIGHTGBM_LIBRARY_PATH
-        NAMES lightgbm lib_lightgbm _lightgbm
-    )
-    if(ETA_LIGHTGBM_INCLUDE_DIR AND ETA_LIGHTGBM_LIBRARY_PATH)
-        add_library(eta_lightgbm_external UNKNOWN IMPORTED)
-        set_target_properties(eta_lightgbm_external PROPERTIES
-            IMPORTED_LOCATION "${ETA_LIGHTGBM_LIBRARY_PATH}"
-        )
-        set(ETA_LIGHTGBM_LIBRARY_TARGET eta_lightgbm_external)
-    endif()
+if(NOT TARGET _lightgbm)
+    message(FATAL_ERROR "Fetching LightGBM did not define the _lightgbm target.")
 endif()
-
-if("${ETA_LIGHTGBM_LIBRARY_TARGET}" STREQUAL "")
-    message(FATAL_ERROR
-        "Could not find LightGBM C API library. "
-        "Set ETA_LIGHTGBM_FETCH_UPSTREAM=ON or install LightGBM and provide headers/libs via CMake search paths.")
-endif()
-
-if("${ETA_LIGHTGBM_INCLUDE_DIR}" STREQUAL "")
-    message(FATAL_ERROR
-        "Could not find LightGBM headers (LightGBM/c_api.h).")
+set(ETA_LIGHTGBM_LIBRARY_TARGET _lightgbm)
+set(ETA_LIGHTGBM_INCLUDE_DIR "${ETA_LIGHTGBM_SOURCE_DIR}/include")
+if(NOT EXISTS "${ETA_LIGHTGBM_INCLUDE_DIR}/LightGBM/c_api.h")
+    message(FATAL_ERROR "LightGBM headers not found: ${ETA_LIGHTGBM_INCLUDE_DIR}/LightGBM/c_api.h")
 endif()
 
 add_library(eta_lightgbm MODULE
@@ -119,11 +87,9 @@ set_target_properties(eta_lightgbm PROPERTIES
 target_compile_definitions(eta_lightgbm PRIVATE
     ETA_NATIVE_EXPORT_SYMBOLS=1
 )
-# LightGBM built from source is linked in statically, so the sidecar can set
-# LightGBM's (per-thread) log level itself before each call.
-if(ETA_LIGHTGBM_LIBRARY_TARGET STREQUAL "_lightgbm")
-    target_compile_definitions(eta_lightgbm PRIVATE ETA_LIGHTGBM_STATIC=1)
-endif()
+# LightGBM is linked in statically, so the sidecar can set LightGBM's
+# (per-thread) log level itself before each call.
+target_compile_definitions(eta_lightgbm PRIVATE ETA_LIGHTGBM_STATIC=1)
 target_include_directories(eta_lightgbm PRIVATE
     ${ETA_CORE_SRC_DIR}
     ${ETA_LIGHTGBM_INCLUDE_DIR}
@@ -135,71 +101,84 @@ target_link_libraries(eta_lightgbm PRIVATE
     ${ETA_LIGHTGBM_CORE_TARGET}
 )
 
-if(ETA_LIGHTGBM_ENABLE_TESTS)
-    enable_testing()
-
-    add_executable(eta_lightgbm_unit_tests
-        tests/unit/lightgbm_model_tests.cpp
-        src/eta/lightgbm/lightgbm_model.cpp
-    )
-    set_target_properties(eta_lightgbm_unit_tests PROPERTIES
-        CXX_SCAN_FOR_MODULES OFF
-    )
-    target_include_directories(eta_lightgbm_unit_tests PRIVATE
-        ${ETA_CORE_SRC_DIR}
-        ${ETA_LIGHTGBM_INCLUDE_DIR}
-        ${Boost_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(eta_lightgbm_unit_tests PRIVATE
-        ${ETA_LIGHTGBM_LIBRARY_TARGET}
-    )
-    if(ETA_LIGHTGBM_LIBRARY_TARGET STREQUAL "_lightgbm")
-        target_compile_definitions(eta_lightgbm_unit_tests PRIVATE ETA_LIGHTGBM_STATIC=1)
+# The host's target triple, as eta.toml's [[native.targets]] name it.
+if(WIN32)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^[Aa][Rr][Mm]64|aarch64")
+        set(ETA_LIGHTGBM_HOST_TRIPLE "aarch64-pc-windows-msvc")
+    else()
+        set(ETA_LIGHTGBM_HOST_TRIPLE "x86_64-pc-windows-msvc")
     endif()
-    add_test(NAME eta_lightgbm_unit_tests COMMAND eta_lightgbm_unit_tests)
-
-    if(ETA_LIGHTGBM_ENABLE_ETA_TESTS)
-        if(ETA_ETAI_EXECUTABLE STREQUAL "")
-            message(FATAL_ERROR
-                "ETA_ETAI_EXECUTABLE must be set when ETA tests are enabled.")
-        endif()
-        if(NOT EXISTS "${ETA_ETAI_EXECUTABLE}")
-            message(FATAL_ERROR
-                "ETA_ETAI_EXECUTABLE does not exist: ${ETA_ETAI_EXECUTABLE}")
-        endif()
-        if(NOT IS_DIRECTORY "${ETA_STDLIB_DIR}")
-            message(FATAL_ERROR "ETA_STDLIB_DIR does not exist: ${ETA_STDLIB_DIR}")
-        endif()
-
-        if(WIN32)
-            if(CMAKE_SYSTEM_PROCESSOR MATCHES "^[Aa][Rr][Mm]64|aarch64")
-                set(ETA_LIGHTGBM_HOST_TRIPLE "aarch64-pc-windows-msvc")
-            else()
-                set(ETA_LIGHTGBM_HOST_TRIPLE "x86_64-pc-windows-msvc")
-            endif()
-        elseif(APPLE)
-            if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
-                set(ETA_LIGHTGBM_HOST_TRIPLE "aarch64-apple-darwin")
-            else()
-                set(ETA_LIGHTGBM_HOST_TRIPLE "x86_64-apple-darwin")
-            endif()
-        elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
-            set(ETA_LIGHTGBM_HOST_TRIPLE "aarch64-unknown-linux-gnu")
-        else()
-            set(ETA_LIGHTGBM_HOST_TRIPLE "x86_64-unknown-linux-gnu")
-        endif()
-
-        add_test(
-            NAME eta_lightgbm_eta_smoke
-            COMMAND ${CMAKE_COMMAND}
-                -DPACKAGE_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
-                -DFIXTURE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/eta_fixture
-                -DSIDECAR_BINARY=$<TARGET_FILE:eta_lightgbm>
-                -DETA_ETAI_EXECUTABLE=${ETA_ETAI_EXECUTABLE}
-                -DETA_STDLIB_DIR=${ETA_STDLIB_DIR}
-                -DHOST_TARGET_TRIPLE=${ETA_LIGHTGBM_HOST_TRIPLE}
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/eta/run_lightgbm_eta_smoke.cmake
-        )
+elseif(APPLE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+        set(ETA_LIGHTGBM_HOST_TRIPLE "aarch64-apple-darwin")
+    else()
+        set(ETA_LIGHTGBM_HOST_TRIPLE "x86_64-apple-darwin")
     endif()
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    set(ETA_LIGHTGBM_HOST_TRIPLE "aarch64-unknown-linux-gnu")
+else()
+    set(ETA_LIGHTGBM_HOST_TRIPLE "x86_64-unknown-linux-gnu")
 endif()
+
+# Record the new library's SHA-256 in eta.toml after every link. The library
+# is built straight into libs/<arch>/, and Eta checks this hash before it
+# loads the sidecar, so a stale hash makes the first LightGBM call fail.
+add_custom_command(TARGET eta_lightgbm POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+        -DPACKAGE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSIDECAR_BINARY=$<TARGET_FILE:eta_lightgbm>
+        -DHOST_TARGET_TRIPLE=${ETA_LIGHTGBM_HOST_TRIPLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageLightGBMSidecar.cmake
+    VERBATIM
+)
+
+# Tests: always built and registered. The unit tests cover the model code;
+# the Eta smoke test loads the sidecar through the host and calls its
+# primitives, as a program does.
+enable_testing()
+
+add_executable(eta_lightgbm_unit_tests
+    tests/unit/lightgbm_model_tests.cpp
+    src/eta/lightgbm/lightgbm_model.cpp
+)
+set_target_properties(eta_lightgbm_unit_tests PROPERTIES
+    CXX_SCAN_FOR_MODULES OFF
+)
+target_include_directories(eta_lightgbm_unit_tests PRIVATE
+    ${ETA_CORE_SRC_DIR}
+    ${ETA_LIGHTGBM_INCLUDE_DIR}
+    ${Boost_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(eta_lightgbm_unit_tests PRIVATE
+    ${ETA_LIGHTGBM_LIBRARY_TARGET}
+)
+target_compile_definitions(eta_lightgbm_unit_tests PRIVATE ETA_LIGHTGBM_STATIC=1)
+add_test(NAME eta_lightgbm_unit_tests COMMAND eta_lightgbm_unit_tests)
+
+# etai: the top-level build's own; a standalone sidecar build must name one.
+if(TARGET etai)
+    set(_eta_lightgbm_etai "$<TARGET_FILE:etai>")
+else()
+    if(ETA_ETAI_EXECUTABLE STREQUAL "" OR NOT EXISTS "${ETA_ETAI_EXECUTABLE}")
+        message(FATAL_ERROR
+            "A standalone eta_lightgbm build needs -DETA_ETAI_EXECUTABLE=<path to etai> "
+            "for its Eta smoke test (got '${ETA_ETAI_EXECUTABLE}').")
+    endif()
+    set(_eta_lightgbm_etai "${ETA_ETAI_EXECUTABLE}")
+endif()
+if(NOT IS_DIRECTORY "${ETA_STDLIB_DIR}")
+    message(FATAL_ERROR "ETA_STDLIB_DIR does not exist: ${ETA_STDLIB_DIR}")
+endif()
+
+add_test(
+    NAME eta_lightgbm_eta_smoke
+    COMMAND ${CMAKE_COMMAND}
+        -DPACKAGE_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -DFIXTURE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/eta_fixture
+        -DSIDECAR_BINARY=$<TARGET_FILE:eta_lightgbm>
+        -DETA_ETAI_EXECUTABLE=${_eta_lightgbm_etai}
+        -DETA_STDLIB_DIR=${ETA_STDLIB_DIR}
+        -DHOST_TARGET_TRIPLE=${ETA_LIGHTGBM_HOST_TRIPLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/eta/run_lightgbm_eta_smoke.cmake
+)

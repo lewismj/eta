@@ -12,7 +12,7 @@
 | CMake           | ≥ 3.28                                     |
 | C++ compiler    | C++23 (Clang 17+, GCC 13+, or MSVC 17.8+) |
 | Boost           | ≥ 1.88 (`unit_test_framework`, `concurrent_flat_map`) |
-| Node.js / npm   | ≥ 20.18.1 *(for VS Code extension)*       |
+| Node.js / npm   | ≥ 20.18.1 *(required: std.ui front end, VS Code extension)* |
 | vsce (optional) | `npm install -g @vscode/vsce`              |
 
 ---
@@ -38,9 +38,9 @@ Additional flags:
 # Explicit version tag
 ./scripts/build-release.sh -v v0.0.2
 
-# Enable libtorch bindings (auto-downloads libtorch)
-./scripts/build-release.sh -t
-./scripts/build-release.sh -t --torch-backend cu126   # CUDA 12.6
+# CUDA libtorch instead of the CPU one (libtorch is always built in and
+# auto-downloaded)
+./scripts/build-release.sh --torch-backend cu126   # CUDA 12.6
 ```
 
 ### Windows (PowerShell)
@@ -57,9 +57,8 @@ Additional flags:
 # Explicit version + vcpkg for Boost
 .\scripts\build-release.ps1 -Version v0.0.2 -VcpkgRoot C:\src\vcpkg
 
-# Enable libtorch bindings
-.\scripts\build-release.ps1 -EnableTorch
-.\scripts\build-release.ps1 -EnableTorch -TorchBackend cu126
+# CUDA libtorch instead of the CPU one
+.\scripts\build-release.ps1 -TorchBackend cu126
 ```
 
 ---
@@ -157,7 +156,18 @@ export ETA_MODULE_PATH=./stdlib
 
 ## Building Sidecar Packages
 
-Native sidecar packages are built separately from core Eta binaries.
+The native sidecar packages (`eta-lightgbm`, `eta-duckdb`, `eta-http`) are
+part of the core build: every `cmake --build` builds them, with their unit
+and Eta smoke tests (run by `ctest`), and records each library's SHA-256 in
+its `eta.toml`. There are no switches to leave any of them out. To rebuild
+one after changing it:
+
+```powershell
+cmake --build build-release --target eta_lightgbm   # or eta_duckdb, eta_http
+```
+
+The package scripts compile the Eta sources of every non-stdlib package
+(`.etac`):
 
 ```powershell
 .\scripts\build_packages.ps1
@@ -166,11 +176,6 @@ Native sidecar packages are built separately from core Eta binaries.
 ```bash
 ./scripts/build_packages.sh
 ```
-
-These scripts rebuild non-stdlib package artifacts (including `eta-http`,
-`eta-duckdb`, and `eta-lightgbm`) and compile package `.eta` sources.
-They should be used when package code changes and a core Eta rebuild is not
-required.
 
 If your shell has an inherited `ETA_MODULE_PATH` from another install, clear it
 before package builds to avoid stale-module resolution:
@@ -304,7 +309,7 @@ Building in Actions takes a while; the bundles can be built locally and
 uploaded with the `gh` CLI instead (`gh auth login` once):
 
 ```bat
-scripts\build-release.cmd -Version v0.1.6 -EnableTorch
+scripts\build-release.cmd -Version v0.1.6
 scripts\upload-release.cmd v0.1.6
 ```
 

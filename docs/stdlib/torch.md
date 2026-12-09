@@ -1,8 +1,7 @@
 # std.torch
 
 libtorch bindings: tensors, neural-network modules, optimizers, and
-device management. Available only when Eta is built with
-`-DETA_BUILD_TORCH=ON`.
+device management. Part of every Eta build.
 
 ```scheme
 (import std.torch)

@@ -336,7 +336,7 @@ inline bool request_previous_run_quit(std::string_view host, int port, const std
 
 /**
  * Native window support is optional (WebView2 on Windows, built only into the
- * eta-ui sidecar when ETA_UI_WINDOW is on). ui_window.cpp fills these hooks
+ * eta-ui sidecar on Windows). ui_window.cpp fills these hooks
  * at load time; when they are empty, `--ui window` falls back to a browser.
  */
 struct WindowHooks {

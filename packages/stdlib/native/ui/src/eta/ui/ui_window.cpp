@@ -7,8 +7,7 @@
  * ship). The WebView2 runtime is part of Windows 10/11. Other platforms do not
  * compile this file; there `--ui window` falls back to the browser.
  *
- * Compiled only into the eta-ui sidecar when the ETA_UI_WINDOW CMake option
- * is on; it registers itself through eta::ui::window_hooks() at load time.
+ * Compiled into the eta-ui sidecar on every Windows build; it registers itself through eta::ui::window_hooks() at load time.
  *
  * The window owns a dedicated thread (an STA running its own message loop).
  * open_window() blocks until the WebView2 controller exists or creation

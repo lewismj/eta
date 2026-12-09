@@ -899,10 +899,13 @@ struct BoundPrimitives {
 std::mutex g_bound_mutex;
 std::unordered_map<const void*, std::unique_ptr<BoundPrimitives>> g_bound;
 
-[[nodiscard]] PrimitiveFunc bind_to(const NativeRuntime* runtime, PrimitiveResult (*fn)(PrimitiveArgs)) {
+/// The runtime is captured by value: the host copies each callable when it
+/// is registered and the batch in g_bound is then erased, so a pointer into
+/// the batch would dangle (every lgbm primitive crashed on first call).
+[[nodiscard]] PrimitiveFunc bind_to(const NativeRuntime runtime, PrimitiveResult (*fn)(PrimitiveArgs)) {
     return [runtime, fn](const PrimitiveArgs args) -> PrimitiveResult {
         const NativeRuntime* saved = t_runtime;
-        t_runtime = runtime;
+        t_runtime = &runtime;
         auto result = fn(args);
         t_runtime = saved;
         return result;
@@ -965,7 +968,7 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
         batch->runtime.get_native_object = api->get_native_object;
         batch->runtime.intern_table = binding->intern_table;
         batch->runtime.heap = binding->heap;
-        const NativeRuntime* runtime = &batch->runtime;
+        const NativeRuntime& runtime = batch->runtime;
         batch->dataset_from_list = bind_to(runtime, &primitive_dataset_from_list);
         batch->dataset_from_rows = bind_to(runtime, &primitive_dataset_from_rows);
         batch->dataset_set_group = bind_to(runtime, &primitive_dataset_set_group);

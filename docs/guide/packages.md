@@ -25,9 +25,10 @@ scripts/build_packages.sh     # Linux/macOS
 
 These helpers:
 
-- rebuild non-stdlib native sidecar packages and stage host artifacts,
-- update host `sha256` entries in native package manifests,
 - run `eta build --manifest-path` for each non-stdlib package to produce `.etac`.
+
+The native sidecar packages themselves are built (and tested) by the main
+CMake build, which also updates their host `sha256` entries.
 
 ## Workspace selection flags
 

@@ -14,13 +14,7 @@ set(ETA_CORE_LIBRARY "" CACHE FILEPATH
 set(ETA_STDLIB_DIR "${ETA_REPO_ROOT_DIR}/stdlib" CACHE PATH
     "Path to the Eta stdlib source directory.")
 set(ETA_ETAI_EXECUTABLE "" CACHE FILEPATH
-    "Path to etai executable used by package-local Eta smoke tests.")
-
-option(ETA_HTTP_ENABLE_TESTS "Build package-local tests." ON)
-option(ETA_HTTP_ENABLE_ETA_TESTS "Run package-local Eta smoke tests." ON)
-option(ETA_HTTP_FETCH_UPSTREAM
-    "Fetch pinned libcurl sources for package development."
-    OFF)
+    "Path to etai, for the Eta smoke test of a standalone sidecar build (the top-level build uses its own etai).")
 
 if(POLICY CMP0167)
     cmake_policy(SET CMP0167 OLD)
@@ -54,19 +48,15 @@ eta_http_resolve_core_target(ETA_HTTP_CORE_TARGET)
 
 set(ETA_HTTP_EXTRA_RUNTIME_DLLS "")
 
-if(ETA_HTTP_FETCH_UPSTREAM)
-    include(cmake/FetchLibcurl.cmake)
-    eta_http_fetch_libcurl()
-else()
-    find_package(CURL 8.0 QUIET)
-endif()
+# libcurl is always built from the pinned upstream sources, so every build
+# has the same libcurl.
+include(cmake/FetchLibcurl.cmake)
+eta_http_fetch_libcurl()
 if(NOT TARGET CURL::libcurl)
-    message(FATAL_ERROR
-        "libcurl not found. Re-configure with -DETA_HTTP_FETCH_UPSTREAM=ON "
-        "or install libcurl >=8.0 and ensure CURLConfig.cmake is on CMAKE_PREFIX_PATH.")
+    message(FATAL_ERROR "Fetching libcurl did not define the CURL::libcurl target.")
 endif()
 
-if(ETA_HTTP_FETCH_UPSTREAM)
+block()
     get_target_property(_eta_http_curl_target CURL::libcurl ALIASED_TARGET)
     if(NOT _eta_http_curl_target)
         set(_eta_http_curl_target CURL::libcurl)
@@ -82,10 +72,7 @@ if(ETA_HTTP_FETCH_UPSTREAM)
                 "because eta_http is linked as a MODULE shared library.")
         endif()
     endif()
-    unset(_eta_http_curl_target)
-    unset(_eta_http_curl_type)
-    unset(_eta_http_curl_pic)
-endif()
+endblock()
 
 if(WIN32)
     find_package(ZLIB QUIET)
@@ -170,103 +157,116 @@ if(WIN32)
     endforeach()
 endif()
 
-if(ETA_HTTP_ENABLE_TESTS)
-    enable_testing()
+# Tests: always built and registered. The Eta smoke test loads the sidecar
+# through the host and calls its primitives, as a program does.
+enable_testing()
 
-    add_executable(eta_http_unit_tests
-        tests/unit/http_extension_tests.cpp
-        src/eta/http/http_extension.cpp
-        src/eta/http/http_multi.cpp
-        src/eta/http/http_primitives.cpp
-        src/eta/http/http_session.cpp
+add_executable(eta_http_unit_tests
+    tests/unit/http_extension_tests.cpp
+    src/eta/http/http_extension.cpp
+    src/eta/http/http_multi.cpp
+    src/eta/http/http_primitives.cpp
+    src/eta/http/http_session.cpp
+)
+set_target_properties(eta_http_unit_tests PROPERTIES
+    CXX_SCAN_FOR_MODULES OFF
+)
+target_compile_definitions(eta_http_unit_tests PRIVATE
+    ETA_NATIVE_EXPORT_SYMBOLS=1
+    NOMINMAX=1
+    WIN32_LEAN_AND_MEAN=1
+)
+target_include_directories(eta_http_unit_tests PRIVATE
+    ${ETA_CORE_SRC_DIR}
+    ${Boost_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(eta_http_unit_tests PRIVATE
+    CURL::libcurl
+    ${ETA_HTTP_CORE_TARGET}
+)
+if(WIN32)
+    add_custom_command(TARGET eta_http_unit_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+            -DDEST_DIR=$<TARGET_FILE_DIR:eta_http_unit_tests>
+            -DDLLS=$<TARGET_RUNTIME_DLLS:eta_http_unit_tests>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDeps.cmake
+        COMMAND_EXPAND_LISTS
+        VERBATIM
     )
-    set_target_properties(eta_http_unit_tests PROPERTIES
-        CXX_SCAN_FOR_MODULES OFF
-    )
-    target_compile_definitions(eta_http_unit_tests PRIVATE
-        ETA_NATIVE_EXPORT_SYMBOLS=1
-        NOMINMAX=1
-        WIN32_LEAN_AND_MEAN=1
-    )
-    target_include_directories(eta_http_unit_tests PRIVATE
-        ${ETA_CORE_SRC_DIR}
-        ${Boost_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(eta_http_unit_tests PRIVATE
-        CURL::libcurl
-        ${ETA_HTTP_CORE_TARGET}
-    )
-    if(WIN32)
+    foreach(extra_dll IN LISTS ETA_HTTP_EXTRA_RUNTIME_DLLS)
         add_custom_command(TARGET eta_http_unit_tests POST_BUILD
-            COMMAND ${CMAKE_COMMAND}
-                -DDEST_DIR=$<TARGET_FILE_DIR:eta_http_unit_tests>
-                -DDLLS=$<TARGET_RUNTIME_DLLS:eta_http_unit_tests>
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyRuntimeDeps.cmake
-            COMMAND_EXPAND_LISTS
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${extra_dll}"
+                $<TARGET_FILE_DIR:eta_http_unit_tests>
             VERBATIM
         )
-        foreach(extra_dll IN LISTS ETA_HTTP_EXTRA_RUNTIME_DLLS)
-            add_custom_command(TARGET eta_http_unit_tests POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${extra_dll}"
-                    $<TARGET_FILE_DIR:eta_http_unit_tests>
-                VERBATIM
-            )
-        endforeach()
-    endif()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_test(
-        NAME eta_http_unit_tests
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/loopback_server.py
-            --run
-            $<TARGET_FILE:eta_http_unit_tests>
-    )
-
-    if(ETA_HTTP_ENABLE_ETA_TESTS)
-        if(ETA_ETAI_EXECUTABLE STREQUAL "")
-            message(FATAL_ERROR
-                "ETA_ETAI_EXECUTABLE must be set when ETA tests are enabled.")
-        endif()
-        if(NOT EXISTS "${ETA_ETAI_EXECUTABLE}")
-            message(FATAL_ERROR
-                "ETA_ETAI_EXECUTABLE does not exist: ${ETA_ETAI_EXECUTABLE}")
-        endif()
-        if(NOT IS_DIRECTORY "${ETA_STDLIB_DIR}")
-            message(FATAL_ERROR "ETA_STDLIB_DIR does not exist: ${ETA_STDLIB_DIR}")
-        endif()
-
-        if(WIN32)
-            if(CMAKE_SYSTEM_PROCESSOR MATCHES "^[Aa][Rr][Mm]64|aarch64")
-                set(ETA_HTTP_HOST_TRIPLE "aarch64-pc-windows-msvc")
-            else()
-                set(ETA_HTTP_HOST_TRIPLE "x86_64-pc-windows-msvc")
-            endif()
-        elseif(APPLE)
-            if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
-                set(ETA_HTTP_HOST_TRIPLE "aarch64-apple-darwin")
-            else()
-                set(ETA_HTTP_HOST_TRIPLE "x86_64-apple-darwin")
-            endif()
-        elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
-            set(ETA_HTTP_HOST_TRIPLE "aarch64-unknown-linux-gnu")
-        else()
-            set(ETA_HTTP_HOST_TRIPLE "x86_64-unknown-linux-gnu")
-        endif()
-
-        add_test(
-            NAME eta_http_eta_smoke
-            COMMAND ${CMAKE_COMMAND}
-                -DPACKAGE_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
-                -DFIXTURE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/eta_fixture
-                -DSIDECAR_BINARY=$<TARGET_FILE:eta_http>
-                -DETA_ETAI_EXECUTABLE=${ETA_ETAI_EXECUTABLE}
-                -DETA_STDLIB_DIR=${ETA_STDLIB_DIR}
-                -DHOST_TARGET_TRIPLE=${ETA_HTTP_HOST_TRIPLE}
-                -DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}
-                -DLOOPBACK_SERVER_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/loopback_server.py
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/eta/run_http_eta_smoke.cmake
-        )
-    endif()
+    endforeach()
 endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(
+    NAME eta_http_unit_tests
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/loopback_server.py
+        --run
+        $<TARGET_FILE:eta_http_unit_tests>
+)
+
+# etai: the top-level build's own; a standalone sidecar build must name one.
+if(TARGET etai)
+    set(_eta_http_etai "$<TARGET_FILE:etai>")
+else()
+    if(ETA_ETAI_EXECUTABLE STREQUAL "" OR NOT EXISTS "${ETA_ETAI_EXECUTABLE}")
+        message(FATAL_ERROR
+            "A standalone eta_http build needs -DETA_ETAI_EXECUTABLE=<path to etai> "
+            "for its Eta smoke test (got '${ETA_ETAI_EXECUTABLE}').")
+    endif()
+    set(_eta_http_etai "${ETA_ETAI_EXECUTABLE}")
+endif()
+if(NOT IS_DIRECTORY "${ETA_STDLIB_DIR}")
+    message(FATAL_ERROR "ETA_STDLIB_DIR does not exist: ${ETA_STDLIB_DIR}")
+endif()
+
+if(WIN32)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^[Aa][Rr][Mm]64|aarch64")
+        set(ETA_HTTP_HOST_TRIPLE "aarch64-pc-windows-msvc")
+    else()
+        set(ETA_HTTP_HOST_TRIPLE "x86_64-pc-windows-msvc")
+    endif()
+elseif(APPLE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+        set(ETA_HTTP_HOST_TRIPLE "aarch64-apple-darwin")
+    else()
+        set(ETA_HTTP_HOST_TRIPLE "x86_64-apple-darwin")
+    endif()
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    set(ETA_HTTP_HOST_TRIPLE "aarch64-unknown-linux-gnu")
+else()
+    set(ETA_HTTP_HOST_TRIPLE "x86_64-unknown-linux-gnu")
+endif()
+
+# Record the new library's SHA-256 in eta.toml after every link. The library
+# is built straight into libs/<arch>/, and Eta checks this hash before it
+# loads the sidecar, so a stale hash makes the first HTTP call fail.
+add_custom_command(TARGET eta_http POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+        -DPACKAGE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSIDECAR_BINARY=$<TARGET_FILE:eta_http>
+        -DHOST_TARGET_TRIPLE=${ETA_HTTP_HOST_TRIPLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageHttpSidecar.cmake
+    VERBATIM
+)
+
+add_test(
+    NAME eta_http_eta_smoke
+    COMMAND ${CMAKE_COMMAND}
+        -DPACKAGE_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+        -DFIXTURE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/eta_fixture
+        -DSIDECAR_BINARY=$<TARGET_FILE:eta_http>
+        -DETA_ETAI_EXECUTABLE=${_eta_http_etai}
+        -DETA_STDLIB_DIR=${ETA_STDLIB_DIR}
+        -DHOST_TARGET_TRIPLE=${ETA_HTTP_HOST_TRIPLE}
+        -DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}
+        -DLOOPBACK_SERVER_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/loopback_server.py
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/eta/run_http_eta_smoke.cmake
+)

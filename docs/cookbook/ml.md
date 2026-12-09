@@ -7,8 +7,7 @@ title: "Cookbook — ML / Torch"
 Machine learning examples using Eta's `std.torch` (libtorch) and `ml.lightgbm`
 packages.
 
-> **Requires build with `-DETA_BUILD_TORCH=ON`** (libtorch) or the
-> `ml` package installed for LightGBM.
+> libtorch and the `ml` package (LightGBM) are part of every Eta build.
 
 **Run with:**
 ```bash

@@ -5,9 +5,12 @@
 # Usage:
 #   ./scripts/build-release.sh                          # auto version + dir
 #   ./scripts/build-release.sh -v v0.3.0                # explicit version
-#   ETA_INCLUDE_HTTP=1 ./scripts/build-release.sh       # require eta-http artifact
+#   ./scripts/build-release.sh --torch-backend cu126    # CUDA libtorch
 #   ./scripts/build-release.sh /opt/eta                 # explicit dir
 #   ./scripts/build-release.sh -v v0.3.0 /opt/eta      # both
+#
+# Everything is built (there are no optional parts) and every test runs
+# (ctest) before anything is packaged; a failing test stops the release.
 #
 # The bundle directory is named  eta-<version>-<platform>  by default
 # so that different releases can live side-by-side.
@@ -27,28 +30,21 @@ BUILD_DIR="${PROJECT_ROOT}/build-release"
 # ── Argument handling ─────────────────────────────────────────────────
 VERSION=""
 INSTALL_DIR=""
-ENABLE_TORCH=0
 TORCH_BACKEND="cpu"
-INCLUDE_HTTP="${ETA_INCLUDE_HTTP:-0}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         -v|--version) VERSION="$2"; shift 2 ;;
-        -t|--torch) ENABLE_TORCH=1; shift ;;
         --torch-backend) TORCH_BACKEND="$2"; shift 2 ;;
-        --include-http) INCLUDE_HTTP=1; shift ;;
         -h|--help)
-            echo "Usage: $0 [-v VERSION] [-t|--torch] [--torch-backend BACKEND] [--include-http] [install-dir]"
+            echo "Usage: $0 [-v VERSION] [--torch-backend BACKEND] [install-dir]"
             echo ""
             echo "  -v, --version TAG       Version tag (e.g. v0.3.0)."
             echo "                          Auto-detected from git / CMakeLists.txt."
-            echo "  -t, --torch             Enable libtorch bindings."
-            echo "                          libtorch is auto-downloaded if not installed."
-            echo "  --torch-backend BACK    cpu (default), cu126, cu128, or cu130."
+            echo "  --torch-backend BACK    libtorch backend (auto-downloaded if not installed):"
+            echo "                          cpu (default), cu126, cu128, or cu130."
             echo "                          CUDA variants need an NVIDIA driver ≥ that CUDA"
             echo "                          version but do NOT need the CUDA toolkit."
-            echo "  --include-http          Require eta-http sidecar artifact in bundle."
-            echo "                          Equivalent to ETA_INCLUDE_HTTP=1."
             echo "  install-dir             Directory for the bundle."
             echo "                          Defaults to dist/eta-<version>-<platform>."
             exit 0 ;;
@@ -90,32 +86,29 @@ echo "║  Version  : ${VERSION}"
 echo "║  Platform : ${PLATFORM}"
 echo "║  Install  : ${PREFIX}"
 echo "║  Jobs     : ${JOBS}"
-if [ "$ENABLE_TORCH" -eq 1 ]; then
-echo "║  Torch    : Enabled (${TORCH_BACKEND})"
-fi
+echo "║  Torch    : ${TORCH_BACKEND}"
 echo "╚══════════════════════════════════════════════════════════════╝"
 echo
 
-# ── Build torch flags ────────────────────────────────────────────────
-TORCH_FLAGS=""
-if [ "$ENABLE_TORCH" -eq 1 ]; then
-    TORCH_FLAGS="-DETA_BUILD_TORCH=ON -DETA_TORCH_BACKEND=${TORCH_BACKEND}"
-fi
-
 # ── 1. Configure ─────────────────────────────────────────────────────
-echo "▸ [1/6] Configuring CMake (Release)..."
+echo "▸ [1/7] Configuring CMake (Release)..."
 cmake -B "$BUILD_DIR" \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-      $TORCH_FLAGS \
+      -DETA_TORCH_BACKEND="${TORCH_BACKEND}" \
       "$PROJECT_ROOT"
 
 # ── 2. Build ─────────────────────────────────────────────────────────
-echo "▸ [2/6] Building (${JOBS} parallel jobs)..."
+echo "▸ [2/7] Building (${JOBS} parallel jobs)..."
 cmake --build "$BUILD_DIR" -j"$JOBS"
 
-# ── 3. Install binaries + stdlib ─────────────────────────────────────
-echo "▸ [3/6] Installing to ${PREFIX}..."
+# ── 3. Test: every test, no exclusions ───────────────────────────────
+# The std.ui screenshot tests need Microsoft Edge (Playwright's msedge).
+echo "▸ [3/7] Running every test (ctest)..."
+ctest --test-dir "$BUILD_DIR" --output-on-failure
+
+# ── 4. Install binaries + stdlib ─────────────────────────────────────
+echo "▸ [4/7] Installing to ${PREFIX}..."
 cmake --install "$BUILD_DIR"
 
 echo "  Running bundle checker..."
@@ -130,32 +123,24 @@ if [ -d "${PROJECT_ROOT}/packages" ]; then
     find "${PREFIX}/packages" -type d \( -name __pycache__ -o -name .ipynb_checkpoints -o -name .git \) -prune -exec rm -rf {} +
 fi
 
-if [ "$INCLUDE_HTTP" = "1" ]; then
-    echo "  Verifying optional eta-http sidecar package artifact..."
-    http_manifest="${PREFIX}/packages/net/native/http/eta.toml"
-    if [ ! -f "$http_manifest" ]; then
-        echo "error: ETA_INCLUDE_HTTP=1 but package manifest is missing: $http_manifest" >&2
-        exit 1
-    fi
-    case "$(uname -s):$(uname -m)" in
-        Linux:aarch64|Linux:arm64)
-            http_artifact="${PREFIX}/packages/net/native/http/libs/arm64/libeta_http.so"
-            ;;
-        Darwin:arm64|Darwin:aarch64)
-            http_artifact="${PREFIX}/packages/net/native/http/libs/arm64/libeta_http.dylib"
-            ;;
-        Darwin:x86_64)
-            http_artifact="${PREFIX}/packages/net/native/http/libs/amd64/libeta_http.dylib"
-            ;;
-        *)
-            http_artifact="${PREFIX}/packages/net/native/http/libs/amd64/libeta_http.so"
-            ;;
-    esac
-    if [ ! -f "$http_artifact" ]; then
-        echo "error: ETA_INCLUDE_HTTP=1 but eta-http artifact is missing: $http_artifact" >&2
-        exit 1
-    fi
-fi
+# Verify the native sidecar packages (LightGBM, DuckDB, HTTP): each manifest
+# and its library for this host.
+echo "  Verifying native sidecar packages..."
+case "$(uname -s):$(uname -m)" in
+    Linux:aarch64|Linux:arm64)   arch_dir=arm64; lib_ext=so ;;
+    Darwin:arm64|Darwin:aarch64) arch_dir=arm64; lib_ext=dylib ;;
+    Darwin:x86_64)               arch_dir=amd64; lib_ext=dylib ;;
+    *)                           arch_dir=amd64; lib_ext=so ;;
+esac
+for pkg in ml/native/lightgbm:eta_lightgbm db/native/duckdb:eta_duckdb net/native/http:eta_http; do
+    dir="${pkg%%:*}"; lib="${pkg##*:}"
+    for f in "${PREFIX}/packages/${dir}/eta.toml" "${PREFIX}/packages/${dir}/libs/${arch_dir}/lib${lib}.${lib_ext}"; do
+        if [ ! -f "$f" ]; then
+            echo "error: missing required native sidecar package file after install: $f" >&2
+            exit 1
+        fi
+    done
+done
 
 # Keep Jupyter kernelspec logos next to eta_jupyter so `eta_jupyter --install`
 # can copy them on target machines (without source-tree paths).
@@ -166,7 +151,7 @@ if [ -d "$JUPYTER_RES_SRC" ]; then
     cp -f "${JUPYTER_RES_SRC}/logo-64x64.png" "${PREFIX}/bin/resources/" 2>/dev/null || true
 fi
 
-# ── 4. Build VS Code extension ───────────────────────────────────────
+# ── 5. Build VS Code extension ───────────────────────────────────────
 VSCODE_SRC="${PROJECT_ROOT}/editors/vscode"
 EDITORS_DIR="${PREFIX}/editors"
 
@@ -179,7 +164,7 @@ else
 fi
 VSIX_DEST="${EDITORS_DIR}/eta-lang-${VSIX_LABEL}.vsix"
 
-echo "▸ [4/6] Building VS Code extension (${VSIX_LABEL})..."
+echo "▸ [5/7] Building VS Code extension (${VSIX_LABEL})..."
 mkdir -p "$EDITORS_DIR"
 (
     cd "$VSCODE_SRC"
@@ -191,8 +176,8 @@ mkdir -p "$EDITORS_DIR"
     npx @vscode/vsce package -o "$VSIX_DEST" --skip-license
 )
 
-# ── 5. Copy helpers + docs ───────────────────────────────────────────
-echo "▸ [5/6] Copying install script, docs, cookbook and demos..."
+# ── 6. Copy helpers + docs ───────────────────────────────────────────
+echo "▸ [6/7] Copying install script, docs, cookbook and demos..."
 [ -f "$PROJECT_ROOT/scripts/install.sh" ]  && cp "$PROJECT_ROOT/scripts/install.sh" "$PREFIX/" && chmod +x "$PREFIX/install.sh"
 [ -f "$PROJECT_ROOT/docs/quickstart.md" ]  && cp "$PROJECT_ROOT/docs/quickstart.md" "$PREFIX/"
 
@@ -243,7 +228,7 @@ fi
 # Make binaries executable
 chmod +x "$PREFIX/bin/"* 2>/dev/null || true
 
-# ── 5b. Prune to minimal Linux/macOS layout ──────────────────────────
+# ── 6b. Prune to minimal Linux/macOS layout ──────────────────────────
 # Keep only:  bin/  editors/  stdlib/  packages/  cookbook/  demo/  lib/  (lib/ holds libtorch .so's
 # when torch is enabled — RPATH is set to $ORIGIN/../lib).  Within lib/
 # we further drop CMake config packages and pkgconfig files which are
@@ -262,11 +247,11 @@ if [ -d "$PREFIX/lib" ]; then
     rmdir "$PREFIX/lib" 2>/dev/null || true
 fi
 
-# ── 6. Create archive ────────────────────────────────────────────────
+# ── 7. Create archive ────────────────────────────────────────────────
 BUNDLE_NAME="$(basename "$PREFIX")"
 ARCHIVE_PATH="$(dirname "$PREFIX")/${BUNDLE_NAME}.tar.gz"
 
-echo "▸ [6/6] Creating archive ${BUNDLE_NAME}.tar.gz..."
+echo "▸ [7/7] Creating archive ${BUNDLE_NAME}.tar.gz..."
 tar -czf "$ARCHIVE_PATH" -C "$(dirname "$PREFIX")" "$BUNDLE_NAME"
 
 # ── Done ─────────────────────────────────────────────────────────────

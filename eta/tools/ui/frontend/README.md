@@ -16,7 +16,7 @@ time except the built files.
 ## Building
 
 The normal CMake build does this for you (`eta_ui_frontend` target, needs
-Node.js + npm; turn off with `-DETA_BUILD_UI_FRONTEND=OFF`). By hand:
+always built, so Node.js + npm are required). By hand:
 
 ```sh
 cd eta/tools/ui/frontend

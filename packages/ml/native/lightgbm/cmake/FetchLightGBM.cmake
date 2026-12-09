@@ -2,9 +2,6 @@ include(FetchContent)
 
 set(ETA_LIGHTGBM_UPSTREAM_TAG "v4.6.0" CACHE STRING
     "Pinned LightGBM upstream tag used by the LightGBM sidecar scaffold.")
-option(ETA_LIGHTGBM_ENABLE_OPENMP
-    "Enable OpenMP acceleration when building fetched LightGBM sources."
-    ON)
 
 function(eta_lightgbm_fetch)
     set(BUILD_CLI OFF CACHE BOOL "Disable LightGBM CLI binary for sidecar builds." FORCE)
@@ -12,18 +9,17 @@ function(eta_lightgbm_fetch)
     set(BUILD_STATIC_LIB ON CACHE BOOL "Build LightGBM as static library for sidecar linkage." FORCE)
     set(INSTALL_HEADERS OFF CACHE BOOL "Disable LightGBM header install step in sidecar builds." FORCE)
 
-    if(ETA_LIGHTGBM_ENABLE_OPENMP)
-        find_package(OpenMP QUIET)
-        if(OpenMP_C_FOUND AND OpenMP_CXX_FOUND)
-            set(USE_OPENMP ON CACHE BOOL "Enable OpenMP" FORCE)
-        else()
-            message(STATUS
-                "OpenMP toolchain not fully available (OpenMP_C_FOUND=${OpenMP_C_FOUND}, "
-                "OpenMP_CXX_FOUND=${OpenMP_CXX_FOUND}); building LightGBM without OpenMP.")
-            set(USE_OPENMP OFF CACHE BOOL "Enable OpenMP" FORCE)
-        endif()
-    else()
+    # LightGBM's threads come from OpenMP. Every supported toolchain has it
+    # except Apple Clang, which needs libomp installed (brew install libomp).
+    find_package(OpenMP QUIET)
+    if(OpenMP_C_FOUND AND OpenMP_CXX_FOUND)
+        set(USE_OPENMP ON CACHE BOOL "Enable OpenMP" FORCE)
+    elseif(APPLE)
+        message(WARNING
+            "OpenMP not found (install libomp): LightGBM will train on one thread.")
         set(USE_OPENMP OFF CACHE BOOL "Enable OpenMP" FORCE)
+    else()
+        message(FATAL_ERROR "OpenMP not found: LightGBM needs it on this platform.")
     endif()
 
     FetchContent_Declare(

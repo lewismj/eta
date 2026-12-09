@@ -158,7 +158,6 @@ From repo root:
 
 ```powershell
 cmake -S packages/ml/native/lightgbm -B out/lightgbm-msvc `
-  -DETA_LIGHTGBM_FETCH_UPSTREAM=ON `
   -DETA_ETAI_EXECUTABLE="C:/Users/lewis/develop/eta/out/msvc-release/eta/tools/interpreter/etai.exe" `
   -DETA_STDLIB_DIR="C:/Users/lewis/develop/eta/stdlib"
 cmake --build out/lightgbm-msvc --config Release

@@ -19,9 +19,7 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 - Modules wrap runtime built-ins prefixed `%` (for example `%csv-*`,
   `%regex-*`). Those built-ins are implementation detail and are not
   documented here.
-- Some modules require optional build flags:
-  - `std.net` needs `-DETA_BUILD_NNG=ON`.
-  - `std.torch` needs `-DETA_BUILD_TORCH=ON`.
+- Every module is part of every Eta build: there are no optional build flags.
 
 ## Modules
 

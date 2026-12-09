@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.20)
 #
 # Targets (when Node/npm are available on PATH):
 #
-#   eta_vsix
+#   eta_vsix (part of ALL and eta_all; Node.js >=20 and npm are required)
 #       Runs npm ci (once) then vsce package → <build>/editors/vscode/eta-lang.vsix
 #       Re-runs incrementally when any .ts / grammar / package.json changes.
 #
@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.20)
 #
 #   cmake --install
 #       Copies the .vsix to <prefix>/editors/eta-lang.vsix alongside the
-#       binaries (OPTIONAL — silently skipped if eta_vsix was never built).
+#       binaries.
 #
 # ============================================================================
 
@@ -66,11 +66,9 @@ if(NOT ETA_NODE_EXE OR NOT ETA_NPM_EXE)
     foreach(_h IN LISTS _node_hints)
         message(STATUS "  ${_h}")
     endforeach()
-    message(STATUS
-        "eta_vsix: VS Code extension targets skipped.  "
-        "Options: install Node >=20 so it is on PATH, "
-        "or set ETA_NODE_EXE / ETA_NPM_EXE as CMake cache variables.")
-    return()
+    message(FATAL_ERROR
+        "eta_vsix: the VS Code extension is part of the release and needs Node.js >=20 and npm. "
+        "Install Node so it is on PATH, or point ETA_NODE_EXE / ETA_NPM_EXE at it.")
 endif()
 
 message(STATUS "eta_vsix: node = ${ETA_NODE_EXE}")
@@ -123,9 +121,9 @@ add_custom_command(
     VERBATIM
 )
 
-# ── eta_vsix — explicit build target (not added to ALL) ──────────────────────
+# ── eta_vsix — part of every build ───────────────────────────────────────────
 
-add_custom_target(eta_vsix
+add_custom_target(eta_vsix ALL
     DEPENDS "${_VSIX_OUT}"
 )
 
@@ -135,7 +133,6 @@ install(
     FILES       "${_VSIX_OUT}"
     DESTINATION editors
     COMPONENT   vscode_extension
-    OPTIONAL          # skip silently when eta_vsix has not been built
 )
 
 # ── eta_vsix_install — hot-reload extension into running VS Code ─────────────

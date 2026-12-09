@@ -26,8 +26,6 @@ env:
   CMAKE_BUILD_PARALLEL_LEVEL: 4
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   ETA_LIBTORCH_VER: 2.11.0
-  CI_TARGETS: eta_core_test eta_pkg_test eta_cli_test eta_test
-  CI_TESTS: ^(eta_core_test|eta_pkg_test|eta_cli_test|eta_stdlib_tests)$
 
 jobs:
   linux:
@@ -72,6 +70,11 @@ jobs:
           key: linux-release
           max-size: 2G
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
@@ -81,10 +84,11 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
-        run: cmake --build build --target $CI_TARGETS eta_formatter eta_linter
+        run: cmake --build build --target eta_all
 
+      # Every test, no exclusions.
       - name: Test
-        run: ctest --test-dir build --output-on-failure -R "$CI_TESTS"
+        run: ctest --test-dir build --output-on-failure
 
       # Formatter/linter gates for the Eta corpora (formerly lint.yml). They run
       # even when tests fail so all problems surface in one CI pass.
@@ -171,6 +175,11 @@ jobs:
           key: linux-gc-torture
           max-size: 2G
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
@@ -239,6 +248,11 @@ jobs:
           key: linux-fuzz
           max-size: 2G
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
@@ -300,14 +314,19 @@ jobs:
           path: build/_libtorch_dl
           key: libtorch-windows-cpu-${{ env.ETA_LIBTORCH_VER }}
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
       - name: Configure
         run: >
           cmake -S . -B build
           -DCMAKE_TOOLCHAIN_FILE=${{ env.VCPKG_DIR }}\scripts\buildsystems\vcpkg.cmake
 
       - name: Build
-        shell: pwsh
-        run: cmake --build build --config Release --target $env:CI_TARGETS.Split(' ')
+        run: cmake --build build --config Release --target eta_all
 
+      # Every test, no exclusions.
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure -R '${{ env.CI_TESTS }}'
+        run: ctest --test-dir build -C Release --output-on-failure

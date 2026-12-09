@@ -42,7 +42,7 @@ each other.
    `eta-<version>-linux-x86_64.tar.gz` in one of two ways:
    - GitHub: Actions → *Release Bundle* → Run workflow, then download the
      `build-linux` artifact.
-   - WSL / Linux: `ETA_INCLUDE_HTTP=1 ./scripts/build-release.sh`.
+   - WSL / Linux: `./scripts/build-release.sh`.
 
    Copy it to `docker/dist/eta-linux-x86_64.tar.gz`, or pass
    `--build-arg ETA_BUNDLE=dist/<name>.tar.gz`. It must be built on or for
@@ -109,9 +109,7 @@ eta-http = { path = "../../../../packages/net/native/http" }
 
 The path resolves to the repo's `packages/net/native/http` on your machine
 and to the bundle's `/opt/eta/packages/net/native/http` in the image. The
-bundle must include eta-http: build it with
-`ETA_INCLUDE_HTTP=1 ./scripts/build-release.sh`. The CI workflow builds it
-already.
+bundle includes eta-http: every release build builds it.
 
 To run the workspace on Windows outside Docker, the repo copy needs its
 sidecar staged first (`scripts\build_packages.ps1`). Otherwise

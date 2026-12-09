@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(eta VERSION 0.3.4 LANGUAGES C CXX)
+project(eta VERSION 0.3.5 LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 23)
@@ -50,31 +50,17 @@ include(cmake/FetchXeus.cmake)
 
 add_subdirectory(eta)
 
-# VS Code extension targets self-disable when Node/npm are unavailable.
+# VS Code extension (needs Node.js and npm, like the std.ui front end).
 add_subdirectory(editors/vscode)
 
 set(ETA_LIGHTGBM_PACKAGE_DIR "${ETA_REPO_ROOT_DIR}/packages/ml/native/lightgbm")
 set(ETA_DUCKDB_PACKAGE_DIR "${ETA_REPO_ROOT_DIR}/packages/db/native/duckdb")
 set(ETA_HTTP_PACKAGE_DIR "${ETA_REPO_ROOT_DIR}/packages/net/native/http")
 
-option(ETA_ENABLE_PACKAGE_NATIVE_SIDECARS
-    "Build and stage package-managed native sidecars in the top-level build."
-    ON)
-
-if(ETA_ENABLE_PACKAGE_NATIVE_SIDECARS)
-    set(ETA_LIGHTGBM_FETCH_UPSTREAM ON CACHE BOOL
-        "Fetch pinned LightGBM upstream sources for package development." FORCE)
-    set(ETA_DUCKDB_FETCH_UPSTREAM ON CACHE BOOL
-        "Fetch pinned DuckDB upstream sources for package development." FORCE)
-    set(ETA_HTTP_FETCH_UPSTREAM ON CACHE BOOL
-        "Fetch pinned libcurl upstream sources for package development." FORCE)
-    set(ETA_LIGHTGBM_ENABLE_TESTS OFF CACHE BOOL
-        "Build package-local tests." FORCE)
-    set(ETA_DUCKDB_ENABLE_TESTS OFF CACHE BOOL
-        "Build package-local tests." FORCE)
-    set(ETA_HTTP_ENABLE_TESTS OFF CACHE BOOL
-        "Build package-local tests." FORCE)
-
+# The native sidecar packages (LightGBM, DuckDB, HTTP) are part of the core
+# release: always built here, with their unit and Eta smoke tests, and each
+# records its library's SHA-256 in its eta.toml after every link.
+block()
     add_subdirectory("${ETA_LIGHTGBM_PACKAGE_DIR}" "packages/ml/native/lightgbm")
     add_subdirectory("${ETA_DUCKDB_PACKAGE_DIR}" "packages/db/native/duckdb")
     add_subdirectory("${ETA_HTTP_PACKAGE_DIR}" "packages/net/native/http")
@@ -128,10 +114,10 @@ if(ETA_ENABLE_PACKAGE_NATIVE_SIDECARS)
             VERBATIM
         )
     else()
-        message(STATUS
-            "Skipping package sidecar staging: unsupported host triple ${ETA_PACKAGE_HOST_TRIPLE}")
+        message(FATAL_ERROR
+            "Package sidecar staging does not support host triple ${ETA_PACKAGE_HOST_TRIPLE}")
     endif()
-endif()
+endblock()
 
 # Install stdlib alongside binaries.
 install(DIRECTORY stdlib/ DESTINATION stdlib
@@ -225,15 +211,22 @@ foreach(_t IN ITEMS
     eta_pkg_test
     eta_cli_test
     eta_test
-    eta_test_runner
     eta_qp_bench
     eta_prof_off_bench
+    eta_ui_frontend
+    eta_vsix
     eta_lightgbm
+    eta_lightgbm_unit_tests
     eta_duckdb
+    eta_duckdb_unit_tests
     eta_http
+    eta_http_unit_tests
     eta_stage_native_packages
 )
-    if(TARGET ${_t})
-        add_dependencies(eta_all ${_t})
+    # Every one is part of the release: a missing target is a build error,
+    # not something to skip.
+    if(NOT TARGET ${_t})
+        message(FATAL_ERROR "eta_all: target ${_t} is not defined")
     endif()
+    add_dependencies(eta_all ${_t})
 endforeach()

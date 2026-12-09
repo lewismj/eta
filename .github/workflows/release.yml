@@ -58,6 +58,11 @@ jobs:
           /tmp/vcpkg/vcpkg install boost-test:x64-linux boost-unordered:x64-linux
           echo "VCPKG_ROOT=/tmp/vcpkg" >> $GITHUB_ENV
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
       - name: Configure
         run: |
           cmake -B build -G Ninja \
@@ -68,17 +73,12 @@ jobs:
       - name: Build
         run: cmake --build build --target eta_all
 
+      # Every test, no exclusions: a failure stops the release.
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
       - name: Build package artifacts
-        run: |
-          export ETA_CORE_LIBRARY="${{ github.workspace }}/build/eta/core/libeta_core.a"
-          bash scripts/build_packages.sh \
-            --eta-exe "${{ github.workspace }}/build/eta/cli/eta"
-
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
+        run: bash scripts/build_packages.sh --eta-exe "${{ github.workspace }}/build/eta/cli/eta"
 
       - name: Build VS Code extension
         run: |
@@ -174,6 +174,11 @@ jobs:
           & "$vcpkg\vcpkg" install boost-test:x64-windows boost-unordered:x64-windows openssl:x64-windows
           echo "VCPKG_DIR=$vcpkg" >> $env:GITHUB_ENV
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
       - name: Configure
         run: >
           cmake -B build
@@ -183,21 +188,19 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --target eta_all
 
+      # Every test, no exclusions: a failure stops the release.
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
       - name: Build package artifacts
         shell: pwsh
         run: |
           & "${{ github.workspace }}\scripts\build_packages.ps1" `
-              -EtaExecutable "${{ github.workspace }}\build\eta\cli\Release\eta.exe" `
-              -EtaCoreLibrary "${{ github.workspace }}\build\eta\core\Release\eta_core.lib"
+              -EtaExecutable "${{ github.workspace }}\build\eta\cli\Release\eta.exe"
           if ($LASTEXITCODE -ne 0) { throw "build_packages.ps1 failed (exit $LASTEXITCODE)" }
 
       - name: Install
         run: cmake --install build --config Release
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
 
       - name: Build VS Code extension
         shell: pwsh

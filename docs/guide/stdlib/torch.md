@@ -5,7 +5,7 @@
 libtorch bindings: tensors, neural-network modules, optimizers, and
 device management.
 
-> **Build flag:** Available only when Eta is built with `-DETA_BUILD_TORCH=ON`.
+> libtorch is part of every Eta build (CPU by default; `-TorchBackend` / `--torch-backend` picks a CUDA build).
 
 ```scheme
 (import std.torch)

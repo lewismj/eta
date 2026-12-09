@@ -134,11 +134,6 @@ endif()
 find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 find_package(CMakeTools)
 
-option(ETA_PROF_PPROF "Enable experimental pprof export support for profiling" OFF)
-if(ETA_PROF_PPROF)
-    add_compile_definitions(ETA_PROF_PPROF=1)
-endif()
-
 # ── libtorch (always required) ────────────────────────────────────────────
 set(ETA_TORCH_BACKEND "cpu" CACHE STRING
     "libtorch backend for auto-download: cpu, cu126, cu128, or cu130")
@@ -370,21 +365,15 @@ eta_add_stdlib_native_sidecar(eta_torch_sidecar eta_torch torch)
 eta_add_stdlib_native_sidecar(eta_nng_sidecar eta_nng nng)
 eta_add_stdlib_native_sidecar(eta_ui_sidecar eta_ui ui)
 
-# std.ui standalone window (`etai app.eta --ui window`): Windows only, a Win32
-# window hosting Microsoft Edge WebView2 (runtime ships with Windows 10/11).
-# Only the WebView2 SDK is fetched (headers + static loader, so there is no
-# loader DLL to ship). Elsewhere `--ui window` falls back to the browser.
-if(WIN32 AND MSVC)
-    set(_eta_ui_window_default ON)
-else()
-    set(_eta_ui_window_default OFF)
-endif()
-option(ETA_UI_WINDOW "Build the native std.ui window (WebView2, Windows only)" ${_eta_ui_window_default})
-if(ETA_UI_WINDOW AND NOT (WIN32 AND MSVC))
-    message(WARNING "ETA_UI_WINDOW needs Windows with MSVC; disabling it")
-    set(ETA_UI_WINDOW OFF CACHE BOOL "" FORCE)
-endif()
-if(ETA_UI_WINDOW)
+# std.ui standalone window (`etai app.eta --ui window`): always built on
+# Windows, a Win32 window hosting Microsoft Edge WebView2 (runtime ships with
+# Windows 10/11). Only the WebView2 SDK is fetched (headers + static loader,
+# so there is no loader DLL to ship). There is no native window on other
+# platforms: there `--ui window` falls back to the browser.
+if(WIN32)
+    if(NOT MSVC)
+        message(FATAL_ERROR "The std.ui window (WebView2) needs MSVC on Windows.")
+    endif()
     include(FetchContent)
     set(ETA_WEBVIEW2_SDK_VERSION "1.0.4314.35" CACHE STRING "Microsoft.Web.WebView2 NuGet SDK version")
     FetchContent_Declare(
@@ -413,50 +402,49 @@ endif()
 
 # std.ui front end: a Vite/TypeScript bundle written into the eta-ui sidecar
 # package (packages/stdlib/native/ui/web) so it ships with the runtime.
-# Needs Node.js + npm at build time only; nothing JS-related runs at run time.
-option(ETA_BUILD_UI_FRONTEND "Build the std.ui front-end bundle with npm" ON)
+# Always built, so Node.js + npm are required at build time (nothing
+# JS-related runs at run time).
 set(ETA_UI_FRONTEND_DIR "${ETA_LAYOUT_ROOT_DIR}/tools/ui/frontend")
-if(ETA_BUILD_UI_FRONTEND)
+block()
     find_program(ETA_NPM_EXECUTABLE NAMES npm.cmd npm)
-    if(ETA_NPM_EXECUTABLE)
-        file(GLOB_RECURSE ETA_UI_FRONTEND_SOURCES CONFIGURE_DEPENDS
-            "${ETA_UI_FRONTEND_DIR}/src/*"
-            "${ETA_UI_FRONTEND_DIR}/index.html")
-        set(ETA_UI_FRONTEND_DEPS_STAMP "${CMAKE_BINARY_DIR}/eta_ui_frontend_deps.stamp")
-        set(ETA_UI_FRONTEND_STAMP "${CMAKE_BINARY_DIR}/eta_ui_frontend.stamp")
-        add_custom_command(
-            OUTPUT "${ETA_UI_FRONTEND_DEPS_STAMP}"
-            COMMAND "${ETA_NPM_EXECUTABLE}" ci --no-audit --no-fund
-            COMMAND ${CMAKE_COMMAND} -E touch "${ETA_UI_FRONTEND_DEPS_STAMP}"
-            WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}"
-            DEPENDS "${ETA_UI_FRONTEND_DIR}/package.json" "${ETA_UI_FRONTEND_DIR}/package-lock.json"
-            COMMENT "Installing std.ui front-end dependencies (npm ci)"
-            VERBATIM)
-        add_custom_command(
-            OUTPUT "${ETA_UI_FRONTEND_STAMP}"
-            COMMAND "${ETA_NPM_EXECUTABLE}" run build
-            COMMAND ${CMAKE_COMMAND} -E touch "${ETA_UI_FRONTEND_STAMP}"
-            WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}"
-            DEPENDS "${ETA_UI_FRONTEND_DEPS_STAMP}" ${ETA_UI_FRONTEND_SOURCES}
-                    "${ETA_UI_FRONTEND_DIR}/vite.config.ts"
-            COMMENT "Building std.ui front-end bundle"
-            VERBATIM)
-        add_custom_target(eta_ui_frontend ALL DEPENDS "${ETA_UI_FRONTEND_STAMP}")
-        add_dependencies(eta_ui_sidecar eta_ui_frontend)
-        # Front-end unit tests (Vitest) and screenshot tests (Playwright,
-        # installed Microsoft Edge, label "visual": ctest -L visual).
-        add_test(NAME eta_ui_frontend_unit_tests
-                 COMMAND "${ETA_NPM_EXECUTABLE}" run test
-                 WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}")
-        add_test(NAME eta_ui_visual_tests
-                 COMMAND "${ETA_NPM_EXECUTABLE}" run test:visual
-                 WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}")
-        set_tests_properties(eta_ui_visual_tests PROPERTIES LABELS "visual")
-    else()
-        message(WARNING "npm not found: the std.ui front end will not be built. "
-                        "Install Node.js or set -DETA_BUILD_UI_FRONTEND=OFF.")
+    if(NOT ETA_NPM_EXECUTABLE)
+        message(FATAL_ERROR "npm not found: the std.ui front end is part of the release "
+                            "and needs Node.js and npm to build. Install Node.js.")
     endif()
-endif()
+    file(GLOB_RECURSE ETA_UI_FRONTEND_SOURCES CONFIGURE_DEPENDS
+        "${ETA_UI_FRONTEND_DIR}/src/*"
+        "${ETA_UI_FRONTEND_DIR}/index.html")
+    set(ETA_UI_FRONTEND_DEPS_STAMP "${CMAKE_BINARY_DIR}/eta_ui_frontend_deps.stamp")
+    set(ETA_UI_FRONTEND_STAMP "${CMAKE_BINARY_DIR}/eta_ui_frontend.stamp")
+    add_custom_command(
+        OUTPUT "${ETA_UI_FRONTEND_DEPS_STAMP}"
+        COMMAND "${ETA_NPM_EXECUTABLE}" ci --no-audit --no-fund
+        COMMAND ${CMAKE_COMMAND} -E touch "${ETA_UI_FRONTEND_DEPS_STAMP}"
+        WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}"
+        DEPENDS "${ETA_UI_FRONTEND_DIR}/package.json" "${ETA_UI_FRONTEND_DIR}/package-lock.json"
+        COMMENT "Installing std.ui front-end dependencies (npm ci)"
+        VERBATIM)
+    add_custom_command(
+        OUTPUT "${ETA_UI_FRONTEND_STAMP}"
+        COMMAND "${ETA_NPM_EXECUTABLE}" run build
+        COMMAND ${CMAKE_COMMAND} -E touch "${ETA_UI_FRONTEND_STAMP}"
+        WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}"
+        DEPENDS "${ETA_UI_FRONTEND_DEPS_STAMP}" ${ETA_UI_FRONTEND_SOURCES}
+                "${ETA_UI_FRONTEND_DIR}/vite.config.ts"
+        COMMENT "Building std.ui front-end bundle"
+        VERBATIM)
+    add_custom_target(eta_ui_frontend ALL DEPENDS "${ETA_UI_FRONTEND_STAMP}")
+    add_dependencies(eta_ui_sidecar eta_ui_frontend)
+    # Front-end unit tests (Vitest) and screenshot tests (Playwright,
+    # installed Microsoft Edge, label "visual": ctest -L visual).
+    add_test(NAME eta_ui_frontend_unit_tests
+             COMMAND "${ETA_NPM_EXECUTABLE}" run test
+             WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}")
+    add_test(NAME eta_ui_visual_tests
+             COMMAND "${ETA_NPM_EXECUTABLE}" run test:visual
+             WORKING_DIRECTORY "${ETA_UI_FRONTEND_DIR}")
+    set_tests_properties(eta_ui_visual_tests PROPERTIES LABELS "visual")
+endblock()
 
 # User-facing tools and protocol servers.
 add_subdirectory("${ETA_INTERPRETER_DIR}" "${CMAKE_BINARY_DIR}/eta/tools/interpreter")
@@ -535,7 +523,7 @@ foreach(_t IN ITEMS etai eta_repl eta_lsp eta_dap eta_jupyter)
 endforeach()
 
 # Keep the common local workflow target aligned with test/runtime dependencies:
-# building eta_core_test should also rebuild etai + etac + eta_test_runner.
+# building eta_core_test should also rebuild etai + etac + eta_test.
 if(TARGET eta_core_test AND TARGET etai AND TARGET etac AND TARGET eta_test)
     add_dependencies(eta_core_test etai etac eta_test)
 endif()

@@ -4,8 +4,10 @@
     Build an Eta release bundle on Windows.
 
 .DESCRIPTION
-    Configures, builds, and installs Eta binaries + stdlib + VS Code
-    extension into a single self-contained directory, then zips it.
+    Configures, builds (everything: there are no optional parts), runs
+    every test (ctest), and installs Eta binaries + stdlib + the native
+    sidecar packages + VS Code extension into a single self-contained
+    directory, then zips it. A failing test stops the release.
 
     The bundle directory is named  eta-<version>-<platform>  so that
     different releases can live side-by-side.
@@ -29,19 +31,15 @@
     -DCMAKE_TOOLCHAIN_FILE=<VcpkgRoot>\scripts\buildsystems\vcpkg.cmake
     to CMake so Boost is located automatically.
 
-.PARAMETER IncludeHttp
-    Optional. Require the eta-http sidecar artifact in the copied
-    `packages/net/native/http` tree. Equivalent to setting
-    `ETA_INCLUDE_HTTP=1`.
+.PARAMETER TorchBackend
+    Optional. libtorch backend: cpu (default), cu126, cu128 or cu130.
 
 .EXAMPLE
     .\scripts\build-release.cmd
     .\scripts\build-release.cmd -Version v0.3.0
     .\scripts\build-release.cmd -VcpkgRoot C:\src\vcpkg
     .\scripts\build-release.cmd "C:\eta-release" -VcpkgRoot C:\src\vcpkg
-    .\scripts\build-release.cmd -EnableTorch
-    .\scripts\build-release.cmd -EnableTorch -TorchBackend cu126
-    .\scripts\build-release.cmd -IncludeHttp
+    .\scripts\build-release.cmd -TorchBackend cu126
 #>
 [CmdletBinding()]
 param(
@@ -53,12 +51,6 @@ param(
 
     [Parameter()]
     [string]$VcpkgRoot,
-
-    [Parameter()]
-    [switch]$EnableTorch,
-
-    [Parameter()]
-    [switch]$IncludeHttp,
 
     [Parameter()]
     [ValidateSet("cpu", "cu126", "cu128", "cu130")]
@@ -181,10 +173,6 @@ function Test-IsMultiConfigGenerator {
     param([string]$Generator)
     if (-not $Generator) { return $false }
     return (Test-IsVisualStudioGenerator -Generator $Generator) -or ($Generator -eq "Ninja Multi-Config") -or ($Generator -eq "Xcode")
-}
-
-if (-not $PSBoundParameters.ContainsKey("IncludeHttp")) {
-    $IncludeHttp = ($env:ETA_INCLUDE_HTTP -eq "1")
 }
 
 Import-VsDevEnvironmentIfNeeded
@@ -494,10 +482,7 @@ if ($VcpkgRoot) {
     $ToolchainArg = @("-DCMAKE_TOOLCHAIN_FILE=$ToolchainFile")
 }
 
-$TorchArg = @()
-if ($EnableTorch) {
-    $TorchArg = @("-DETA_BUILD_TORCH=ON", "-DETA_TORCH_BACKEND=$TorchBackend")
-}
+$TorchArg = @("-DETA_TORCH_BACKEND=$TorchBackend")
 
 # ── Resolve install dir ──────────────────────────────────────────────
 if (-not $InstallDir) {
@@ -517,17 +502,12 @@ Write-Host "|  Install  : $Prefix"
 if ($VcpkgRoot) {
 Write-Host "|  vcpkg    : $VcpkgRoot"
 }
-if ($EnableTorch) {
-Write-Host "|  Torch    : Enabled ($TorchBackend)"
-}
-if ($IncludeHttp) {
-Write-Host "|  HTTP pkg : Enabled (ETA_INCLUDE_HTTP=1)"
-}
+Write-Host "|  Torch    : $TorchBackend"
 Write-Host "+==============================================================+"
 Write-Host ""
 
 # -- 1. Configure --------------------------------------------------------------
-Write-Host "> [1/6] Configuring CMake..."
+Write-Host "> [1/7] Configuring CMake..."
 $ConfigureArgs = @()
 $ConfigureArgs += $GeneratorArg
 $ConfigureArgs += @("-B", $BuildDir)
@@ -546,12 +526,20 @@ $ConfigureArgs += $ProjectRoot
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
 
 # -- 2. Build ------------------------------------------------------------------
-Write-Host "> [2/6] Building (Release)..."
+Write-Host "> [2/7] Building (Release)..."
 & cmake --build $BuildDir --config Release
 if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
 
-# -- 3. Install binaries + stdlib ----------------------------------------------
-Write-Host "> [3/6] Installing to $Prefix..."
+# -- 3. Test: every test, no exclusions ---------------------------------------
+# The core QA suites, the stdlib tests, the sidecar packages' unit and Eta
+# smoke tests, the CLI and package tests, and the std.ui front-end unit and
+# screenshot tests (the latter need Microsoft Edge, installed on Windows).
+Write-Host "> [3/7] Running every test (ctest)..."
+& ctest --test-dir $BuildDir -C Release --output-on-failure
+if ($LASTEXITCODE -ne 0) { throw "Tests failed: not packaging this build" }
+
+# -- 4. Install binaries + stdlib ----------------------------------------------
+Write-Host "> [4/7] Installing to $Prefix..."
 & cmake --install $BuildDir --config Release
 if ($LASTEXITCODE -ne 0) { throw "CMake install failed" }
 
@@ -630,21 +618,22 @@ foreach ($artifact in $requiredSidecarArtifacts) {
     }
 }
 
-if ($IncludeHttp) {
-    Write-Host "  Verifying optional eta-http sidecar package artifact..."
-    $httpManifest = Join-Path $Prefix "packages\net\native\http\eta.toml"
-    if (-not (Test-Path $httpManifest)) {
-        throw "ETA_INCLUDE_HTTP=1 but package manifest is missing: $httpManifest"
-    }
-
-    if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") {
-        $httpArtifactRel = "packages\net\native\http\libs\arm64\eta_http.dll"
-    } else {
-        $httpArtifactRel = "packages\net\native\http\libs\amd64\eta_http.dll"
-    }
-    $httpArtifact = Join-Path $Prefix $httpArtifactRel
-    if (-not (Test-Path $httpArtifact)) {
-        throw "ETA_INCLUDE_HTTP=1 but eta-http artifact is missing: $httpArtifact"
+# Verify the native sidecar packages (LightGBM, DuckDB, HTTP): each manifest
+# and its library for this host.
+Write-Host "  Verifying native sidecar packages..."
+$ArchDir = if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") { "arm64" } else { "amd64" }
+$requiredPackageFiles = @(
+    "packages\ml\native\lightgbm\eta.toml",
+    "packages\ml\native\lightgbm\libs\$ArchDir\eta_lightgbm.dll",
+    "packages\db\native\duckdb\eta.toml",
+    "packages\db\native\duckdb\libs\$ArchDir\eta_duckdb.dll",
+    "packages\net\native\http\eta.toml",
+    "packages\net\native\http\libs\$ArchDir\eta_http.dll"
+)
+foreach ($file in $requiredPackageFiles) {
+    $path = Join-Path $Prefix $file
+    if (-not (Test-Path $path)) {
+        throw "Missing required native sidecar package file after install: $path"
     }
 }
 
@@ -700,7 +689,7 @@ if (Test-Path $JupyterResSrc) {
     }
 }
 
-# -- 4. Build VS Code extension ------------------------------------------------
+# -- 5. Build VS Code extension ------------------------------------------------
 # @vscode/vsce requires Node >=20.18.1 (via cheerio/undici transitive deps).
 $NodeExe = Get-Command node -ErrorAction SilentlyContinue
 if (-not $NodeExe) { throw "Node.js not found on PATH -- required to build the VS Code extension." }
@@ -729,7 +718,7 @@ if ($Semver -match '^\d+\.\d+\.\d+') {
 }
 $VsixDest = Join-Path $EditorsDir "eta-lang-${VsixLabel}.vsix"
 
-Write-Host "> [4/6] Building VS Code extension ($VsixLabel)..."
+Write-Host "> [5/7] Building VS Code extension ($VsixLabel)..."
 New-Item -ItemType Directory -Force -Path $EditorsDir | Out-Null
 
 Push-Location $VscodeSrc
@@ -749,8 +738,8 @@ try {
 }
 
 
-# -- 5. Copy helpers + docs ----------------------------------------------------
-Write-Host "> [5/6] Copying install script, docs, cookbook and demos..."
+# -- 6. Copy helpers + docs ----------------------------------------------------
+Write-Host "> [6/7] Copying install script, docs, cookbook and demos..."
 $helpers = @(
     (Join-Path $ProjectRoot "scripts\install.ps1"),
     (Join-Path $ProjectRoot "scripts\install.cmd"),
@@ -806,7 +795,7 @@ if (Test-Path $DemoSrc) {
     $global:LASTEXITCODE = 0
 }
 
-# -- 5b. Prune to minimal Windows layout ---------------------------------------
+# -- 6b. Prune to minimal Windows layout ---------------------------------------
 # On Windows everything runtime-related lives in bin\ (executables + DLLs
 # copied next to them).  Drop any include/, lib/, share/ trees that
 # third-party dependencies may have installed despite EXCLUDE_FROM_ALL.
@@ -817,11 +806,11 @@ Get-ChildItem -LiteralPath $Prefix -Directory | Where-Object { $keepNames -notco
     Remove-Item -LiteralPath $_.FullName -Recurse -Force
 }
 
-# -- 6. Create zip archive -----------------------------------------------------
+# -- 7. Create zip archive -----------------------------------------------------
 $BundleName  = Split-Path -Leaf $Prefix
 $ArchivePath = Join-Path (Split-Path -Parent $Prefix) "$BundleName.zip"
 
-Write-Host "> [6/6] Creating archive $BundleName.zip..."
+Write-Host "> [7/7] Creating archive $BundleName.zip..."
 if (Test-Path $ArchivePath) { Remove-Item $ArchivePath }
 Compress-Archive -Path $Prefix -DestinationPath $ArchivePath
 
