@@ -1,3 +1,4 @@
+#include "eta/runtime/primitive_runtime.h"
 #include "eta/runtime/json_builtins.h"
 
 #include <exception>
@@ -261,8 +262,11 @@ std::expected<json::Value, RuntimeError> lisp_to_json(
 void register_json_builtins(BuiltinEnvironment& env,
                             Heap& heap,
                             InternTable& intern_table) {
+    const auto rt = PrimitiveRuntime::for_registration(heap, intern_table, nullptr);
     env.register_builtin("%json-read", 2, false,
-        [&env, &heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt, &env](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto port_obj = require_port(heap, args[0], "%json-read", true, false);
             if (!port_obj) return std::unexpected(port_obj.error());
 
@@ -277,7 +281,9 @@ void register_json_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%json-read-string", 2, false,
-        [&env, &heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt, &env](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto input = require_string(intern_table, args[0], "%json-read-string", "first argument");
             if (!input) return std::unexpected(input.error());
 
@@ -291,7 +297,9 @@ void register_json_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%json-write", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto port_obj = require_port(heap, args[1], "%json-write", false, true);
             if (!port_obj) return std::unexpected(port_obj.error());
 
@@ -307,7 +315,9 @@ void register_json_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%json-write-string", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto encoded = lisp_to_json(args[0], heap, intern_table, "%json-write-string");
             if (!encoded) return std::unexpected(encoded.error());
             return make_string(heap, intern_table, json::to_string(*encoded));

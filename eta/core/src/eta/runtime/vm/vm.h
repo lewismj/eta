@@ -24,6 +24,7 @@
 #include "eta/runtime/clp/constraint_store.h"
 #include "eta/runtime/clp/real_store.h"
 #include "eta/runtime/prof/profiler.h"
+#include "eta/runtime/primitive_runtime.h"
 #include "bytecode.h"
 #include "debug_state.h"   ///< DebugState, BreakLocation, StopEvent, StopReason
 
@@ -174,6 +175,8 @@ using FunctionResolver = std::function<const BytecodeFunction*(uint32_t)>;
 class VM {
 public:
     using ActorSpawnHook = std::function<std::expected<types::Pid, RuntimeError>(VM&, LispVal)>;
+    /// Makes the value of a lazy builtin global slot (see nanbox::make_lazy_builtin).
+    using LazyGlobalResolver = std::function<std::expected<LispVal, RuntimeError>(std::uint32_t slot)>;
 
     enum class ExecuteSliceStatus : std::uint8_t {
         Finished,
@@ -407,6 +410,19 @@ public:
     }
 
     /**
+     * @brief Install what makes lazy builtin globals on first load.
+     *
+     * A VM whose globals hold nanbox::make_lazy_builtin(slot) values needs
+     * one; LoadGlobal and global_value() store what it returns in the slot.
+     */
+    void set_lazy_global_resolver(LazyGlobalResolver resolver) {
+        lazy_global_resolver_ = std::move(resolver);
+    }
+
+    /// The value of global `slot`, making a lazy builtin's value first.
+    [[nodiscard]] std::expected<LispVal, RuntimeError> global_value(std::uint32_t slot);
+
+    /**
      * @brief Install actor spawn callback used by `%actor-spawn`.
      */
     void set_actor_spawn_hook(ActorSpawnHook hook) {
@@ -622,7 +638,9 @@ public:
 private:
     struct ExecuteDepthScope {
         VM& vm;
-        explicit ExecuteDepthScope(VM& in_vm) : vm(in_vm) { ++vm.execute_depth_; }
+        /// While this VM executes, shared (dynamic) builtins work on it.
+        PrimitiveRuntime::CurrentVmScope current_vm;
+        explicit ExecuteDepthScope(VM& in_vm) : vm(in_vm), current_vm(&in_vm) { ++vm.execute_depth_; }
         ~ExecuteDepthScope() {
             if (vm.execute_depth_ > 0) --vm.execute_depth_;
         }
@@ -632,6 +650,8 @@ private:
     InternTable& intern_table_;
     std::shared_ptr<actor::ActorSystem> actor_system_{};
     ActorSpawnHook actor_spawn_hook_{};
+    LazyGlobalResolver lazy_global_resolver_{};
+    [[nodiscard]] std::expected<LispVal, RuntimeError> resolve_lazy_global(std::uint32_t slot);
     FunctionResolver func_resolver_;
     std::vector<LispVal> stack_;
     std::vector<Frame> frames_;

@@ -25,6 +25,7 @@
  * order must match builtin_specs_seed.h).
  */
 
+#include "eta/runtime/primitive_runtime.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -246,9 +247,12 @@ inline Eigen::MatrixXd expm_pade(const Eigen::MatrixXd& a0) {
     return r;
 }
 
-inline void register_linalg_primitives(BuiltinEnvironment& env, Heap& heap) {
+inline void register_linalg_primitives(BuiltinEnvironment& env,
+                                       [[maybe_unused]] Heap& heap,
+                                       const eta::runtime::PrimitiveRuntime rt) {
 
-    env.register_builtin("%linalg-mul", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%linalg-mul", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = to_matrix(heap, args[0], "linalg:mul");
         if (!a) return std::unexpected(a.error());
         auto b = rhs_matrix(heap, args[1], "linalg:mul");
@@ -259,7 +263,8 @@ inline void register_linalg_primitives(BuiltinEnvironment& env, Heap& heap) {
         return rhs_value(heap, c, b->second);
     });
 
-    env.register_builtin("%linalg-solve", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%linalg-solve", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = square_matrix(heap, args[0], "linalg:solve");
         if (!a) return std::unexpected(a.error());
         auto b = rhs_matrix(heap, args[1], "linalg:solve");
@@ -273,7 +278,8 @@ inline void register_linalg_primitives(BuiltinEnvironment& env, Heap& heap) {
         return rhs_value(heap, x, b->second);
     });
 
-    env.register_builtin("%linalg-inverse", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%linalg-inverse", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = square_matrix(heap, args[0], "linalg:inverse");
         if (!a) return std::unexpected(a.error());
         if (a->rows() == 0) return matrix_value(heap, *a);
@@ -283,7 +289,8 @@ inline void register_linalg_primitives(BuiltinEnvironment& env, Heap& heap) {
         return matrix_value(heap, inv);
     });
 
-    env.register_builtin("%linalg-cholesky", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%linalg-cholesky", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = square_matrix(heap, args[0], "linalg:cholesky");
         if (!a) return std::unexpected(a.error());
         if (a->rows() == 0) return matrix_value(heap, *a);
@@ -293,7 +300,8 @@ inline void register_linalg_primitives(BuiltinEnvironment& env, Heap& heap) {
         return matrix_value(heap, l);
     });
 
-    env.register_builtin("%linalg-lstsq", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%linalg-lstsq", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = to_matrix(heap, args[0], "linalg:lstsq");
         if (!a) return std::unexpected(a.error());
         auto b = rhs_matrix(heap, args[1], "linalg:lstsq");
@@ -304,7 +312,8 @@ inline void register_linalg_primitives(BuiltinEnvironment& env, Heap& heap) {
         return rhs_value(heap, x, b->second);
     });
 
-    env.register_builtin("%linalg-det", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%linalg-det", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = square_matrix(heap, args[0], "linalg:det");
         if (!a) return std::unexpected(a.error());
         const double d = a->rows() == 0 ? 1.0 : a->determinant();
@@ -313,7 +322,8 @@ inline void register_linalg_primitives(BuiltinEnvironment& env, Heap& heap) {
         return *enc;
     });
 
-    env.register_builtin("%linalg-expm", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%linalg-expm", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = square_matrix(heap, args[0], "linalg:expm");
         if (!a) return std::unexpected(a.error());
         if (a->rows() == 0) return matrix_value(heap, *a);

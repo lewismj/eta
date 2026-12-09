@@ -123,12 +123,12 @@ namespace eta::runtime::memory::factory {
     }
 
     inline_always
-    std::expected<LispVal, RuntimeError> make_primitive(Heap& heap, types::PrimitiveFunc func, uint32_t arity, bool has_rest = false) {
+    std::expected<LispVal, RuntimeError> make_primitive(Heap& heap, types::SharedPrimitiveFunc func, uint32_t arity, bool has_rest = false) {
         return make_heap_object<types::Primitive, ObjectKind::Primitive>(heap, types::Primitive{.func = std::move(func), .arity = arity, .has_rest = has_rest});
     }
 
     inline_always
-    std::expected<LispVal, RuntimeError> make_primitive(Heap& heap, types::PrimitiveFunc func, uint32_t arity, bool has_rest,
+    std::expected<LispVal, RuntimeError> make_primitive(Heap& heap, types::SharedPrimitiveFunc func, uint32_t arity, bool has_rest,
                                                         std::vector<LispVal> gc_roots) {
         return make_heap_object<types::Primitive, ObjectKind::Primitive>(heap, types::Primitive{.func = std::move(func), .arity = arity, .has_rest = has_rest, .gc_roots = std::move(gc_roots)});
     }

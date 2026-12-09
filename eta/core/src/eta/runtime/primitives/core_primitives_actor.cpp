@@ -680,6 +680,7 @@ std::expected<LispVal, RuntimeError> encode_process_info_alist(
 } // namespace
 
 void PrimReg::register_actor_bridge() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -687,14 +688,17 @@ void PrimReg::register_actor_bridge() {
     auto* vm = this->vm;
 
     env.register_builtin("%actor-self", 0, false,
-        [&heap, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto pid = expect_current_pid(vm, "%actor-self");
             if (!pid.has_value()) return std::unexpected(pid.error());
             return memory::factory::make_pid(heap, *pid);
         });
 
     env.register_builtin("%actor-pid?", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
                 return nanbox::False;
             }
@@ -704,7 +708,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-alive?", 1, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -719,7 +725,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-spawn", 1, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -732,7 +740,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-send", 2, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -771,7 +782,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-send-checked", 2, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -822,7 +836,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-receive", 2, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -899,7 +916,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-mailbox-len", 0, false,
-        [&heap, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto pid = expect_current_pid(vm, "%actor-mailbox-len");
             if (!pid.has_value()) return std::unexpected(pid.error());
 
@@ -914,7 +933,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-process-info", 1, true,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -948,7 +970,8 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-trap-exit!", 1, false,
-        [vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             auto pid = expect_current_pid(vm, "%actor-trap-exit!");
             if (!pid.has_value()) return std::unexpected(pid.error());
 
@@ -959,7 +982,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-link", 1, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto self = expect_current_pid(vm, "%actor-link");
             if (!self.has_value()) return std::unexpected(self.error());
 
@@ -972,7 +997,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-unlink", 1, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto self = expect_current_pid(vm, "%actor-unlink");
             if (!self.has_value()) return std::unexpected(self.error());
 
@@ -985,7 +1012,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-monitor", 1, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto watcher = expect_current_pid(vm, "%actor-monitor");
             if (!watcher.has_value()) return std::unexpected(watcher.error());
 
@@ -998,7 +1027,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-demonitor", 1, true,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto watcher = expect_current_pid(vm, "%actor-demonitor");
             if (!watcher.has_value()) return std::unexpected(watcher.error());
 
@@ -1011,7 +1042,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-exit", 2, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto from = expect_current_pid(vm, "%actor-exit");
             if (!from.has_value()) return std::unexpected(from.error());
 
@@ -1034,7 +1068,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-kill", 1, true,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto from = expect_current_pid(vm, "%actor-kill");
             if (!from.has_value()) return std::unexpected(from.error());
 
@@ -1052,7 +1088,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-register", 2, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1070,7 +1109,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-unregister", 1, false,
-        [&intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1085,7 +1126,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-whereis", 1, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1101,7 +1145,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-registered", 0, false,
-        [&heap, &intern_table, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1122,7 +1169,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-node-name", 0, false,
-        [&heap, &intern_table, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1136,7 +1186,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-monitor-node", 1, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1159,7 +1212,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-node-listen", 1, true,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1204,7 +1260,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-node-connect", 1, true,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1245,7 +1304,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-nodes", 0, false,
-        [&heap, &intern_table, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1289,7 +1351,9 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-disconnect-node", 1, false,
-        [&intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1315,7 +1379,10 @@ void PrimReg::register_actor_bridge() {
      *   (error "why")     the node could not be asked (not connected, timeout)
      */
     env.register_builtin("%actor-whereis-on", 2, true,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,
@@ -1353,7 +1420,10 @@ void PrimReg::register_actor_bridge() {
         });
 
     env.register_builtin("%actor-node-endpoints", 0, false,
-        [&heap, &intern_table, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm || !vm->actor_system()) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::InternalError,

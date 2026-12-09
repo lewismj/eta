@@ -1,5 +1,6 @@
 #pragma once
 
+#include "eta/runtime/primitive_runtime.h"
 #include <expected>
 #include <functional>
 #include <memory>
@@ -48,10 +49,12 @@ using namespace eta::runtime::error;
  *   - write-char
  */
 inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, InternTable& intern_table, vm::VM& vm) {
+    const auto rt = PrimitiveRuntime::for_registration(heap, intern_table, &vm);
     using Args = std::span<const LispVal>;
 
     /// Helper to extract port from a LispVal
-    auto get_port = [&heap](LispVal val) -> std::expected<types::PortObject*, RuntimeError> {
+    auto get_port = [rt](LispVal val) -> std::expected<types::PortObject*, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(val) || ops::tag(val) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "not a port"}});
         }
@@ -66,15 +69,18 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
      * Current port accessors
      */
 
-    env.register_builtin("current-input-port", 0, false, [&vm](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("current-input-port", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         return vm.current_input_port();
     });
 
-    env.register_builtin("current-output-port", 0, false, [&vm](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("current-output-port", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         return vm.current_output_port();
     });
 
-    env.register_builtin("current-error-port", 0, false, [&vm](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("current-error-port", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         return vm.current_error_port();
     });
 
@@ -82,7 +88,8 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
      * Current port setters
      */
 
-    env.register_builtin("set-current-input-port!", 1, false, [&vm, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("set-current-input-port!", 1, false, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         auto port_obj = get_port(args[0]);
         if (!port_obj) return std::unexpected(port_obj.error());
 
@@ -94,7 +101,8 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
         return Nil;
     });
 
-    env.register_builtin("set-current-output-port!", 1, false, [&vm, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("set-current-output-port!", 1, false, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         auto port_obj = get_port(args[0]);
         if (!port_obj) return std::unexpected(port_obj.error());
 
@@ -106,7 +114,8 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
         return Nil;
     });
 
-    env.register_builtin("set-current-error-port!", 1, false, [&vm, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("set-current-error-port!", 1, false, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         auto port_obj = get_port(args[0]);
         if (!port_obj) return std::unexpected(port_obj.error());
 
@@ -122,12 +131,15 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
      * String ports
      */
 
-    env.register_builtin("open-output-string", 0, false, [&heap](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("open-output-string", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto port = std::make_shared<StringPort>(StringPort::Mode::Output);
         return make_port(heap, port);
     });
 
-    env.register_builtin("get-output-string", 1, false, [&heap, &intern_table, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("get-output-string", 1, false, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto port_obj = get_port(args[0]);
         if (!port_obj) return std::unexpected(port_obj.error());
 
@@ -140,7 +152,9 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
         return make_string(heap, intern_table, string_port->get_string());
     });
 
-    env.register_builtin("open-input-string", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("open-input-string", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto sv = StringView::try_from(args[0], intern_table);
         if (!sv) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "open-input-string: not a string"}});
@@ -154,7 +168,9 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
      * Port I/O operations
      */
 
-    env.register_builtin("write-string", 1, true, [&vm, &intern_table, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("write-string", 1, true, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         if (args.empty()) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidArity, "write-string: requires at least 1 argument"}});
         }
@@ -176,7 +192,9 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
         return Nil;
     });
 
-    env.register_builtin("read-char", 0, true, [&heap, &vm, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("read-char", 0, true, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         /// Optional port argument (defaults to current-input-port)
         LispVal port_val = args.empty() ? vm.current_input_port() : args[0];
 
@@ -201,7 +219,8 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
      * Port predicates
      */
 
-    env.register_builtin("port?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("port?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
             return False;
         }
@@ -262,7 +281,8 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
      * Character I/O
      */
 
-    env.register_builtin("write-char", 1, true, [&vm, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("write-char", 1, true, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         if (args.empty()) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidArity, "write-char: requires at least 1 argument"}});
         }
@@ -311,7 +331,9 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
      * File port operations
      */
 
-    env.register_builtin("open-input-file", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("open-input-file", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto sv = StringView::try_from(args[0], intern_table);
         if (!sv) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "open-input-file: not a string"}});
@@ -324,7 +346,9 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
         return make_port(heap, port);
     });
 
-    env.register_builtin("open-output-file", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("open-output-file", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto sv = StringView::try_from(args[0], intern_table);
         if (!sv) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "open-output-file: not a string"}});
@@ -341,12 +365,14 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
      * Binary port operations
      */
 
-    env.register_builtin("open-output-bytevector", 0, false, [&heap](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("open-output-bytevector", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto port = std::make_shared<BinaryPort>(BinaryPort::Mode::Output);
         return make_port(heap, port);
     });
 
-    env.register_builtin("open-input-bytevector", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("open-input-bytevector", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "open-input-bytevector: not a bytevector"}});
         }
@@ -359,7 +385,8 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
         return make_port(heap, port);
     });
 
-    env.register_builtin("get-output-bytevector", 1, false, [&heap, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("get-output-bytevector", 1, false, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto port_obj = get_port(args[0]);
         if (!port_obj) return std::unexpected(port_obj.error());
 
@@ -372,7 +399,8 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
         return make_bytevector(heap, binary_port->get_bytes());
     });
 
-    env.register_builtin("read-u8", 0, true, [&vm, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("read-u8", 0, true, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
         /// Optional port argument (defaults to current-input-port)
         LispVal port_val = args.empty() ? vm.current_input_port() : args[0];
 
@@ -392,7 +420,9 @@ inline void register_port_primitives(BuiltinEnvironment& env, Heap& heap, Intern
         return ops::encode(static_cast<int64_t>(*byte)).value();
     });
 
-    env.register_builtin("write-u8", 1, true, [&vm, &heap, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("write-u8", 1, true, [rt, get_port](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& vm = rt.vm_ref();
+        [[maybe_unused]] auto& heap = rt.heap();
         if (args.empty()) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidArity, "write-u8: requires at least 1 argument"}});
         }

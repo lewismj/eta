@@ -37,7 +37,7 @@ public:
     void register_extension(std::string name,
                             uint32_t arity,
                             bool has_rest,
-                            PrimitiveFunc func) {
+                            SharedPrimitiveFunc func) {
         specs_.push_back(ExtensionSpec{std::move(name), arity, has_rest, std::move(func)});
     }
 

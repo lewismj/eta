@@ -892,9 +892,10 @@ struct BoundPrimitives {
     PrimitiveFunc feature_importance;
 };
 
-/// Keyed by runtime context. The host copies each callable when it is
-/// registered, so a batch only has to outlive registration; a later runtime
-/// at the same address (an actor VM that has since exited) replaces it.
+/// Keyed by runtime context, and kept only for a host that copies the
+/// callables after the entrypoint returns (no copies_callables_on_register):
+/// a later runtime at the same address (an actor VM that has since exited)
+/// replaces it.
 std::mutex g_bound_mutex;
 std::unordered_map<const void*, std::unique_ptr<BoundPrimitives>> g_bound;
 
@@ -1063,6 +1064,12 @@ int register_lightgbm_primitives(const EtaNativeApiV1* api) {
         }
     }
 
+    if (ETA_NATIVE_API_V1_HAS_FIELD(api, copies_callables_on_register)
+        && api->copies_callables_on_register != 0) {
+        /// The host copied each callable as it was registered: keep nothing.
+        const std::lock_guard<std::mutex> guard(g_bound_mutex);
+        g_bound.erase(api->runtime_context);
+    }
     return ETA_NATIVE_STATUS_OK;
 }
 

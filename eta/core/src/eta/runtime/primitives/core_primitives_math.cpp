@@ -15,6 +15,7 @@
 namespace eta::runtime {
 
 void PrimReg::register_math() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -26,8 +27,10 @@ void PrimReg::register_math() {
      */
 
     env.register_builtin("sin", 1, false,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "sin");
                 if (!tape) return std::unexpected(tape.error());
@@ -47,8 +50,10 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("cos", 1, false,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "cos");
                 if (!tape) return std::unexpected(tape.error());
@@ -68,8 +73,10 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("tan", 1, false,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "tan");
                 if (!tape) return std::unexpected(tape.error());
@@ -89,8 +96,10 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("asin", 1, false,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "asin");
                 if (!tape) return std::unexpected(tape.error());
@@ -114,8 +123,10 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("acos", 1, false,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "acos");
                 if (!tape) return std::unexpected(tape.error());
@@ -139,8 +150,10 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("atan", 1, true,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (args.size() == 1 && vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "atan");
                 if (!tape) return std::unexpected(tape.error());
@@ -167,8 +180,10 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("exp", 1, false,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "exp");
                 if (!tape) return std::unexpected(tape.error());
@@ -188,8 +203,10 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("log", 1, false,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "log");
                 if (!tape) return std::unexpected(tape.error());
@@ -213,8 +230,10 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("sqrt", 1, false,
-        [&heap, vm](Args args)
+        [rt](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "sqrt");
                 if (!tape) return std::unexpected(tape.error());
@@ -238,7 +257,9 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("pow", 2, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto lhs_is_ref = types::tape_ref::is_tape_ref(args[0]);
             auto rhs_is_ref = types::tape_ref::is_tape_ref(args[1]);
 
@@ -298,7 +319,9 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("set-aad-nondiff-policy!", 1, false,
-        [vm, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError, "set-aad-nondiff-policy!: requires a running VM"}});
@@ -323,7 +346,9 @@ void PrimReg::register_math() {
         });
 
     env.register_builtin("aad-nondiff-policy", 0, false,
-        [vm, &intern_table](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError, "aad-nondiff-policy: requires a running VM"}});

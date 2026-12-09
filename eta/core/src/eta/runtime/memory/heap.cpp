@@ -9,11 +9,25 @@ namespace eta::runtime::memory::heap {
 
     /// construction / destruction
 
-    Heap::Heap(const size_t max_heap_soft_limit)
-        : max_heap_soft_limit_(max_heap_soft_limit)
+    namespace {
+        /// Largest power of two not above `n` (at least 1).
+        size_t floor_power_of_two(size_t n) noexcept {
+            size_t p = 1;
+            while (p <= n / 2) p *= 2;
+            return p;
+        }
+    }
+
+    Heap::Heap(const size_t max_heap_soft_limit,
+               const size_t initial_cons_capacity,
+               const size_t shard_count)
+        : max_heap_soft_limit_(max_heap_soft_limit),
+          shard_mask_(floor_power_of_two(shard_count) - 1),
+          shard_storage_(std::make_unique<Shard[]>(shard_mask_ + 1)),
+          shards(shard_storage_.get(), shard_mask_ + 1)
     {
         /// ConsPool claims a contiguous ID range from next_id.
-        cons_pool_ = std::make_unique<ConsPool>(8192, next_id);
+        cons_pool_ = std::make_unique<ConsPool>(std::max<size_t>(initial_cons_capacity, 1), next_id);
 
         if (const char* torture = std::getenv("ETA_GC_TORTURE"); torture && *torture) {
             set_gc_torture_interval(static_cast<std::uint32_t>(std::strtoul(torture, nullptr, 10)));
@@ -50,9 +64,9 @@ namespace eta::runtime::memory::heap {
         return x;
     }
 
-    size_t Heap::select_shard(ObjectId id) noexcept {
+    size_t Heap::select_shard(ObjectId id) const noexcept {
         const uint64_t x = split_mix_64(id);
-        return x & (NUM_SHARDS - 1);
+        return x & shard_mask_;
     }
 
     /// pinned host roots

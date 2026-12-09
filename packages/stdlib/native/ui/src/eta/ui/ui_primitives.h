@@ -22,6 +22,7 @@
  * and length.
  */
 
+#include "eta/runtime/primitive_runtime.h"
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -319,11 +320,14 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
                                    InternTable& intern,
                                    std::string module_search_path = {},
                                    std::string etai_path = {}) {
+    const auto rt = eta::runtime::PrimitiveRuntime::for_registration(heap, intern, nullptr);
     using detail::ui_type_error;
 
     env.register_builtin("%ui-start", 1, false,
-        [&heap, &intern, module_search_path, etai_path](UiArgs args)
+        [rt, module_search_path, etai_path](UiArgs args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto sv = eta::runtime::StringView::try_from(args[0], intern);
             if (!sv) return ui_type_error("%ui-start: app id must be a string");
             const auto web_root = detail::find_web_root(module_search_path, etai_path);
@@ -338,7 +342,9 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%ui-send", 2, false,
-        [&heap, &intern](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+        [rt](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             const bool retain = args[1] != False;
             detail::FrameWriter writer(heap, intern);
             auto ok = writer.write(args[0]);
@@ -348,7 +354,9 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%ui-recv", 1, false,
-        [&heap, &intern](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+        [rt](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             const auto t = eta::runtime::classify_numeric(args[0], heap);
             if (!t.is_valid()) return ui_type_error("%ui-recv: timeout must be a number of milliseconds");
             const auto ms = t.is_flonum() ? static_cast<std::int64_t>(t.float_val) : t.int_val;
@@ -358,7 +366,8 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%ui-open", 1, false,
-        [&intern](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+        [rt](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto sv = eta::runtime::StringView::try_from(args[0], intern);
             if (!sv) return ui_type_error("%ui-open: url must be a string");
             const std::string url(sv->view());
@@ -376,13 +385,16 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%ui-client-count", 0, false,
-        [&heap](UiArgs) -> std::expected<LispVal, RuntimeError> {
+        [rt](UiArgs) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             return eta::runtime::memory::factory::make_fixnum(
                 heap, static_cast<std::int64_t>(UiServer::instance().client_count()));
         });
 
     env.register_builtin("%ui-window", 4, false,
-        [&heap, &intern](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+        [rt](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto url = eta::runtime::StringView::try_from(args[0], intern);
             auto title = eta::runtime::StringView::try_from(args[1], intern);
             if (!url || !title) return ui_type_error("%ui-window: url and title must be strings");

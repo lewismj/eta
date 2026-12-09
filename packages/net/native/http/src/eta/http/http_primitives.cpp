@@ -19,9 +19,11 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -58,7 +60,17 @@ struct RuntimeState {
     eta::runtime::memory::intern::InternTable* intern_table{nullptr};
 };
 
-RuntimeState g_runtime{};
+/**
+ * The runtime of the primitive running on this thread. Each runtime (the main
+ * VM, each spawned actor's VM) binds the sidecar with its own state, and its
+ * primitives make that state current while they run (see bind_to).
+ */
+thread_local const RuntimeState* t_runtime = nullptr;
+
+[[nodiscard]] const RuntimeState& current_runtime() {
+    static const RuntimeState none{};
+    return t_runtime != nullptr ? *t_runtime : none;
+}
 
 struct SessionHandle {
     std::shared_ptr<HttpSession> session;
@@ -145,47 +157,47 @@ constexpr EtaNativeObjectVTable kResponseVTable{
 }
 
 [[nodiscard]] std::expected<LispVal, RuntimeError> make_eta_string(std::string_view text) {
-    if (g_runtime.heap == nullptr || g_runtime.intern_table == nullptr) {
+    if (current_runtime().heap == nullptr || current_runtime().intern_table == nullptr) {
         return std::unexpected(internal_error("http: runtime string allocator is unavailable"));
     }
-    auto value = make_string(*g_runtime.heap, *g_runtime.intern_table, std::string(text));
+    auto value = make_string(*current_runtime().heap, *current_runtime().intern_table, std::string(text));
     if (!value) return std::unexpected(value.error());
     return *value;
 }
 
 [[nodiscard]] std::expected<LispVal, RuntimeError> make_eta_symbol(std::string_view text) {
-    if (g_runtime.intern_table == nullptr) {
+    if (current_runtime().intern_table == nullptr) {
         return std::unexpected(internal_error("http: runtime symbol allocator is unavailable"));
     }
-    auto value = make_symbol(*g_runtime.intern_table, std::string(text));
+    auto value = make_symbol(*current_runtime().intern_table, std::string(text));
     if (!value) return std::unexpected(value.error());
     return *value;
 }
 
 [[nodiscard]] std::expected<LispVal, RuntimeError> make_eta_fixnum(const std::int64_t value) {
-    if (g_runtime.heap == nullptr) {
+    if (current_runtime().heap == nullptr) {
         return std::unexpected(internal_error("http: runtime numeric allocator is unavailable"));
     }
-    auto encoded = make_fixnum(*g_runtime.heap, value);
+    auto encoded = make_fixnum(*current_runtime().heap, value);
     if (!encoded) return std::unexpected(encoded.error());
     return *encoded;
 }
 
 [[nodiscard]] std::expected<LispVal, RuntimeError> make_eta_cons(const LispVal car, const LispVal cdr) {
-    if (g_runtime.heap == nullptr) {
+    if (current_runtime().heap == nullptr) {
         return std::unexpected(internal_error("http: runtime cons allocator is unavailable"));
     }
-    auto value = make_cons(*g_runtime.heap, car, cdr);
+    auto value = make_cons(*current_runtime().heap, car, cdr);
     if (!value) return std::unexpected(value.error());
     return *value;
 }
 
 [[nodiscard]] std::expected<LispVal, RuntimeError> make_eta_bytevector(
     std::vector<std::uint8_t> bytes) {
-    if (g_runtime.heap == nullptr) {
+    if (current_runtime().heap == nullptr) {
         return std::unexpected(internal_error("http: runtime bytevector allocator is unavailable"));
     }
-    auto value = make_bytevector(*g_runtime.heap, std::move(bytes));
+    auto value = make_bytevector(*current_runtime().heap, std::move(bytes));
     if (!value) return std::unexpected(value.error());
     return *value;
 }
@@ -205,11 +217,11 @@ constexpr EtaNativeObjectVTable kResponseVTable{
     const LispVal value,
     const char* who,
     const char* arg_label) {
-    if (g_runtime.intern_table == nullptr) {
+    if (current_runtime().intern_table == nullptr) {
         return std::unexpected(internal_error(
             std::string(who) + ": runtime intern table is unavailable"));
     }
-    auto sv = StringView::try_from(value, *g_runtime.intern_table);
+    auto sv = StringView::try_from(value, *current_runtime().intern_table);
     if (!sv) {
         return std::unexpected(type_error(
             std::string(who) + ": " + arg_label + " must be a string"));
@@ -227,11 +239,11 @@ constexpr EtaNativeObjectVTable kResponseVTable{
     }
 
     if (tag(value) == Tag::Symbol) {
-        if (g_runtime.intern_table == nullptr) {
+        if (current_runtime().intern_table == nullptr) {
             return std::unexpected(internal_error(
                 std::string(who) + ": runtime intern table is unavailable"));
         }
-        auto text = g_runtime.intern_table->get_string(payload(value));
+        auto text = current_runtime().intern_table->get_string(payload(value));
         if (!text) {
             return std::unexpected(internal_error(
                 std::string(who) + ": unresolved symbol payload"));
@@ -256,11 +268,11 @@ constexpr EtaNativeObjectVTable kResponseVTable{
     const LispVal value,
     const char* who,
     const char* arg_label) {
-    if (g_runtime.heap == nullptr) {
+    if (current_runtime().heap == nullptr) {
         return std::unexpected(internal_error(
             std::string(who) + ": runtime heap is unavailable"));
     }
-    const auto numeric = eta::runtime::classify_numeric(value, *g_runtime.heap);
+    const auto numeric = eta::runtime::classify_numeric(value, *current_runtime().heap);
     if (!numeric.is_valid() || numeric.is_flonum()) {
         return std::unexpected(type_error(
             std::string(who) + ": " + arg_label + " must be an integer"));
@@ -277,12 +289,12 @@ constexpr EtaNativeObjectVTable kResponseVTable{
     const LispVal value,
     const char* who,
     const char* arg_label) {
-    if (!is_boxed(value) || tag(value) != Tag::HeapObject || g_runtime.heap == nullptr) {
+    if (!is_boxed(value) || tag(value) != Tag::HeapObject || current_runtime().heap == nullptr) {
         return std::unexpected(type_error(
             std::string(who) + ": " + arg_label + " must be a bytevector"));
     }
 
-    auto* bytevector = g_runtime.heap->try_get_as<
+    auto* bytevector = current_runtime().heap->try_get_as<
         eta::runtime::memory::heap::ObjectKind::ByteVector,
         eta::runtime::types::ByteVector>(payload(value));
     if (bytevector == nullptr) {
@@ -308,7 +320,7 @@ constexpr EtaNativeObjectVTable kResponseVTable{
     const LispVal value,
     const char* who,
     const char* arg_label) {
-    if (g_runtime.heap == nullptr) {
+    if (current_runtime().heap == nullptr) {
         return std::unexpected(internal_error(
             std::string(who) + ": runtime heap is unavailable"));
     }
@@ -320,7 +332,7 @@ constexpr EtaNativeObjectVTable kResponseVTable{
             return std::unexpected(type_error(
                 std::string(who) + ": " + arg_label + " must be a proper list"));
         }
-        auto* cons = g_runtime.heap->try_get_as<
+        auto* cons = current_runtime().heap->try_get_as<
             eta::runtime::memory::heap::ObjectKind::Cons,
             eta::runtime::types::Cons>(payload(cursor));
         if (cons == nullptr) {
@@ -337,11 +349,11 @@ constexpr EtaNativeObjectVTable kResponseVTable{
     const LispVal value,
     const char* who,
     const char* arg_label) {
-    if (g_runtime.heap == nullptr || !is_boxed(value) || tag(value) != Tag::HeapObject) {
+    if (current_runtime().heap == nullptr || !is_boxed(value) || tag(value) != Tag::HeapObject) {
         return std::unexpected(type_error(
             std::string(who) + ": " + arg_label + " must be a pair"));
     }
-    auto* pair = g_runtime.heap->try_get_as<
+    auto* pair = current_runtime().heap->try_get_as<
         eta::runtime::memory::heap::ObjectKind::Cons,
         eta::runtime::types::Cons>(payload(value));
     if (pair == nullptr) {
@@ -353,11 +365,11 @@ constexpr EtaNativeObjectVTable kResponseVTable{
 
 template <typename Payload>
 [[nodiscard]] Payload* get_payload(const LispVal value, const EtaNativeObjectVTable* vtable) {
-    if (g_runtime.runtime_context == nullptr || g_runtime.get_native_object == nullptr) {
+    if (current_runtime().runtime_context == nullptr || current_runtime().get_native_object == nullptr) {
         return nullptr;
     }
-    return static_cast<Payload*>(g_runtime.get_native_object(
-        g_runtime.runtime_context,
+    return static_cast<Payload*>(current_runtime().get_native_object(
+        current_runtime().runtime_context,
         value,
         vtable));
 }
@@ -365,13 +377,13 @@ template <typename Payload>
 template <typename Payload>
 [[nodiscard]] PrimitiveResult alloc_payload(const EtaNativeObjectVTable* vtable,
                                             std::unique_ptr<Payload> payload_ptr) {
-    if (g_runtime.runtime_context == nullptr || g_runtime.alloc_native_object == nullptr) {
+    if (current_runtime().runtime_context == nullptr || current_runtime().alloc_native_object == nullptr) {
         return std::unexpected(internal_error("http: native object allocator is unavailable"));
     }
 
     std::uint64_t raw_value = 0;
-    const int status = g_runtime.alloc_native_object(
-        g_runtime.runtime_context,
+    const int status = current_runtime().alloc_native_object(
+        current_runtime().runtime_context,
         vtable,
         payload_ptr.get(),
         &raw_value);
@@ -1296,34 +1308,26 @@ PrimitiveResult primitive_url_build(const PrimitiveArgs args) {
     return out;
 }
 
-PrimitiveFunc g_http_version = primitive_http_version;
-PrimitiveFunc g_session_new = primitive_session_new;
-PrimitiveFunc g_session_close = primitive_session_close;
-PrimitiveFunc g_session_predicate = primitive_session_predicate;
-PrimitiveFunc g_request_predicate = primitive_request_predicate;
-PrimitiveFunc g_response_predicate = primitive_response_predicate;
-PrimitiveFunc g_session_set_option = primitive_session_set_option;
-PrimitiveFunc g_session_get_option = primitive_session_get_option;
-PrimitiveFunc g_request_new = primitive_request_new;
-PrimitiveFunc g_request_set_option = primitive_request_set_option;
-PrimitiveFunc g_request_set_url = primitive_request_set_url;
-PrimitiveFunc g_request_set_header = primitive_request_set_header;
-PrimitiveFunc g_request_set_body_bytes = primitive_request_set_body_bytes;
-PrimitiveFunc g_request_set_body_string = primitive_request_set_body_string;
-PrimitiveFunc g_request_set_body_file = primitive_request_set_body_file;
-PrimitiveFunc g_request_set_body_form = primitive_request_set_body_form;
-PrimitiveFunc g_request_set_body_multipart = primitive_request_set_body_multipart;
-PrimitiveFunc g_perform = primitive_perform;
-PrimitiveFunc g_perform_stream = primitive_perform_stream;
-PrimitiveFunc g_download = primitive_download;
-PrimitiveFunc g_response_status = primitive_response_status;
-PrimitiveFunc g_response_body_bytes = primitive_response_body_bytes;
-PrimitiveFunc g_response_headers = primitive_response_headers;
-PrimitiveFunc g_response_effective_url = primitive_response_effective_url;
-PrimitiveFunc g_url_encode = primitive_url_encode;
-PrimitiveFunc g_url_decode = primitive_url_decode;
-PrimitiveFunc g_url_parse = primitive_url_parse;
-PrimitiveFunc g_url_build = primitive_url_build;
+using PrimitiveFn = PrimitiveResult (*)(PrimitiveArgs);
+
+/// @p fn, run with @p runtime current.
+[[nodiscard]] PrimitiveFunc bind_to(const std::shared_ptr<const RuntimeState>& runtime, PrimitiveFn fn) {
+    return [runtime, fn](const PrimitiveArgs args) -> PrimitiveResult {
+        const RuntimeState* saved = t_runtime;
+        t_runtime = runtime.get();
+        auto result = fn(args);
+        t_runtime = saved;
+        return result;
+    };
+}
+
+/**
+ * One runtime's primitives, kept only for a host that copies them after the
+ * entrypoint returns (no copies_callables_on_register): a later runtime at
+ * the same address (an actor VM that has since exited) replaces them.
+ */
+std::mutex g_bound_mutex;
+std::unordered_map<const void*, std::unique_ptr<std::vector<PrimitiveFunc>>> g_bound;
 
 int register_one(const EtaNativeApiV1* api,
                  const char* name,
@@ -1367,57 +1371,72 @@ int register_http_primitives(const EtaNativeApiV1* api) {
         return ETA_NATIVE_STATUS_ERROR;
     }
 
-    g_runtime.runtime_context = api->runtime_context;
-    g_runtime.alloc_native_object = api->alloc_native_object;
-    g_runtime.get_native_object = api->get_native_object;
-    g_runtime.heap = binding->heap;
-    g_runtime.intern_table = binding->intern_table;
+    RuntimeState runtime;
+    runtime.runtime_context = api->runtime_context;
+    runtime.alloc_native_object = api->alloc_native_object;
+    runtime.get_native_object = api->get_native_object;
+    runtime.heap = binding->heap;
+    runtime.intern_table = binding->intern_table;
 
     struct PrimitiveSpec {
         const char* name;
         std::uint32_t arity;
         std::uint8_t has_rest;
-        void* callable;
+        PrimitiveFn fn;
     };
 
     const PrimitiveSpec kSpecs[] = {
-        {"http/version", 0u, 0u, static_cast<void*>(&g_http_version)},
-        {"http/session-new", 0u, 0u, static_cast<void*>(&g_session_new)},
-        {"http/session-close!", 1u, 0u, static_cast<void*>(&g_session_close)},
-        {"http/session?", 1u, 0u, static_cast<void*>(&g_session_predicate)},
-        {"http/request?", 1u, 0u, static_cast<void*>(&g_request_predicate)},
-        {"http/response?", 1u, 0u, static_cast<void*>(&g_response_predicate)},
-        {"http/session-set-option!", 3u, 0u, static_cast<void*>(&g_session_set_option)},
-        {"http/session-get-option", 2u, 0u, static_cast<void*>(&g_session_get_option)},
-        {"http/request-new", 2u, 0u, static_cast<void*>(&g_request_new)},
-        {"http/request-set-option!", 3u, 0u, static_cast<void*>(&g_request_set_option)},
-        {"http/request-set-url!", 2u, 0u, static_cast<void*>(&g_request_set_url)},
-        {"http/request-set-header!", 3u, 0u, static_cast<void*>(&g_request_set_header)},
-        {"http/request-set-body-bytes!", 2u, 0u, static_cast<void*>(&g_request_set_body_bytes)},
-        {"http/request-set-body-string!", 3u, 0u, static_cast<void*>(&g_request_set_body_string)},
-        {"http/request-set-body-file!", 2u, 0u, static_cast<void*>(&g_request_set_body_file)},
-        {"http/request-set-body-form!", 2u, 0u, static_cast<void*>(&g_request_set_body_form)},
-        {"http/request-set-body-multipart!", 2u, 0u, static_cast<void*>(&g_request_set_body_multipart)},
-        {"http/perform", 1u, 0u, static_cast<void*>(&g_perform)},
-        {"http/perform-stream", 3u, 0u, static_cast<void*>(&g_perform_stream)},
-        {"http/download", 3u, 0u, static_cast<void*>(&g_download)},
-        {"http/response-status", 1u, 0u, static_cast<void*>(&g_response_status)},
-        {"http/response-body-bytes", 1u, 0u, static_cast<void*>(&g_response_body_bytes)},
-        {"http/response-headers", 1u, 0u, static_cast<void*>(&g_response_headers)},
-        {"http/response-effective-url", 1u, 0u, static_cast<void*>(&g_response_effective_url)},
-        {"http/url-encode", 1u, 0u, static_cast<void*>(&g_url_encode)},
-        {"http/url-decode", 1u, 0u, static_cast<void*>(&g_url_decode)},
-        {"http/url-parse", 1u, 0u, static_cast<void*>(&g_url_parse)},
-        {"http/url-build", 1u, 0u, static_cast<void*>(&g_url_build)},
+        {"http/version", 0u, 0u, &primitive_http_version},
+        {"http/session-new", 0u, 0u, &primitive_session_new},
+        {"http/session-close!", 1u, 0u, &primitive_session_close},
+        {"http/session?", 1u, 0u, &primitive_session_predicate},
+        {"http/request?", 1u, 0u, &primitive_request_predicate},
+        {"http/response?", 1u, 0u, &primitive_response_predicate},
+        {"http/session-set-option!", 3u, 0u, &primitive_session_set_option},
+        {"http/session-get-option", 2u, 0u, &primitive_session_get_option},
+        {"http/request-new", 2u, 0u, &primitive_request_new},
+        {"http/request-set-option!", 3u, 0u, &primitive_request_set_option},
+        {"http/request-set-url!", 2u, 0u, &primitive_request_set_url},
+        {"http/request-set-header!", 3u, 0u, &primitive_request_set_header},
+        {"http/request-set-body-bytes!", 2u, 0u, &primitive_request_set_body_bytes},
+        {"http/request-set-body-string!", 3u, 0u, &primitive_request_set_body_string},
+        {"http/request-set-body-file!", 2u, 0u, &primitive_request_set_body_file},
+        {"http/request-set-body-form!", 2u, 0u, &primitive_request_set_body_form},
+        {"http/request-set-body-multipart!", 2u, 0u, &primitive_request_set_body_multipart},
+        {"http/perform", 1u, 0u, &primitive_perform},
+        {"http/perform-stream", 3u, 0u, &primitive_perform_stream},
+        {"http/download", 3u, 0u, &primitive_download},
+        {"http/response-status", 1u, 0u, &primitive_response_status},
+        {"http/response-body-bytes", 1u, 0u, &primitive_response_body_bytes},
+        {"http/response-headers", 1u, 0u, &primitive_response_headers},
+        {"http/response-effective-url", 1u, 0u, &primitive_response_effective_url},
+        {"http/url-encode", 1u, 0u, &primitive_url_encode},
+        {"http/url-decode", 1u, 0u, &primitive_url_decode},
+        {"http/url-parse", 1u, 0u, &primitive_url_parse},
+        {"http/url-build", 1u, 0u, &primitive_url_build},
     };
 
-    for (const auto& spec : kSpecs) {
-        if (register_one(api, spec.name, spec.arity, spec.has_rest, spec.callable)
+    const auto shared_runtime = std::make_shared<const RuntimeState>(runtime);
+    auto batch = std::make_unique<std::vector<PrimitiveFunc>>();
+    batch->reserve(std::size(kSpecs));
+    for (const auto& spec : kSpecs) batch->push_back(bind_to(shared_runtime, spec.fn));
+
+    const std::lock_guard<std::mutex> guard(g_bound_mutex);
+    for (std::size_t i = 0; i < std::size(kSpecs); ++i) {
+        const auto& spec = kSpecs[i];
+        if (register_one(api, spec.name, spec.arity, spec.has_rest, static_cast<void*>(&(*batch)[i]))
             != ETA_NATIVE_STATUS_OK) {
             return ETA_NATIVE_STATUS_ERROR;
         }
     }
 
+    if (ETA_NATIVE_API_V1_HAS_FIELD(api, copies_callables_on_register)
+        && api->copies_callables_on_register != 0) {
+        /// The host has its own copies: keep nothing (`batch` is freed here).
+        g_bound.erase(api->runtime_context);
+    } else {
+        g_bound.insert_or_assign(api->runtime_context, std::move(batch));
+    }
     return ETA_NATIVE_STATUS_OK;
 }
 

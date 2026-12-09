@@ -1,3 +1,4 @@
+#include "eta/runtime/primitive_runtime.h"
 #include "eta/runtime/process_primitives.h"
 
 #include <algorithm>
@@ -1531,8 +1532,11 @@ void register_process_primitives(BuiltinEnvironment& env,
                                  Heap& heap,
                                  InternTable& intern_table,
                                  vm::VM& /*vm*/) {
-    env.register_builtin("%process-run", 2, true, [&heap, &intern_table](Args args)
+    const auto rt = PrimitiveRuntime::for_registration(heap, intern_table, nullptr);
+    env.register_builtin("%process-run", 2, true, [rt](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         if (args.size() < 2 || args.size() > 3) {
             return invalid_arity("%process-run: expected program args [opts]");
         }
@@ -1674,8 +1678,10 @@ void register_process_primitives(BuiltinEnvironment& env,
         return make_three_list(heap, *exit_code_value, *stdout_value, *stderr_value);
     });
 
-    env.register_builtin("%process-spawn", 2, true, [&heap, &intern_table](Args args)
+    env.register_builtin("%process-spawn", 2, true, [rt](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         if (args.size() < 2 || args.size() > 3) {
             return invalid_arity("%process-spawn: expected program args [opts]");
         }
@@ -1756,7 +1762,8 @@ void register_process_primitives(BuiltinEnvironment& env,
         return make_process_handle(heap, std::move(state));
     });
 
-    env.register_builtin("%process-wait", 1, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-wait", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (args.size() > 2) {
             return invalid_arity("%process-wait: expected handle [timeout-ms]");
         }
@@ -1776,7 +1783,8 @@ void register_process_primitives(BuiltinEnvironment& env,
         return make_exit_code_value(heap, **wait_result);
     });
 
-    env.register_builtin("%process-kill", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-kill", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto process_obj = require_process_handle_object(heap, args[0], "%process-kill");
         if (!process_obj) return std::unexpected(process_obj.error());
         auto killed = signal_process((*process_obj)->handle, true);
@@ -1784,7 +1792,8 @@ void register_process_primitives(BuiltinEnvironment& env,
         return bool_to_lisp(*killed);
     });
 
-    env.register_builtin("%process-terminate", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-terminate", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto process_obj = require_process_handle_object(heap, args[0], "%process-terminate");
         if (!process_obj) return std::unexpected(process_obj.error());
         auto terminated = signal_process((*process_obj)->handle, false);
@@ -1792,7 +1801,8 @@ void register_process_primitives(BuiltinEnvironment& env,
         return bool_to_lisp(*terminated);
     });
 
-    env.register_builtin("%process-pid", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-pid", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto process_obj = require_process_handle_object(heap, args[0], "%process-pid");
         if (!process_obj) return std::unexpected(process_obj.error());
 #ifdef _WIN32
@@ -1802,14 +1812,16 @@ void register_process_primitives(BuiltinEnvironment& env,
 #endif
     });
 
-    env.register_builtin("%process-alive?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-alive?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto process_obj = require_process_handle_object(heap, args[0], "%process-alive?");
         if (!process_obj) return std::unexpected(process_obj.error());
         const bool alive = poll_process_exit((*process_obj)->handle);
         return bool_to_lisp(alive);
     });
 
-    env.register_builtin("%process-exit-code", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-exit-code", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto process_obj = require_process_handle_object(heap, args[0], "%process-exit-code");
         if (!process_obj) return std::unexpected(process_obj.error());
 
@@ -1819,25 +1831,29 @@ void register_process_primitives(BuiltinEnvironment& env,
         return make_exit_code_value(heap, code);
     });
 
-    env.register_builtin("%process-handle?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-handle?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) return False;
         auto* obj = heap.try_get_as<ObjectKind::ProcessHandle, types::ProcessHandleObject>(ops::payload(args[0]));
         return (obj && obj->handle) ? True : False;
     });
 
-    env.register_builtin("%process-stdin-port", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-stdin-port", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto process_obj = require_process_handle_object(heap, args[0], "%process-stdin-port");
         if (!process_obj) return std::unexpected(process_obj.error());
         return ((*process_obj)->handle->stdin_port == Nil) ? False : (*process_obj)->handle->stdin_port;
     });
 
-    env.register_builtin("%process-stdout-port", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-stdout-port", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto process_obj = require_process_handle_object(heap, args[0], "%process-stdout-port");
         if (!process_obj) return std::unexpected(process_obj.error());
         return ((*process_obj)->handle->stdout_port == Nil) ? False : (*process_obj)->handle->stdout_port;
     });
 
-    env.register_builtin("%process-stderr-port", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%process-stderr-port", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto process_obj = require_process_handle_object(heap, args[0], "%process-stderr-port");
         if (!process_obj) return std::unexpected(process_obj.error());
         return ((*process_obj)->handle->stderr_port == Nil) ? False : (*process_obj)->handle->stderr_port;

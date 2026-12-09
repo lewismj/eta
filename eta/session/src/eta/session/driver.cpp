@@ -19,6 +19,7 @@
 #include "eta/nng/spawn_capture_format.h"
 #include "eta/runtime/builtin_catalog.h"
 #include "eta/runtime/factory.h"
+#include "eta/runtime/primitive_runtime.h"
 #include "eta/runtime/types/closure.h"
 #include "eta/runtime/vm/bytecode_serializer.h"
 #include "eta/semantics/passes/primitive_specialisation.h"
@@ -29,6 +30,29 @@
 namespace eta::session {
 
 using eta::interpreter::register_all_primitives;
+
+struct Driver::SharedActorBuiltins {
+    /**
+     * What registration runs against. Dynamic primitives do not keep them,
+     * but they outlive `builtins` (declared first) in case registration code
+     * does.
+     */
+    std::unique_ptr<runtime::memory::heap::Heap> template_heap;
+    std::unique_ptr<runtime::memory::intern::InternTable> template_intern;
+    std::unique_ptr<runtime::vm::VM> template_vm;
+    runtime::BuiltinEnvironment builtins;
+    std::unordered_map<std::string, std::size_t> index;
+};
+
+struct Driver::SharedActorSidecars {
+    /// loaded_sidecar_count() when this was built.
+    std::size_t loaded_count{0};
+    /// The sidecars whose primitives are shared.
+    std::unordered_set<std::string> extension_ids;
+    /// Their primitives, by name, and by builtin slot for those that are builtins.
+    std::unordered_map<std::string, runtime::types::SharedPrimitiveFunc> by_name;
+    std::unordered_map<std::size_t, runtime::types::SharedPrimitiveFunc> builtin_overrides;
+};
 
 struct Driver::SpawnedActorState {
     explicit SpawnedActorState(
@@ -46,7 +70,12 @@ struct Driver::SpawnedActorState {
     std::unique_ptr<runtime::memory::heap::Heap> child_heap;
     std::unique_ptr<runtime::memory::intern::InternTable> child_intern;
     std::unique_ptr<runtime::vm::VM> child_vm;
-    std::unique_ptr<runtime::BuiltinEnvironment> child_builtins;
+    /// The driver's shared actor builtins (not owned).
+    const runtime::BuiltinEnvironment* child_builtins{nullptr};
+    /// Builtin slots whose function a sidecar bound to this actor replaces.
+    std::unordered_map<std::size_t, runtime::types::SharedPrimitiveFunc> builtin_overrides;
+    /// The sidecar primitives this actor shares with the others (may be null).
+    std::shared_ptr<const Driver::SharedActorSidecars> shared_sidecars;
     std::unique_ptr<runtime::ExtensionEnvironment> child_extensions;
     std::unique_ptr<RuntimePrimitiveInstaller> child_primitive_installer;
     std::unique_ptr<semantics::BytecodeFunctionRegistry> child_registry;
@@ -878,6 +907,35 @@ std::expected<runtime::types::Pid, runtime::error::RuntimeError> Driver::spawn_a
  * against the parent's global layout. An extension primitive that did not
  * come from a sidecar cannot be rebound and fails when called.
  */
+
+const Driver::SharedActorBuiltins& Driver::shared_actor_builtins() {
+    std::call_once(shared_actor_builtins_once_, [this] {
+        auto shared = std::make_unique<SharedActorBuiltins>();
+        shared->template_heap = std::make_unique<runtime::memory::heap::Heap>(
+            4u * 1024u * 1024u, 256u, 1u);
+        shared->template_intern = std::make_unique<runtime::memory::intern::InternTable>();
+        shared->template_vm = std::make_unique<runtime::vm::VM>(
+            *shared->template_heap, *shared->template_intern);
+
+        runtime::PrimitiveRuntime::DynamicRegistrationScope dynamic_registration;
+        runtime::register_builtin_specs(shared->builtins);
+        shared->builtins.begin_patching();
+        eta::interpreter::register_all_primitives(
+            shared->builtins,
+            *shared->template_heap,
+            *shared->template_intern,
+            *shared->template_vm,
+            command_line_arguments_);
+        shared->builtins.verify_all_patched();
+
+        const auto& specs = shared->builtins.specs();
+        shared->index.reserve(specs.size());
+        for (std::size_t i = 0; i < specs.size(); ++i) shared->index.try_emplace(specs[i].name, i);
+        shared_actor_builtins_ = std::move(shared);
+    });
+    return *shared_actor_builtins_;
+}
+
 std::expected<void, std::string> Driver::bind_sidecars_for_child(SpawnedActorState& state) {
     state.child_sidecar_binding = std::make_unique<native::SidecarRuntimeBindingV1>();
     auto& binding = *state.child_sidecar_binding;
@@ -894,13 +952,47 @@ std::expected<void, std::string> Driver::bind_sidecars_for_child(SpawnedActorSta
 
     std::unordered_map<std::string, runtime::types::PrimitiveFunc> sidecar_funcs;
     std::vector<runtime::ExtensionSpec> parent_extensions;
+    const auto& builtin_index = shared_actor_builtins().index;
     {
         const std::lock_guard<std::mutex> lock(sidecar_mutex_);
-        auto bound = sidecar_manager_.bind_loaded_sidecars(&binding);
-        if (!bound) {
-            return std::unexpected("native sidecar binding failed: " + bound.error());
+        const auto loaded = sidecar_manager_.loaded_sidecar_count();
+        std::vector<native::NativeSidecarManager::BoundPrimitive> own;
+        if (!shared_actor_sidecars_ || shared_actor_sidecars_->loaded_count != loaded) {
+            /**
+             * Ask every loaded sidecar for shared primitives, binding to this
+             * actor: those that agree are shared from now on, the others'
+             * primitives are this actor's own.
+             */
+            auto bound = sidecar_manager_.bind_loaded_sidecars_shared(&binding);
+            if (!bound) {
+                return std::unexpected("native sidecar binding failed: " + bound.error());
+            }
+            auto shared = std::make_shared<SharedActorSidecars>();
+            shared->loaded_count = loaded;
+            shared->extension_ids = std::move(bound->shared_extension_ids);
+            for (auto& primitive : bound->primitives) {
+                runtime::types::SharedPrimitiveFunc func(std::move(primitive.func));
+                if (auto it = builtin_index.find(primitive.name); it != builtin_index.end()) {
+                    shared->builtin_overrides.insert_or_assign(it->second, func);
+                }
+                shared->by_name.insert_or_assign(std::move(primitive.name), std::move(func));
+            }
+            auto rest = sidecar_manager_.bind_loaded_sidecars_excluding(&binding, shared->extension_ids);
+            if (!rest) {
+                return std::unexpected("native sidecar binding failed: " + rest.error());
+            }
+            own = std::move(*rest);
+            shared_actor_sidecars_ = std::move(shared);
+        } else {
+            auto rest = sidecar_manager_.bind_loaded_sidecars_excluding(
+                &binding, shared_actor_sidecars_->extension_ids);
+            if (!rest) {
+                return std::unexpected("native sidecar binding failed: " + rest.error());
+            }
+            own = std::move(*rest);
         }
-        for (auto& primitive : *bound) {
+        state.shared_sidecars = shared_actor_sidecars_;
+        for (auto& primitive : own) {
             sidecar_funcs.insert_or_assign(std::move(primitive.name), std::move(primitive.func));
         }
         /// Lazily loaded sidecars: the child gets its own stubs, which load
@@ -912,16 +1004,19 @@ std::expected<void, std::string> Driver::bind_sidecars_for_child(SpawnedActorSta
     }
 
     for (auto& [name, func] : sidecar_funcs) {
-        if (state.child_builtins->lookup(name).has_value()) {
-            state.child_builtins->overwrite_func(name, std::move(func));
+        if (auto it = builtin_index.find(name); it != builtin_index.end()) {
+            state.builtin_overrides.insert_or_assign(it->second, std::move(func));
             func = nullptr;
         }
     }
 
     for (const auto& spec : parent_extensions) {
-        runtime::types::PrimitiveFunc func;
+        runtime::types::SharedPrimitiveFunc func;
         if (auto it = sidecar_funcs.find(spec.name); it != sidecar_funcs.end() && it->second) {
             func = std::move(it->second);
+        } else if (auto shared_it = state.shared_sidecars->by_name.find(spec.name);
+                   shared_it != state.shared_sidecars->by_name.end()) {
+            func = shared_it->second;
         } else {
             func = [name = spec.name](runtime::types::PrimitiveArgs)
                 -> std::expected<runtime::nanbox::LispVal, runtime::error::RuntimeError> {
@@ -976,23 +1071,17 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
                 "ETA_HEAP_SOFT_LIMIT",
                 Driver::DEFAULT_CHILD_HEAP_SOFT_LIMIT_BYTES));
 
-        state->child_heap = std::make_unique<runtime::memory::heap::Heap>(child_heap_bytes);
+        state->child_heap = std::make_unique<runtime::memory::heap::Heap>(
+            child_heap_bytes,
+            Driver::DEFAULT_CHILD_INITIAL_CONS_CAPACITY,
+            Driver::DEFAULT_CHILD_HEAP_SHARDS);
         state->child_intern = std::make_unique<runtime::memory::intern::InternTable>();
         state->child_vm = std::make_unique<runtime::vm::VM>(
             *state->child_heap,
             *state->child_intern);
         state->child_vm->set_actor_system(actor_system_);
 
-        state->child_builtins = std::make_unique<runtime::BuiltinEnvironment>();
-        runtime::register_builtin_specs(*state->child_builtins);
-        state->child_builtins->begin_patching();
-        eta::interpreter::register_all_primitives(
-            *state->child_builtins,
-            *state->child_heap,
-            *state->child_intern,
-            *state->child_vm,
-            command_line_arguments_);
-        state->child_builtins->verify_all_patched();
+        state->child_builtins = &shared_actor_builtins().builtins;
 
         state->child_extensions = std::make_unique<runtime::ExtensionEnvironment>();
         state->child_registry = std::make_unique<semantics::BytecodeFunctionRegistry>();
@@ -1016,7 +1105,8 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
             child_globals.resize(primitive_slots, runtime::nanbox::Nil);
         }
 
-        auto primitive_install = state->child_primitive_installer->install_into(
+        /// Builtins are made on first use (see VM::set_lazy_global_resolver).
+        auto primitive_install = state->child_primitive_installer->install_lazy_into(
             child_globals,
             primitive_slots);
         if (!primitive_install) {
@@ -1027,6 +1117,41 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
             std::cerr << "[actor-spawn] primitive_install failed\n";
             return;
         }
+
+        /**
+         * A builtin's Primitive, made in this actor's heap when its code first
+         * loads it: the shared function, or this actor's own sidecar one.
+         * `state` outlives the VM, which it owns.
+         */
+        state->child_vm->set_lazy_global_resolver(
+            [raw_state = state.get()](std::uint32_t slot)
+                -> std::expected<runtime::nanbox::LispVal, runtime::error::RuntimeError> {
+                const auto& specs = raw_state->child_builtins->specs();
+                if (slot >= specs.size()) {
+                    return std::unexpected(runtime::error::RuntimeError{runtime::error::VMError{
+                        runtime::error::RuntimeErrorCode::UndefinedGlobal,
+                        "builtin global " + std::to_string(slot) + " is out of range"}});
+                }
+                const auto& spec = specs[slot];
+                const runtime::types::SharedPrimitiveFunc* func = &spec.func;
+                if (const auto it = raw_state->builtin_overrides.find(slot);
+                    it != raw_state->builtin_overrides.end()) {
+                    func = &it->second;
+                } else if (raw_state->shared_sidecars) {
+                    const auto& shared = raw_state->shared_sidecars->builtin_overrides;
+                    if (const auto it = shared.find(slot); it != shared.end()) func = &it->second;
+                }
+                auto prim = runtime::memory::factory::make_primitive(
+                    *raw_state->child_heap, *func, spec.arity, spec.has_rest);
+                if (!prim) return prim;
+                if (auto* prim_obj = raw_state->child_heap->try_get_as<
+                        runtime::memory::heap::ObjectKind::Primitive,
+                        runtime::types::Primitive>(runtime::nanbox::ops::payload(*prim))) {
+                    prim_obj->debug_name = spec.name;
+                    prim_obj->is_blocking = runtime::builtin_is_blocking(spec.name);
+                }
+                return prim;
+            });
 
         runtime::vm::BytecodeSerializer serializer(*state->child_heap, *state->child_intern);
         std::istringstream bytecode_stream(
@@ -1094,9 +1219,10 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
                 return child_registry->get(base_idx + remapped_idx);
             },
             [child_vm](std::uint32_t slot) -> std::optional<runtime::nanbox::LispVal> {
-                const auto& globals = child_vm->globals();
-                if (slot >= globals.size()) return std::nullopt;
-                return globals[slot];
+                /// A captured builtin must be a real primitive here, not a lazy marker.
+                auto value = child_vm->global_value(slot);
+                if (!value) return std::nullopt;
+                return *value;
             });
         if (!capture_payload) {
             if (actor_system_) {

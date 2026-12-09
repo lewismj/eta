@@ -430,7 +430,7 @@ BOOST_AUTO_TEST_CASE(pool_idle_scale_holds_thread_and_memory_ceilings) {
     spawn_source
         << "(module actor.scheduler.scale.idle_state\n"
         << "  (import std.actor)\n"
-        << "  (export workers-count stop-workers)\n"
+        << "  (export workers-count workers-ready stop-workers)\n"
         << "\n"
         << "  (defun idle-worker ()\n"
         << "    (let loop ()\n"
@@ -439,13 +439,24 @@ BOOST_AUTO_TEST_CASE(pool_idle_scale_holds_thread_and_memory_ceilings) {
         << "            'ok\n"
         << "            (loop)))))\n"
         << "\n"
-        << "  (defun spawn-workers (n acc)\n"
+        << "  (defun spawn-workers (parent n acc)\n"
         << "    (if (= n 0)\n"
         << "        acc\n"
-        << "        (spawn-workers (- n 1)\n"
-        << "                       (cons (spawn (lambda () (idle-worker))) acc))))\n"
+        << "        (spawn-workers parent (- n 1)\n"
+        << "                       (cons (spawn (lambda () (send parent 'ready) (idle-worker))) acc))))\n"
         << "\n"
-        << "  (define workers (spawn-workers " << idle_actors << " '()))\n"
+        /// Measure only once every worker has started and is idle in its receive.
+        << "  (defun await-ready (n)\n"
+        << "    (if (= n 0)\n"
+        << "        #t\n"
+        << "        (if (eq? (receive-after 120000) 'ready)\n"
+        << "            (await-ready (- n 1))\n"
+        << "            #f)))\n"
+        << "\n"
+        << "  (define workers (spawn-workers (self) " << idle_actors << " '()))\n"
+        << "  (define all-ready (await-ready " << idle_actors << "))\n"
+        << "\n"
+        << "  (defun workers-ready () (if all-ready 1 0))\n"
         << "\n"
         << "  (defun workers-count ()\n"
         << "    (length workers))\n"
@@ -470,6 +481,13 @@ BOOST_AUTO_TEST_CASE(pool_idle_scale_holds_thread_and_memory_ceilings) {
   (define result (workers-count)))
 )eta");
     const auto worker_count = harness.as_int(count_result);
+
+    auto ready_result = harness.run_module(R"eta(
+(module actor.scheduler.scale.idle_ready
+  (import actor.scheduler.scale.idle_state)
+  (define result (workers-ready)))
+)eta");
+    BOOST_TEST(harness.as_int(ready_result) == 1);
     BOOST_TEST(static_cast<std::size_t>(worker_count) == idle_actors);
 
     const auto threads_after_spawn = current_thread_count();
@@ -484,6 +502,9 @@ BOOST_AUTO_TEST_CASE(pool_idle_scale_holds_thread_and_memory_ceilings) {
         const auto delta_bytes =
             (*rss_after_spawn > *rss_before) ? (*rss_after_spawn - *rss_before) : 0ULL;
         const auto ceiling_bytes = static_cast<std::uint64_t>(memory_ceiling_mb) * 1024ULL * 1024ULL;
+        BOOST_TEST_MESSAGE(
+            "actor scheduler idle-scale memory: delta_mb=" << (delta_bytes / (1024ULL * 1024ULL))
+            << ", per_actor_kb=" << (idle_actors > 0 ? delta_bytes / idle_actors / 1024ULL : 0ULL));
         BOOST_TEST(delta_bytes <= ceiling_bytes);
     } else {
         BOOST_TEST_MESSAGE("resident-memory metric unavailable on this platform; skipping ceiling check");

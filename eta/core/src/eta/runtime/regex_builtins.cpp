@@ -1,3 +1,4 @@
+#include "eta/runtime/primitive_runtime.h"
 #include "eta/runtime/regex_builtins.h"
 
 #include <algorithm>
@@ -742,8 +743,11 @@ void register_regex_builtins(BuiltinEnvironment& env,
                              Heap& heap,
                              InternTable& intern_table,
                              vm::VM* vm) {
+    const auto rt = PrimitiveRuntime::for_registration(heap, intern_table, vm);
     env.register_builtin("%regex-compile", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto pattern = require_string(intern_table, args[0], "%regex-compile", "pattern");
             if (!pattern) return std::unexpected(pattern.error());
 
@@ -764,26 +768,33 @@ void register_regex_builtins(BuiltinEnvironment& env,
                 std::move(*compiled));
         });
 
-    env.register_builtin("%regex?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%regex?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         return is_regex_value(heap, args[0]) ? True : False;
     });
 
     env.register_builtin("%regex-pattern", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto regex_obj = require_regex(heap, args[0], "%regex-pattern");
             if (!regex_obj) return std::unexpected(regex_obj.error());
             return make_string(heap, intern_table, (*regex_obj)->pattern);
         });
 
     env.register_builtin("%regex-flags", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto regex_obj = require_regex(heap, args[0], "%regex-flags");
             if (!regex_obj) return std::unexpected(regex_obj.error());
             return flag_names_to_symbol_list(heap, intern_table, (*regex_obj)->flag_names);
         });
 
     env.register_builtin("%regex-match?", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto regex_obj = require_regex(heap, args[0], "%regex-match?");
             if (!regex_obj) return std::unexpected(regex_obj.error());
             auto input = require_string(intern_table, args[1], "%regex-match?", "second argument");
@@ -793,7 +804,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-search", 3, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto regex_obj = require_regex(heap, args[0], "%regex-search");
             if (!regex_obj) return std::unexpected(regex_obj.error());
             auto input = require_string(intern_table, args[1], "%regex-search", "second argument");
@@ -810,7 +823,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-find-all", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto regex_obj = require_regex(heap, args[0], "%regex-find-all");
             if (!regex_obj) return std::unexpected(regex_obj.error());
             auto input = require_string(intern_table, args[1], "%regex-find-all", "second argument");
@@ -843,7 +858,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-replace", 3, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto regex_obj = require_regex(heap, args[0], "%regex-replace");
             if (!regex_obj) return std::unexpected(regex_obj.error());
             auto input = require_string(intern_table, args[1], "%regex-replace", "second argument");
@@ -863,7 +880,10 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-replace-fn", 3, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto regex_obj = require_regex(heap, args[0], "%regex-replace-fn");
             if (!regex_obj) return std::unexpected(regex_obj.error());
             auto input = require_string(intern_table, args[1], "%regex-replace-fn", "second argument");
@@ -904,7 +924,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-split", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto regex_obj = require_regex(heap, args[0], "%regex-split");
             if (!regex_obj) return std::unexpected(regex_obj.error());
             auto input = require_string(intern_table, args[1], "%regex-split", "second argument");
@@ -950,7 +972,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-quote", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto input = require_string(intern_table, args[0], "%regex-quote", "argument");
             if (!input) return std::unexpected(input.error());
             static constexpr std::string_view metachars = R"(\.^$|()[]{}*+?)";
@@ -967,7 +991,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-match?-str", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto pattern = require_string(intern_table, args[0], "%regex-match?-str", "first argument");
             if (!pattern) return std::unexpected(pattern.error());
             auto regex_obj = cache_default_regex(*pattern, "%regex-match?-str");
@@ -979,7 +1005,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-search-str", 3, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto pattern = require_string(intern_table, args[0], "%regex-search-str", "first argument");
             if (!pattern) return std::unexpected(pattern.error());
             auto regex_obj = cache_default_regex(*pattern, "%regex-search-str");
@@ -998,7 +1026,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-find-all-str", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto pattern = require_string(intern_table, args[0], "%regex-find-all-str", "first argument");
             if (!pattern) return std::unexpected(pattern.error());
             auto regex_obj = cache_default_regex(*pattern, "%regex-find-all-str");
@@ -1033,7 +1063,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-replace-str", 3, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto pattern = require_string(intern_table, args[0], "%regex-replace-str", "first argument");
             if (!pattern) return std::unexpected(pattern.error());
             auto regex_obj = cache_default_regex(*pattern, "%regex-replace-str");
@@ -1053,7 +1085,9 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-split-str", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto pattern = require_string(intern_table, args[0], "%regex-split-str", "first argument");
             if (!pattern) return std::unexpected(pattern.error());
             auto regex_obj = cache_default_regex(*pattern, "%regex-split-str");
@@ -1101,7 +1135,8 @@ void register_regex_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%regex-cache-stats", 0, false,
-        [&heap](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             return make_cache_stats_vector(heap, "%regex-cache-stats");
         });
 

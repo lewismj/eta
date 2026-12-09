@@ -28,7 +28,7 @@ namespace eta::session {
 class RuntimePrimitiveInstaller {
 public:
     RuntimePrimitiveInstaller(runtime::memory::heap::Heap& heap,
-                              runtime::BuiltinEnvironment& builtins,
+                              const runtime::BuiltinEnvironment& builtins,
                               runtime::ExtensionEnvironment& extensions) noexcept
         : heap_(heap),
           builtins_(builtins),
@@ -63,11 +63,20 @@ public:
      * Primitive names are written to slots `0..N-1` where `N` is
      * `total_primitive_count()`.
      */
+    /**
+     * Like install_into, but builtin slots get lazy markers
+     * (nanbox::make_lazy_builtin) for the VM to resolve on first load;
+     * extension primitives are installed as usual.
+     */
+    std::expected<void, runtime::error::RuntimeError> install_lazy_into(
+        std::vector<runtime::nanbox::LispVal>& globals,
+        std::size_t total_globals);
+
     void record_names(std::unordered_map<uint32_t, std::string>& global_names) const;
 
 private:
     runtime::memory::heap::Heap& heap_;
-    runtime::BuiltinEnvironment& builtins_;
+    const runtime::BuiltinEnvironment& builtins_;
     runtime::ExtensionEnvironment& extensions_;
     bool installed_{false};
 };

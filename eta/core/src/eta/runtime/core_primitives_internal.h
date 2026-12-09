@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "eta/runtime/core_primitives.h"
+#include "eta/runtime/primitive_runtime.h"
 
 namespace eta::runtime {
 namespace types {
@@ -23,6 +24,8 @@ struct PrimReg {
     Heap& heap;
     InternTable& intern_table;
     vm::VM* vm;
+    /// What the registered primitives capture (fixed, or dynamic for shared builtins).
+    PrimitiveRuntime rt;
 
     PrimReg(BuiltinEnvironment& env, Heap& heap, InternTable& intern_table, vm::VM* vm);
 

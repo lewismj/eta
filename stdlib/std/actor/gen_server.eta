@@ -294,6 +294,13 @@
                                 (lambda (msg) (list 'down msg))))
                             timeout-ms
                             (lambda () #f))))
+                    ;; The server acknowledges the stop before it exits: wait for
+                    ;; its DOWN so that, on return, it is dead and its name is free.
+                    (when (and result (pair? result) (eq? (car result) 'stopped))
+                      (receive
+                        (list (match-case (%down-message-matcher monitor-ref) (lambda (msg) msg)))
+                        timeout-ms
+                        (lambda () #f)))
                     (demonitor monitor-ref #t)
                     (if (and result (pair? result) (eq? (car result) 'stopped))
                       (car (cdr result))

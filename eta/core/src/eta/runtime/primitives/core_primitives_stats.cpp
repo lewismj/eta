@@ -20,6 +20,7 @@
 namespace eta::runtime {
 
 void PrimReg::register_stats() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -33,7 +34,8 @@ void PrimReg::register_stats() {
     /// Fact-table builtins
 
     /// fact-table predicates
-    auto fact_table_predicate = [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    auto fact_table_predicate = [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (ops::is_boxed(args[0]) && ops::tag(args[0]) == Tag::HeapObject) {
             if (heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(args[0])))
                 return True;
@@ -44,7 +46,9 @@ void PrimReg::register_stats() {
     env.register_builtin("fact-table?", 1, false, fact_table_predicate);
 
     ///   col-name-list is an Eta list of symbols or strings.
-    env.register_builtin("%make-fact-table", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%make-fact-table", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         /// Walk the Eta list and collect column names
         std::vector<std::string> names;
         LispVal cur = args[0];
@@ -71,7 +75,8 @@ void PrimReg::register_stats() {
         return make_fact_table(heap, std::move(names));
     });
 
-    env.register_builtin("%fact-table-insert!", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-insert!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-insert!");
         if (!ft_res) return std::unexpected(ft_res.error());
         auto row_res = list_to_vector(args[1], heap, "%fact-table-insert!: second arg");
@@ -86,7 +91,8 @@ void PrimReg::register_stats() {
      * (table row-list rule-or-false ground?)
      */
     env.register_builtin("%fact-table-insert-clause!", 4, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto ft_res = get_fact_table(args[0], heap, "%fact-table-insert-clause!");
             if (!ft_res) return std::unexpected(ft_res.error());
             auto row_res = list_to_vector(args[1], heap, "%fact-table-insert-clause!: second arg");
@@ -102,7 +108,8 @@ void PrimReg::register_stats() {
             return True;
         });
 
-    env.register_builtin("%fact-table-delete-row!", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-delete-row!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-delete-row!");
         if (!ft_res) return std::unexpected(ft_res.error());
         auto row_opt = ops::decode<int64_t>(args[1]);
@@ -112,7 +119,8 @@ void PrimReg::register_stats() {
         return (*ft_res)->delete_row(static_cast<std::size_t>(*row_opt)) ? True : False;
     });
 
-    env.register_builtin("%fact-table-row-live?", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-row-live?", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-row-live?");
         if (!ft_res) return std::unexpected(ft_res.error());
         auto row_opt = ops::decode<int64_t>(args[1]);
@@ -122,7 +130,8 @@ void PrimReg::register_stats() {
         return (*ft_res)->is_live_row(static_cast<std::size_t>(*row_opt)) ? True : False;
     });
 
-    env.register_builtin("%fact-table-row-ground?", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-row-ground?", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-row-ground?");
         if (!ft_res) return std::unexpected(ft_res.error());
         auto row_opt = ops::decode<int64_t>(args[1]);
@@ -132,7 +141,8 @@ void PrimReg::register_stats() {
         return (*ft_res)->is_ground_row(static_cast<std::size_t>(*row_opt)) ? True : False;
     });
 
-    env.register_builtin("%fact-table-row-rule", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-row-rule", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-row-rule");
         if (!ft_res) return std::unexpected(ft_res.error());
         auto row_opt = ops::decode<int64_t>(args[1]);
@@ -143,7 +153,8 @@ void PrimReg::register_stats() {
     });
 
     env.register_builtin("%fact-table-set-predicate!", 3, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto ft_res = get_fact_table(args[0], heap, "%fact-table-set-predicate!");
             if (!ft_res) return std::unexpected(ft_res.error());
             if (!ops::is_boxed(args[1]) || ops::tag(args[1]) != Tag::Symbol)
@@ -159,7 +170,8 @@ void PrimReg::register_stats() {
             return True;
         });
 
-    env.register_builtin("%fact-table-predicate", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-predicate", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-predicate");
         if (!ft_res) return std::unexpected(ft_res.error());
         const auto& ft = **ft_res;
@@ -176,7 +188,8 @@ void PrimReg::register_stats() {
         return *head;
     });
 
-    env.register_builtin("%fact-table-build-index!", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-build-index!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-build-index!");
         if (!ft_res) return std::unexpected(ft_res.error());
         auto col_opt = ops::decode<int64_t>(args[1]);
@@ -186,7 +199,8 @@ void PrimReg::register_stats() {
         return True;
     });
 
-    env.register_builtin("%fact-table-query", 3, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-query", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-query");
         if (!ft_res) return std::unexpected(ft_res.error());
         auto col_opt = ops::decode<int64_t>(args[1]);
@@ -202,7 +216,8 @@ void PrimReg::register_stats() {
      * Returns an alist of dotted pairs: ((key . count) ...).
      */
     env.register_builtin("%fact-table-group-count", 2, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto ft_res = get_fact_table(args[0], heap, "%fact-table-group-count");
             if (!ft_res) return std::unexpected(ft_res.error());
             auto col_opt = ops::decode<int64_t>(args[1]);
@@ -246,7 +261,8 @@ void PrimReg::register_stats() {
      * fixnum accumulation until overflow or flonum input forces promotion.
      */
     env.register_builtin("%fact-table-group-sum", 3, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto ft_res = get_fact_table(args[0], heap, "%fact-table-group-sum");
             if (!ft_res) return std::unexpected(ft_res.error());
             auto group_col_opt = ops::decode<int64_t>(args[1]);
@@ -348,13 +364,15 @@ void PrimReg::register_stats() {
             return result;
         });
 
-    env.register_builtin("%fact-table-live-row-ids", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-live-row-ids", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-live-row-ids");
         if (!ft_res) return std::unexpected(ft_res.error());
         return row_ids_to_list((*ft_res)->live_rows(), heap, "%fact-table-live-row-ids");
     });
 
-    env.register_builtin("%fact-table-ref", 3, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-ref", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-ref");
         if (!ft_res) return std::unexpected(ft_res.error());
         auto row_opt = ops::decode<int64_t>(args[1]);
@@ -365,7 +383,8 @@ void PrimReg::register_stats() {
         return (*ft_res)->get_cell(static_cast<std::size_t>(*row_opt), static_cast<std::size_t>(*col_opt));
     });
 
-    env.register_builtin("%fact-table-row-count", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-row-count", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-row-count");
         if (!ft_res) return std::unexpected(ft_res.error());
         return ops::encode(static_cast<int64_t>((*ft_res)->active_row_count()));
@@ -376,7 +395,9 @@ void PrimReg::register_stats() {
      *
      * Returns the declared column names as a list of symbols.
      */
-    env.register_builtin("%fact-table-column-names", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%fact-table-column-names", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto ft_res = get_fact_table(args[0], heap, "%fact-table-column-names");
         if (!ft_res) return std::unexpected(ft_res.error());
 
@@ -414,7 +435,8 @@ void PrimReg::register_stats() {
         return seed;
     };
 
-    auto term_hash_impl = [&heap, mix_hash](auto&& self, LispVal v, int depth) -> std::uint64_t {
+    auto term_hash_impl = [rt, mix_hash](auto&& self, LispVal v, int depth) -> std::uint64_t {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (depth <= 0) {
             return mix_hash(0x6A09E667F3BCC909ULL, static_cast<std::uint64_t>(v));
         }
@@ -495,7 +517,8 @@ void PrimReg::register_stats() {
         return mix_hash(h, static_cast<std::uint64_t>(id));
     };
 
-    env.register_builtin("term-hash", 2, false, [&heap, term_hash_impl](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("term-hash", 2, false, [rt, term_hash_impl](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto depth_opt = ops::decode<int64_t>(args[1]);
         if (!depth_opt || *depth_opt < 0)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -516,9 +539,10 @@ void PrimReg::register_stats() {
      * across alpha-renamed call patterns, which is required by tabling.
      */
     auto term_variant_hash_impl =
-        [&heap, mix_hash](auto&& self, LispVal v, int depth,
+        [rt, mix_hash](auto&& self, LispVal v, int depth,
                           std::unordered_map<memory::heap::ObjectId, std::uint64_t>& lvar_slots,
                           std::uint64_t& next_lvar_slot) -> std::uint64_t {
+            [[maybe_unused]] auto& heap = rt.heap();
             if (depth <= 0) {
                 return mix_hash(0x6A09E667F3BCC909ULL, static_cast<std::uint64_t>(v));
             }
@@ -606,7 +630,8 @@ void PrimReg::register_stats() {
             return mix_hash(h, static_cast<std::uint64_t>(id));
         };
 
-    env.register_builtin("term-variant-hash", 2, false, [&heap, term_variant_hash_impl](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("term-variant-hash", 2, false, [rt, term_variant_hash_impl](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto depth_opt = ops::decode<int64_t>(args[1]);
         if (!depth_opt || *depth_opt < 0)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -632,14 +657,16 @@ void PrimReg::register_stats() {
      * std.stats.
      */
 
-    env.register_builtin("%stats-mean", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-mean", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-mean");
         if (!xs) return std::unexpected(xs.error());
         if (xs->size() == 0) return make_flonum(0.0);
         return make_flonum(stats::mean(*xs));
     });
 
-    env.register_builtin("%stats-variance", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-variance", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-variance");
         if (!xs) return std::unexpected(xs.error());
         if (xs->size() < 2)
@@ -647,7 +674,8 @@ void PrimReg::register_stats() {
         return make_flonum(stats::variance(*xs));
     });
 
-    env.register_builtin("%stats-stddev", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-stddev", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-stddev");
         if (!xs) return std::unexpected(xs.error());
         if (xs->size() < 2)
@@ -655,7 +683,8 @@ void PrimReg::register_stats() {
         return make_flonum(stats::stddev(*xs));
     });
 
-    env.register_builtin("%stats-sem", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-sem", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-sem");
         if (!xs) return std::unexpected(xs.error());
         if (xs->size() < 2)
@@ -663,7 +692,8 @@ void PrimReg::register_stats() {
         return make_flonum(stats::sem(*xs));
     });
 
-    env.register_builtin("%stats-percentile", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-percentile", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-percentile");
         if (!xs) return std::unexpected(xs.error());
         auto pv = classify_numeric(args[1], heap);
@@ -672,7 +702,8 @@ void PrimReg::register_stats() {
         return make_flonum(stats::percentile(std::move(*xs), pv.as_double()));
     });
 
-    env.register_builtin("%stats-covariance", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-covariance", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-covariance");
         if (!xs) return std::unexpected(xs.error());
         auto ys = stats::to_eigen(heap, args[1], "%stats-covariance");
@@ -682,7 +713,8 @@ void PrimReg::register_stats() {
         return make_flonum(*r);
     });
 
-    env.register_builtin("%stats-correlation", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-correlation", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-correlation");
         if (!xs) return std::unexpected(xs.error());
         auto ys = stats::to_eigen(heap, args[1], "%stats-correlation");
@@ -692,7 +724,8 @@ void PrimReg::register_stats() {
         return make_flonum(*r);
     });
 
-    env.register_builtin("%stats-t-cdf", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-t-cdf", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto tv = classify_numeric(args[0], heap);
         auto dv = classify_numeric(args[1], heap);
         if (!tv.is_valid() || !dv.is_valid())
@@ -700,7 +733,8 @@ void PrimReg::register_stats() {
         return make_flonum(stats::t_cdf(tv.as_double(), dv.as_double()));
     });
 
-    env.register_builtin("%stats-t-quantile", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-t-quantile", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto pv = classify_numeric(args[0], heap);
         auto dv = classify_numeric(args[1], heap);
         if (!pv.is_valid() || !dv.is_valid())
@@ -708,14 +742,16 @@ void PrimReg::register_stats() {
         return make_flonum(stats::t_quantile(pv.as_double(), dv.as_double()));
     });
 
-    env.register_builtin("%stats-normal-quantile", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-normal-quantile", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto pv = classify_numeric(args[0], heap);
         if (!pv.is_valid())
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-normal-quantile: argument must be a number"}});
         return make_flonum(stats::normal_quantile(pv.as_double()));
     });
 
-    env.register_builtin("%stats-ci", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-ci", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-ci");
         if (!xs) return std::unexpected(xs.error());
         auto lv = classify_numeric(args[1], heap);
@@ -730,7 +766,8 @@ void PrimReg::register_stats() {
         return make_cons(heap, *lo, *hi);
     });
 
-    env.register_builtin("%stats-t-test-2", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-t-test-2", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-t-test-2");
         if (!xs) return std::unexpected(xs.error());
         auto ys = stats::to_eigen(heap, args[1], "%stats-t-test-2");
@@ -753,7 +790,8 @@ void PrimReg::register_stats() {
         return *l1;
     });
 
-    env.register_builtin("%stats-ols", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-ols", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto xs = stats::to_eigen(heap, args[0], "%stats-ols");
         if (!xs) return std::unexpected(xs.error());
         auto ys = stats::to_eigen(heap, args[1], "%stats-ols");

@@ -13,6 +13,7 @@
 namespace eta::runtime {
 
 void PrimReg::register_misc() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -22,7 +23,9 @@ void PrimReg::register_misc() {
      * Error signaling: error
      */
 
-    env.register_builtin("error", 1, true, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("error", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         /**
          * (error message irritant ...)
          * First arg should be a string message
@@ -50,7 +53,8 @@ void PrimReg::register_misc() {
      * on one platform and run on another correctly reports the executing host.
      */
 
-    env.register_builtin("platform", 0, false, [&intern_table](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("platform", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+    [[maybe_unused]] auto& intern_table = rt.intern_table();
 #if defined(_WIN32)
         return make_symbol(intern_table, "Win32");
 #elif defined(__APPLE__)
@@ -66,8 +70,10 @@ void PrimReg::register_misc() {
      * Profiler controls consumed by std.prof.
      */
 
-    env.register_builtin("%prof-start", 0, true, [&heap, &intern_table](Args args)
+    env.register_builtin("%prof-start", 0, true, [rt](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         std::string mode = "trace";
         std::uint32_t sample_hz = 1000;
         if (!args.empty()) {
@@ -114,8 +120,9 @@ void PrimReg::register_misc() {
         return make_fixnum(heap, static_cast<int64_t>(*session));
     });
 
-    env.register_builtin("%prof-stop", 1, false, [&heap](Args args)
+    env.register_builtin("%prof-stop", 1, false, [rt](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto id_num = classify_numeric(args[0], heap);
         if (!id_num.is_valid() || !id_num.is_fixnum() || id_num.int_val <= 0) {
             return std::unexpected(RuntimeError{VMError{
@@ -132,8 +139,10 @@ void PrimReg::register_misc() {
         return make_fixnum(heap, static_cast<int64_t>(session_id));
     });
 
-    env.register_builtin("%prof-report", 1, true, [&heap, &intern_table](Args args)
+    env.register_builtin("%prof-report", 1, true, [rt](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         if (args.size() > 2) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::InvalidArity,
@@ -185,8 +194,10 @@ void PrimReg::register_misc() {
         return make_string(heap, intern_table, *report);
     });
 
-    env.register_builtin("%prof-counter", 2, false, [&heap, &intern_table](Args args)
+    env.register_builtin("%prof-counter", 2, false, [rt](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto name_sv = StringView::try_from(args[0], intern_table);
         if (!name_sv) {
             return std::unexpected(RuntimeError{VMError{
@@ -207,8 +218,9 @@ void PrimReg::register_misc() {
         return True;
     });
 
-    env.register_builtin("%prof-region-enter", 1, false, [&intern_table](Args args)
+    env.register_builtin("%prof-region-enter", 1, false, [rt](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto name_sv = StringView::try_from(args[0], intern_table);
         if (!name_sv) {
             return std::unexpected(RuntimeError{VMError{
@@ -232,11 +244,13 @@ void PrimReg::register_misc() {
 }
 
 void PrimReg::register_misc_lifecycle_bridge() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
 
-    env.register_builtin("register-finalizer!", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("register-finalizer!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const LispVal obj = args[0];
         const LispVal proc = args[1];
 
@@ -274,7 +288,8 @@ void PrimReg::register_misc_lifecycle_bridge() {
         return True;
     });
 
-    env.register_builtin("unregister-finalizer!", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("unregister-finalizer!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const LispVal obj = args[0];
         if (!ops::is_boxed(obj) || ops::tag(obj) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -285,11 +300,13 @@ void PrimReg::register_misc_lifecycle_bridge() {
         return heap.remove_finalizer(obj_id) ? True : False;
     });
 
-    env.register_builtin("make-guardian", 0, false, [&heap](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("make-guardian", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         return make_guardian(heap);
     });
 
-    env.register_builtin("guardian-track!", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("guardian-track!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const LispVal guardian = args[0];
         const LispVal obj = args[1];
 
@@ -327,7 +344,8 @@ void PrimReg::register_misc_lifecycle_bridge() {
         return True;
     });
 
-    env.register_builtin("guardian-collect", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("guardian-collect", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const LispVal guardian = args[0];
         if (!ops::is_boxed(guardian) || ops::tag(guardian) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -346,6 +364,7 @@ void PrimReg::register_misc_lifecycle_bridge() {
 }
 
 void PrimReg::register_misc_eval_bridge() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
 

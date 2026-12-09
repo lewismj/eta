@@ -411,6 +411,50 @@ NativeSidecarManager::bind_loaded_sidecars(void* runtime_context) const {
     return primitives;
 }
 
+std::expected<NativeSidecarManager::SharedSidecars, std::string>
+NativeSidecarManager::bind_loaded_sidecars_shared(void* runtime_context) const {
+    const std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto bound = loader_.bind_loaded_shared(runtime_context);
+    if (!bound) return std::unexpected(bound.error().message);
+
+    SharedSidecars out;
+    for (auto& extension : *bound) {
+        if (!extension.shared) continue;
+        out.shared_extension_ids.insert(extension.extension_id);
+        for (auto& symbol : extension.symbols) {
+            out.primitives.push_back(BoundPrimitive{
+                symbol.name,
+                symbol.arity,
+                symbol.has_rest,
+                make_registered_sidecar_primitive(extension.extension_id, symbol.name, symbol.callable),
+            });
+        }
+    }
+    return out;
+}
+
+std::expected<std::vector<NativeSidecarManager::BoundPrimitive>, std::string>
+NativeSidecarManager::bind_loaded_sidecars_excluding(
+    void* runtime_context,
+    const std::unordered_set<std::string>& skip_extension_ids) const {
+    const std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto bound = loader_.bind_loaded_excluding(runtime_context, skip_extension_ids);
+    if (!bound) return std::unexpected(bound.error().message);
+
+    std::vector<BoundPrimitive> primitives;
+    for (auto& extension : *bound) {
+        for (auto& symbol : extension.symbols) {
+            primitives.push_back(BoundPrimitive{
+                symbol.name,
+                symbol.arity,
+                symbol.has_rest,
+                make_registered_sidecar_primitive(extension.extension_id, symbol.name, symbol.callable),
+            });
+        }
+    }
+    return primitives;
+}
+
 bool NativeSidecarManager::ensure_module_path_sidecars_loaded(
     std::span<const fs::path> module_dirs) {
     if (module_path_sidecars_attempted_) return true;
@@ -945,6 +989,26 @@ std::vector<NativeSidecarManager::BoundPrimitive>
 NativeSidecarManager::make_lazy_primitives(void* runtime_context) {
     const std::lock_guard<std::recursive_mutex> lock(mutex_);
     return make_lazy_primitives_locked(runtime_context);
+}
+
+std::optional<runtime::types::PrimitiveFunc> NativeSidecarManager::make_lazy_primitive(
+    const std::string_view name,
+    LazyStubCache& cache) {
+    const std::lock_guard<std::recursive_mutex> lock(mutex_);
+    for (std::size_t i = 0; i < lazy_packages_.size(); ++i) {
+        const auto& primitives = lazy_packages_[i].primitives;
+        for (std::size_t slot = 0; slot < primitives.size(); ++slot) {
+            if (primitives[slot].name != name) continue;
+            auto& cell = cache.cells[i];
+            if (!cell) {
+                cell = std::make_shared<LazyCell>();
+                cell->runtime_context = cache.runtime_context;
+                cell->package_index = i;
+            }
+            return make_lazy_stub(cell, slot);
+        }
+    }
+    return std::nullopt;
 }
 
 std::vector<NativeSidecarManager::BoundPrimitive>

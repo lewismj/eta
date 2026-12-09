@@ -23,6 +23,7 @@
 namespace eta::runtime {
 
 void PrimReg::register_pair_list_bridge() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -31,11 +32,13 @@ void PrimReg::register_pair_list_bridge() {
      * Pairs / Lists: cons car cdr pair? null? list
      */
 
-    env.register_builtin("cons", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("cons", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         return make_cons(heap, args[0], args[1]);
     });
 
-    env.register_builtin("car", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("car", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, "car: not a pair"}});
@@ -49,7 +52,8 @@ void PrimReg::register_pair_list_bridge() {
         return cons->car;
     });
 
-    env.register_builtin("cdr", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("cdr", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, "cdr: not a pair"}});
@@ -63,7 +67,8 @@ void PrimReg::register_pair_list_bridge() {
         return cons->cdr;
     });
 
-    env.register_builtin("pair?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("pair?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
             return nanbox::False;
         }
@@ -76,7 +81,8 @@ void PrimReg::register_pair_list_bridge() {
         return (args[0] == nanbox::Nil) ? nanbox::True : nanbox::False;
     });
 
-    env.register_builtin("list", 0, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("list", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         LispVal result = nanbox::Nil;
         auto roots = heap.make_external_root_frame();
         for (auto value : args) roots.push(value);
@@ -91,6 +97,7 @@ void PrimReg::register_pair_list_bridge() {
 }
 
 void PrimReg::register_sequences() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -100,7 +107,8 @@ void PrimReg::register_sequences() {
      * List operations: length append reverse list-ref
      */
 
-    env.register_builtin("length", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("length", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         int64_t count = 0;
         LispVal cur = args[0];
         while (cur != nanbox::Nil) {
@@ -114,7 +122,8 @@ void PrimReg::register_sequences() {
         return make_fixnum(heap, count);
     });
 
-    env.register_builtin("append", 0, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("append", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (args.empty()) return nanbox::Nil;
         if (args.size() == 1) return args[0];
 
@@ -149,7 +158,8 @@ void PrimReg::register_sequences() {
         return result;
     });
 
-    env.register_builtin("reverse", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("reverse", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto roots = heap.make_external_root_frame();
         roots.push(args[0]);
         LispVal result = nanbox::Nil;
@@ -169,7 +179,8 @@ void PrimReg::register_sequences() {
         return result;
     });
 
-    env.register_builtin("list-ref", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("list-ref", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto idx = classify_numeric(args[1], heap);
         if (!idx.is_valid() || idx.is_flonum() || idx.int_val < 0)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "list-ref: index must be a non-negative integer"}});
@@ -188,7 +199,8 @@ void PrimReg::register_sequences() {
         return cons->car;
     });
 
-    env.register_builtin("list-tail", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("list-tail", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto idx = classify_numeric(args[1], heap);
         if (!idx.is_valid() || idx.is_flonum() || idx.int_val < 0)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "list-tail: index must be a non-negative integer"}});
@@ -203,7 +215,8 @@ void PrimReg::register_sequences() {
         return cur;
     });
 
-    env.register_builtin("set-car!", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("set-car!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "set-car!: not a pair"}});
         auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(args[0]));
@@ -212,7 +225,8 @@ void PrimReg::register_sequences() {
         return nanbox::Nil;
     });
 
-    env.register_builtin("set-cdr!", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("set-cdr!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "set-cdr!: not a pair"}});
         auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(args[0]));
@@ -221,7 +235,8 @@ void PrimReg::register_sequences() {
         return nanbox::Nil;
     });
 
-    env.register_builtin("assq", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("assq", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         LispVal key = args[0];
         LispVal cur = args[1];
         while (cur != nanbox::Nil) {
@@ -242,7 +257,9 @@ void PrimReg::register_sequences() {
         return nanbox::False;
     });
 
-    env.register_builtin("assoc", 2, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("assoc", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         LispVal key = args[0];
         LispVal cur = args[1];
 
@@ -282,7 +299,8 @@ void PrimReg::register_sequences() {
         return nanbox::False;
     });
 
-    env.register_builtin("member", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("member", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         LispVal obj = args[0];
         LispVal cur = args[1];
         while (cur != nanbox::Nil) {
@@ -298,6 +316,7 @@ void PrimReg::register_sequences() {
 }
 
 void PrimReg::register_sequences_higher_order_bridge() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -322,7 +341,9 @@ void PrimReg::register_sequences_higher_order_bridge() {
             "apply: cannot be used as a first-class value yet (use direct apply syntax instead)"}});
     });
 
-    env.register_builtin("map", 2, false, [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("map", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto* vm = rt.vm();
         LispVal proc = args[0];
         if (!ops::is_boxed(proc) || ops::tag(proc) != Tag::HeapObject)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "map: first argument must be a procedure"}});
@@ -367,7 +388,9 @@ void PrimReg::register_sequences_higher_order_bridge() {
         return result;
     });
 
-    env.register_builtin("for-each", 2, false, [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("for-each", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto* vm = rt.vm();
         LispVal proc = args[0];
         if (!ops::is_boxed(proc) || ops::tag(proc) != Tag::HeapObject)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "for-each: first argument must be a procedure"}});
@@ -413,7 +436,9 @@ void PrimReg::register_sequences_higher_order_bridge() {
         return std::nullopt;
     };
 
-    *hash_key_equal = [&, hash_key_equal, map_find_linear](LispVal a, LispVal b) -> bool {
+    *hash_key_equal = [rt, hash_key_equal, map_find_linear](LispVal a, LispVal b) -> bool {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         if (a == b) return true;
         if (!ops::is_boxed(a) || !ops::is_boxed(b)) return false;
 
@@ -482,7 +507,9 @@ void PrimReg::register_sequences_higher_order_bridge() {
         return false;
     };
 
-    *equal_impl = [&, hash_key_equal, equal_impl, map_find_linear](LispVal a, LispVal b) -> bool {
+    *equal_impl = [rt, hash_key_equal, equal_impl, map_find_linear](LispVal a, LispVal b) -> bool {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         if (a == b) return true;
         if (!ops::is_boxed(a) || !ops::is_boxed(b)) return false;
 
@@ -556,6 +583,7 @@ void PrimReg::register_sequences_higher_order_bridge() {
 }
 
 void PrimReg::register_sequences_collections_and_atoms_bridge() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -576,7 +604,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
 
     /// Key equality and hashing live in hash_table_ops.h, shared with the
     /// binary wire decoder, which rebuilds tables received from other VMs.
-    *hash_key_equal = [&heap, &intern_table](LispVal a, LispVal b) -> bool {
+    *hash_key_equal = [rt](LispVal a, LispVal b) -> bool {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         return hash_table::keys_equal(heap, intern_table, a, b);
     };
 
@@ -584,11 +614,13 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         std::make_shared<std::function<std::expected<std::uint64_t, RuntimeError>(
             LispVal, int, std::uint64_t, const char*)>>();
     *hash_value_impl =
-        [&heap, &intern_table](
+        [rt](
             const LispVal value,
             const int depth,
             const std::uint64_t seed,
             const char* op_name) -> std::expected<std::uint64_t, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             return hash_table::hash_value(heap, intern_table, value, depth, seed, op_name);
         };
 
@@ -619,10 +651,12 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return std::nullopt;
     };
 
-    auto map_insert_no_grow = [&heap, &intern_table](types::HashMap& map,
+    auto map_insert_no_grow = [rt](types::HashMap& map,
                                                       const LispVal key,
                                                       const LispVal value,
                                                       const std::uint64_t key_hash) {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         hash_table::insert_no_grow(heap, intern_table, map, key, value, key_hash);
     };
 
@@ -687,12 +721,14 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
      * Vector operations: vector vector-length vector-ref vector-set!
      */
 
-    env.register_builtin("vector", 0, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("vector", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         std::vector<LispVal> elems(args.begin(), args.end());
         return make_vector(heap, std::move(elems));
     });
 
-    env.register_builtin("vector-length", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("vector-length", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "vector-length: not a vector"}});
         auto* vec = heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(args[0]));
@@ -700,7 +736,8 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return make_fixnum(heap, static_cast<int64_t>(vec->elements.size()));
     });
 
-    env.register_builtin("vector-ref", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("vector-ref", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "vector-ref: not a vector"}});
         auto* vec = heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(args[0]));
@@ -711,7 +748,8 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return vec->elements[static_cast<size_t>(idx.int_val)];
     });
 
-    env.register_builtin("vector-set!", 3, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("vector-set!", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "vector-set!: not a vector"}});
         auto* vec = heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(args[0]));
@@ -723,12 +761,14 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return nanbox::Nil;
     });
 
-    env.register_builtin("vector?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("vector?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) return nanbox::False;
         return heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(args[0])) ? nanbox::True : nanbox::False;
     });
 
-    env.register_builtin("make-vector", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("make-vector", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto len = classify_numeric(args[0], heap);
         if (!len.is_valid() || len.is_flonum() || len.int_val < 0)
             return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "make-vector: length must be a non-negative integer"}});
@@ -736,8 +776,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return make_vector(heap, std::move(elems));
     });
 
-    auto expect_hash_map = [&heap](const LispVal value, const char* op_name)
+    auto expect_hash_map = [rt](const LispVal value, const char* op_name)
         -> std::expected<types::HashMap*, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(value) || ops::tag(value) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, std::string(op_name) + ": expected a hash-map"}});
@@ -750,8 +791,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return map;
     };
 
-    auto expect_hash_set = [&heap](const LispVal value, const char* op_name)
+    auto expect_hash_set = [rt](const LispVal value, const char* op_name)
         -> std::expected<types::HashSet*, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(value) || ops::tag(value) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, std::string(op_name) + ": expected a hash-set"}});
@@ -764,8 +806,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return set;
     };
 
-    auto expect_atom = [&heap](const LispVal value, const char* op_name)
+    auto expect_atom = [rt](const LispVal value, const char* op_name)
         -> std::expected<types::Atom*, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(value) || ops::tag(value) != Tag::HeapObject) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, std::string(op_name) + ": expected an atom"}});
@@ -778,8 +821,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return atom;
     };
 
-    auto list_to_elements = [&heap](const LispVal list, const char* op_name)
+    auto list_to_elements = [rt](const LispVal list, const char* op_name)
         -> std::expected<std::vector<LispVal>, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         std::vector<LispVal> out;
         LispVal cur = list;
         while (cur != Nil) {
@@ -798,7 +842,8 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return out;
     };
 
-    auto decode_alist_pair = [&heap](const LispVal row, LispVal& key, LispVal& value) -> bool {
+    auto decode_alist_pair = [rt](const LispVal row, LispVal& key, LispVal& value) -> bool {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(row) || ops::tag(row) != Tag::HeapObject) return false;
         auto* pair = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(row));
         if (!pair) return false;
@@ -853,19 +898,22 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
             return types::HashSet{.table = std::move(table)};
         };
 
-    env.register_builtin("hash-map", 0, true, [&heap, make_map_from_kv_args](Args args)
+    env.register_builtin("hash-map", 0, true, [rt, make_map_from_kv_args](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto built = make_map_from_kv_args(args, 0, hash_seed[0], "hash-map");
         if (!built) return std::unexpected(built.error());
         return make_hash_map(heap, std::move(*built));
     });
 
-    env.register_builtin("make-hash-map", 0, false, [&heap](Args)
+    env.register_builtin("make-hash-map", 0, false, [rt](Args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         return make_hash_map(heap, 8, hash_seed[0]);
     });
 
-    env.register_builtin("hash-map?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("hash-map?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) return False;
         return heap.try_get_as<ObjectKind::HashMap, types::HashMap>(ops::payload(args[0])) ? True : False;
     });
@@ -890,7 +938,8 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("hash-map-assoc", 3, false,
-        [&heap, expect_hash_map, map_assoc_copy](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt, expect_hash_map, map_assoc_copy](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto map_res = expect_hash_map(args[0], "hash-map-assoc");
             if (!map_res) return std::unexpected(map_res.error());
             auto next = map_assoc_copy(**map_res, args[1], args[2], "hash-map-assoc");
@@ -899,8 +948,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("hash-map-dissoc", 2, false,
-        [&heap, hash_key, expect_hash_map, map_find_index_by_hash, map_dissoc_copy](Args args)
+        [rt, hash_key, expect_hash_map, map_find_index_by_hash, map_dissoc_copy](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto map_res = expect_hash_map(args[0], "hash-map-dissoc");
             if (!map_res) return std::unexpected(map_res.error());
 
@@ -913,8 +963,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
             return make_hash_map(heap, std::move(*next));
         });
 
-    env.register_builtin("hash-map-keys", 1, false, [&heap, expect_hash_map](Args args)
+    env.register_builtin("hash-map-keys", 1, false, [rt, expect_hash_map](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto map_res = expect_hash_map(args[0], "hash-map-keys");
         if (!map_res) return std::unexpected(map_res.error());
 
@@ -934,8 +985,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return out;
     });
 
-    env.register_builtin("hash-map-values", 1, false, [&heap, expect_hash_map](Args args)
+    env.register_builtin("hash-map-values", 1, false, [rt, expect_hash_map](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto map_res = expect_hash_map(args[0], "hash-map-values");
         if (!map_res) return std::unexpected(map_res.error());
 
@@ -955,15 +1007,17 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return out;
     });
 
-    env.register_builtin("hash-map-size", 1, false, [&heap, expect_hash_map](Args args)
+    env.register_builtin("hash-map-size", 1, false, [rt, expect_hash_map](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto map_res = expect_hash_map(args[0], "hash-map-size");
         if (!map_res) return std::unexpected(map_res.error());
         return make_fixnum(heap, static_cast<std::int64_t>((*map_res)->size));
     });
 
-    env.register_builtin("hash-map->list", 1, false, [&heap, expect_hash_map](Args args)
+    env.register_builtin("hash-map->list", 1, false, [rt, expect_hash_map](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto map_res = expect_hash_map(args[0], "hash-map->list");
         if (!map_res) return std::unexpected(map_res.error());
 
@@ -989,8 +1043,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
     });
 
     env.register_builtin("list->hash-map", 1, false,
-        [&heap, list_to_elements, decode_alist_pair, map_build_from_entries](Args args)
+        [rt, list_to_elements, decode_alist_pair, map_build_from_entries](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto elems = list_to_elements(args[0], "list->hash-map");
             if (!elems) return std::unexpected(elems.error());
 
@@ -1027,7 +1082,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("hash-map-fold", 3, false,
-        [&heap, vm, expect_hash_map](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt, expect_hash_map](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto map_res = expect_hash_map(args[2], "hash-map-fold");
             if (!map_res) return std::unexpected(map_res.error());
 
@@ -1062,33 +1119,38 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("hash", 1, false,
-        [hash_value_impl, &heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt, hash_value_impl](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto hv = (*hash_value_impl)(args[0], 8, hash_seed[0], "hash");
             if (!hv) return std::unexpected(hv.error());
             constexpr std::uint64_t mask = (1ULL << 46) - 1ULL;
             return make_fixnum(heap, static_cast<std::int64_t>(*hv & mask));
         });
 
-    env.register_builtin("make-hash-set", 0, false, [&heap](Args)
+    env.register_builtin("make-hash-set", 0, false, [rt](Args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         return make_hash_set(heap, 8, hash_seed[0]);
     });
 
-    env.register_builtin("hash-set", 0, true, [&heap, make_set_from_values](Args args)
+    env.register_builtin("hash-set", 0, true, [rt, make_set_from_values](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto set = make_set_from_values(args, 0, hash_seed[0], "hash-set");
         if (!set) return std::unexpected(set.error());
         return make_hash_set(heap, std::move(*set));
     });
 
-    env.register_builtin("hash-set?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("hash-set?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) return False;
         return heap.try_get_as<ObjectKind::HashSet, types::HashSet>(ops::payload(args[0])) ? True : False;
     });
 
     env.register_builtin("hash-set-add", 2, false,
-        [&heap, hash_key, expect_hash_set, map_find_index_by_hash, map_assoc_copy](Args args)
+        [rt, hash_key, expect_hash_set, map_find_index_by_hash, map_assoc_copy](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto set_res = expect_hash_set(args[0], "hash-set-add");
             if (!set_res) return std::unexpected(set_res.error());
 
@@ -1102,8 +1164,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("hash-set-remove", 2, false,
-        [&heap, hash_key, expect_hash_set, map_find_index_by_hash, map_dissoc_copy](Args args)
+        [rt, hash_key, expect_hash_set, map_find_index_by_hash, map_dissoc_copy](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto set_res = expect_hash_set(args[0], "hash-set-remove");
             if (!set_res) return std::unexpected(set_res.error());
 
@@ -1127,7 +1190,8 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("hash-set-union", 2, false,
-        [&heap, expect_hash_set, map_build_from_entries](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt, expect_hash_set, map_build_from_entries](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto a = expect_hash_set(args[0], "hash-set-union");
             if (!a) return std::unexpected(a.error());
             auto b = expect_hash_set(args[1], "hash-set-union");
@@ -1150,8 +1214,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("hash-set-intersect", 2, false,
-        [&heap, hash_key, expect_hash_set, map_find_index_by_hash, map_build_from_entries](Args args)
+        [rt, hash_key, expect_hash_set, map_find_index_by_hash, map_build_from_entries](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto a = expect_hash_set(args[0], "hash-set-intersect");
             if (!a) return std::unexpected(a.error());
             auto b = expect_hash_set(args[1], "hash-set-intersect");
@@ -1173,8 +1238,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("hash-set-diff", 2, false,
-        [&heap, hash_key, expect_hash_set, map_find_index_by_hash, map_build_from_entries](Args args)
+        [rt, hash_key, expect_hash_set, map_find_index_by_hash, map_build_from_entries](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto a = expect_hash_set(args[0], "hash-set-diff");
             if (!a) return std::unexpected(a.error());
             auto b = expect_hash_set(args[1], "hash-set-diff");
@@ -1195,8 +1261,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
             return make_hash_set(heap, types::HashSet{.table = std::move(*table)});
         });
 
-    env.register_builtin("hash-set->list", 1, false, [&heap, expect_hash_set](Args args)
+    env.register_builtin("hash-set->list", 1, false, [rt, expect_hash_set](Args args)
         -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto set_res = expect_hash_set(args[0], "hash-set->list");
         if (!set_res) return std::unexpected(set_res.error());
 
@@ -1217,8 +1284,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
     });
 
     env.register_builtin("list->hash-set", 1, false,
-        [&heap, list_to_elements, map_build_from_entries](Args args)
+        [rt, list_to_elements, map_build_from_entries](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto elems = list_to_elements(args[0], "list->hash-set");
             if (!elems) return std::unexpected(elems.error());
 
@@ -1231,11 +1299,13 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
             return make_hash_set(heap, types::HashSet{.table = std::move(*table)});
         });
 
-    env.register_builtin("%atom-new", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%atom-new", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         return make_atom(heap, args[0]);
     });
 
-    env.register_builtin("%atom?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%atom?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) return False;
         return heap.try_get_as<ObjectKind::Atom, types::Atom>(ops::payload(args[0])) ? True : False;
     });
@@ -1267,7 +1337,9 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         });
 
     env.register_builtin("%atom-swap!", 2, true,
-        [&heap, vm, expect_atom](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt, expect_atom](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto atom_res = expect_atom(args[0], "%atom-swap!");
             if (!atom_res) return std::unexpected(atom_res.error());
 

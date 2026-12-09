@@ -17,6 +17,7 @@
 namespace eta::runtime {
 
 void PrimReg::register_strings() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -27,7 +28,9 @@ void PrimReg::register_strings() {
      * Symbol / string interop.
      */
 
-    env.register_builtin("symbol->string", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("symbol->string", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto name = get_symbol_name(args[0], intern_table);
         if (!name) {
             return std::unexpected(RuntimeError{VMError{
@@ -36,7 +39,8 @@ void PrimReg::register_strings() {
         return make_string(heap, intern_table, std::string(*name));
     });
 
-    env.register_builtin("string->symbol", 1, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string->symbol", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto sv = StringView::try_from(args[0], intern_table);
         if (!sv) {
             return std::unexpected(RuntimeError{VMError{
@@ -55,7 +59,9 @@ void PrimReg::register_strings() {
      * String operations.
      */
 
-    env.register_builtin("string-length", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string-length", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto sv = StringView::try_from(args[0], intern_table);
         if (!sv) {
             return std::unexpected(RuntimeError{VMError{
@@ -64,7 +70,9 @@ void PrimReg::register_strings() {
         return make_fixnum(heap, static_cast<int64_t>(sv->view().size()));
     });
 
-    env.register_builtin("string-append", 0, true, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string-append", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         std::string result;
         for (auto value : args) {
             auto sv = StringView::try_from(value, intern_table);
@@ -77,7 +85,9 @@ void PrimReg::register_strings() {
         return make_string(heap, intern_table, result);
     });
 
-    env.register_builtin("number->string", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("number->string", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto numeric = classify_numeric(args[0], heap);
         if (!numeric.is_valid()) {
             return std::unexpected(RuntimeError{VMError{
@@ -89,7 +99,9 @@ void PrimReg::register_strings() {
         return make_string(heap, intern_table, out);
     });
 
-    env.register_builtin("string->number", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string->number", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto sv = StringView::try_from(args[0], intern_table);
         if (!sv) {
             return std::unexpected(RuntimeError{VMError{
@@ -116,7 +128,9 @@ void PrimReg::register_strings() {
         return nanbox::False; ///< Scheme convention: return #f on parse failure.
     });
 
-    env.register_builtin("string-ref", 2, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string-ref", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto sv = StringView::try_from(args[0], intern_table);
         if (!sv) {
             return std::unexpected(RuntimeError{VMError{
@@ -140,7 +154,9 @@ void PrimReg::register_strings() {
         return ops::encode(ch);
     });
 
-    env.register_builtin("substring", 3, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("substring", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto sv = StringView::try_from(args[0], intern_table);
         if (!sv) {
             return std::unexpected(RuntimeError{VMError{
@@ -171,27 +187,32 @@ void PrimReg::register_strings() {
         return make_string(heap, intern_table, std::string(view.substr(s, e - s)));
     });
 
-    env.register_builtin("string=?", 2, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string=?", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         return detail::core_primitives_strings::compare_two_strings(
             args, intern_table, "string=?", std::equal_to<>{});
     });
 
-    env.register_builtin("string<?", 2, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string<?", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         return detail::core_primitives_strings::compare_two_strings(
             args, intern_table, "string<?", std::less<>{});
     });
 
-    env.register_builtin("string>?", 2, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string>?", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         return detail::core_primitives_strings::compare_two_strings(
             args, intern_table, "string>?", std::greater<>{});
     });
 
-    env.register_builtin("string<=?", 2, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string<=?", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         return detail::core_primitives_strings::compare_two_strings(
             args, intern_table, "string<=?", std::less_equal<>{});
     });
 
-    env.register_builtin("string>=?", 2, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("string>=?", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         return detail::core_primitives_strings::compare_two_strings(
             args, intern_table, "string>=?", std::greater_equal<>{});
     });
@@ -203,7 +224,8 @@ void PrimReg::register_strings() {
     register_regex_builtins(env, heap, intern_table, vm);
     register_json_builtins(env, heap, intern_table);
 
-    env.register_builtin("char->integer", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("char->integer", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::Char) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, "char->integer: not a character"}});
@@ -216,7 +238,8 @@ void PrimReg::register_strings() {
         return make_fixnum(heap, static_cast<int64_t>(*ch));
     });
 
-    env.register_builtin("integer->char", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("integer->char", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto numeric = classify_numeric(args[0], heap);
         if (!numeric.is_valid() || numeric.is_flonum() || numeric.int_val < 0) {
             return std::unexpected(RuntimeError{VMError{

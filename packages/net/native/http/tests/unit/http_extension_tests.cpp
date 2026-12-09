@@ -1052,5 +1052,55 @@ int main() {
         if (worker2_error) failures += expect_true(false, *worker2_error);
     }
 
+    /// A second runtime binding the sidecar must not take over the first's primitives.
+    {
+        Heap second_heap(1ull << 24);
+        InternTable second_intern;
+        eta::native::SidecarRuntimeBindingV1 second_binding{};
+        second_binding.heap = &second_heap;
+        second_binding.intern_table = &second_intern;
+
+        std::unordered_map<std::string, RegisteredPrimitive> second_primitives;
+        EtaNativeApiV1 second_api = api;
+        second_api.user_data = &second_primitives;
+        second_api.runtime_context = &second_binding;
+        EtaExtensionInfoV1 second_info{};
+        failures += expect_true(
+            eta_register_http_extension_v1(&second_api, &second_info) == ETA_NATIVE_STATUS_OK,
+            "binding a second runtime should succeed");
+
+        const auto session_in = [&](std::unordered_map<std::string, RegisteredPrimitive>& primitives)
+            -> PrimitiveResult {
+            const auto it = primitives.find("http/session-new");
+            if (it == primitives.end() || it->second.callable == nullptr) {
+                return std::unexpected(eta::runtime::error::RuntimeError{eta::runtime::error::VMError{
+                    eta::runtime::error::RuntimeErrorCode::InternalError, "http/session-new missing"}});
+            }
+            return (*it->second.callable)(PrimitiveArgs{});
+        };
+
+        const auto first_before = heap.total_bytes();
+        const auto second_before = second_heap.total_bytes();
+        const auto first_session = session_in(g_registered_primitives);
+        failures += expect_true(first_session.has_value(), "first runtime session-new should succeed");
+        failures += expect_true(
+            heap.total_bytes() > first_before && second_heap.total_bytes() == second_before,
+            "first runtime's session should be made in its own heap after a second bind");
+
+        const auto first_mid = heap.total_bytes();
+        const auto second_session = session_in(second_primitives);
+        failures += expect_true(second_session.has_value(), "second runtime session-new should succeed");
+        failures += expect_true(
+            second_heap.total_bytes() > second_before && heap.total_bytes() == first_mid,
+            "second runtime's session should be made in its own heap");
+        if (first_session) (void)call_primitive("http/session-close!", {*first_session});
+        if (second_session) {
+            const std::vector<LispVal> close_args{*second_session};
+            if (auto* close = second_primitives["http/session-close!"].callable) {
+                (void)(*close)(PrimitiveArgs(close_args));
+            }
+        }
+    }
+
     return failures == 0 ? 0 : 1;
 }

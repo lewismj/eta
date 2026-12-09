@@ -1,4 +1,5 @@
 #include "eta/native/sidecar_loader.h"
+#include "eta/runtime/primitive_runtime.h"
 
 #include <algorithm>
 #include <array>
@@ -15,6 +16,7 @@
 #include "eta/package/lockfile.h"
 #include "eta/package/resolver.h"
 #include "eta/runtime/nanbox.h"
+#include "eta/runtime/types/primitive.h"
 #include "eta/util/path.h"
 #include "eta/util/sha256.h"
 
@@ -155,7 +157,13 @@ int register_primitive_bridge(void* user_data,
     descriptor.name = name;
     descriptor.arity = arity;
     descriptor.has_rest = has_rest != 0;
-    descriptor.callable = callable;
+    if (callable != nullptr) {
+        /// Copied now (copies_callables_on_register): the sidecar may free its own on return.
+        auto owned = std::make_shared<const runtime::types::PrimitiveFunc>(
+            *static_cast<const runtime::types::PrimitiveFunc*>(callable));
+        descriptor.callable = const_cast<runtime::types::PrimitiveFunc*>(owned.get());
+        descriptor.owned_callable = std::move(owned);
+    }
     pending->symbols.push_back(std::move(descriptor));
     return ETA_NATIVE_STATUS_OK;
 }
@@ -538,6 +546,7 @@ std::expected<void, SidecarLoaderError> SidecarLoader::load_impl(
     api.report_error = &report_error_bridge;
     api.alloc_native_object = &alloc_native_object_bridge;
     api.get_native_object = &get_native_object_bridge;
+    api.copies_callables_on_register = 1u;
 
     EtaExtensionInfoV1 info{};
     info.struct_size = sizeof(EtaExtensionInfoV1);
@@ -631,6 +640,35 @@ SidecarLoader::bind_loaded(void* runtime_context) const {
     return bound;
 }
 
+std::expected<std::vector<BoundSidecarExtension>, SidecarLoaderError>
+SidecarLoader::bind_loaded_shared(void* runtime_context) const {
+    std::vector<BoundSidecarExtension> bound;
+    bound.reserve(loaded_libraries_.size());
+    for (const auto& library : loaded_libraries_) {
+        if (library->entry == nullptr || library->lazy) continue;
+        auto one = bind_library(*library, runtime_context, /*shared=*/true);
+        if (!one) return std::unexpected(one.error());
+        bound.push_back(std::move(*one));
+    }
+    return bound;
+}
+
+std::expected<std::vector<BoundSidecarExtension>, SidecarLoaderError>
+SidecarLoader::bind_loaded_excluding(
+    void* runtime_context,
+    const std::unordered_set<std::string>& skip_extension_ids) const {
+    std::vector<BoundSidecarExtension> bound;
+    bound.reserve(loaded_libraries_.size());
+    for (const auto& library : loaded_libraries_) {
+        if (library->entry == nullptr || library->lazy) continue;
+        if (skip_extension_ids.contains(library->extension_id)) continue;
+        auto one = bind_library(*library, runtime_context);
+        if (!one) return std::unexpected(one.error());
+        bound.push_back(std::move(*one));
+    }
+    return bound;
+}
+
 std::expected<std::vector<ExtensionSymbolDescriptor>, SidecarLoaderError>
 SidecarLoader::bind_extension(std::string_view extension_id, void* runtime_context) const {
     for (const auto& library : loaded_libraries_) {
@@ -654,7 +692,8 @@ bool SidecarLoader::has_extension(std::string_view extension_id) const noexcept 
 
 std::expected<BoundSidecarExtension, SidecarLoaderError> SidecarLoader::bind_library(
     const LoadedLibrary& library_ref,
-    void* runtime_context) const {
+    void* runtime_context,
+    const bool shared) const {
     const auto* library = &library_ref;
     {
         PendingRegistration pending;
@@ -667,6 +706,9 @@ std::expected<BoundSidecarExtension, SidecarLoaderError> SidecarLoader::bind_lib
         api.report_error = &report_error_bridge;
         api.alloc_native_object = &alloc_native_object_bridge;
         api.get_native_object = &get_native_object_bridge;
+    api.copies_callables_on_register = 1u;
+        api.shared_runtime = shared ? 1u : 0u;
+        api.current_runtime_vm = &runtime::PrimitiveRuntime::current_vm_untyped;
 
         EtaExtensionInfoV1 info{};
         info.struct_size = sizeof(EtaExtensionInfoV1);
@@ -692,7 +734,10 @@ std::expected<BoundSidecarExtension, SidecarLoaderError> SidecarLoader::bind_lib
             });
         }
 
-        return BoundSidecarExtension{library->extension_id, std::move(pending.symbols)};
+        const bool shared_capable = ETA_EXTENSION_INFO_V1_HAS_FIELD(&info, capabilities)
+            && (info.capabilities & ETA_EXTENSION_CAP_SHARED_RUNTIME) != 0;
+        return BoundSidecarExtension{
+            library->extension_id, std::move(pending.symbols), shared && shared_capable};
     }
 }
 

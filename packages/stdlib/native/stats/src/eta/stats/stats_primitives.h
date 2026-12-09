@@ -18,6 +18,7 @@
  * (stats section).  All primitives capture Heap& by reference for allocation.
  */
 
+#include "eta/runtime/primitive_runtime.h"
 #include <cmath>
 #include <string>
 #include <vector>
@@ -190,9 +191,11 @@ extract_columns(Heap& heap, Args args, const char* who) {
 inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
                                        InternTable& intern_table,
                                        [[maybe_unused]] vm::VM* vm = nullptr) {
+    const auto rt = eta::runtime::PrimitiveRuntime::for_registration(heap, intern_table, vm);
 
     ///   Column-wise means.
-    env.register_builtin("%stats-mean-vec", 1, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-mean-vec", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto cols = extract_columns(heap, args, "%stats-mean-vec");
         if (!cols) return std::unexpected(cols.error());
 
@@ -203,7 +206,8 @@ inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     ///   Column-wise sample variances (N-1).
-    env.register_builtin("%stats-var-vec", 1, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-var-vec", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto cols = extract_columns(heap, args, "%stats-var-vec");
         if (!cols) return std::unexpected(cols.error());
 
@@ -217,7 +221,8 @@ inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     ///   Sample covariance matrix (N-1).
-    env.register_builtin("%stats-cov-matrix", 1, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-cov-matrix", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto cols = extract_columns(heap, args, "%stats-cov-matrix");
         if (!cols) return std::unexpected(cols.error());
 
@@ -242,7 +247,8 @@ inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     ///   Pearson correlation matrix.
-    env.register_builtin("%stats-cor-matrix", 1, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-cor-matrix", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto cols = extract_columns(heap, args, "%stats-cor-matrix");
         if (!cols) return std::unexpected(cols.error());
 
@@ -277,7 +283,8 @@ inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
         return matrix_to_list(cor, heap);
     });
 
-    env.register_builtin("%stats-quantile-vec", 2, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-quantile-vec", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         double p;
         std::vector<Eigen::VectorXd> columns;
 
@@ -330,7 +337,9 @@ inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
      *   Uses Eigen ColPivHouseholderQR for numeric stability.
      *   Returns an alist:
      */
-    env.register_builtin("%stats-ols-multi", 2, true, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%stats-ols-multi", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         Eigen::VectorXd y;
         std::vector<Eigen::VectorXd> x_cols;
 
@@ -483,7 +492,7 @@ inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// std.linalg (linalg_primitives.h); after %stats-ols-multi.
-    linalg_bindings::register_linalg_primitives(env, heap);
+    linalg_bindings::register_linalg_primitives(env, heap, rt);
 }
 
 

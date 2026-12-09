@@ -72,6 +72,7 @@ double round_ties_to_even(const double x) {
 } // namespace
 
 void PrimReg::register_arithmetic() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -84,7 +85,9 @@ void PrimReg::register_arithmetic() {
      * is folded through VM::tape_binary_op().
      */
 
-    env.register_builtin("+", 0, true, [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("+", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto* vm = rt.vm();
         if (vm && PrimReg::has_tape_ref(args)) {
             if (args.empty()) return make_fixnum(heap, int64_t(0));
             LispVal acc = args[0];
@@ -109,7 +112,9 @@ void PrimReg::register_arithmetic() {
         return numeric_ops::box(heap, acc);
     });
 
-    env.register_builtin("-", 1, true, [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("-", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto* vm = rt.vm();
         if (args.empty()) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::InvalidArity,
@@ -154,7 +159,9 @@ void PrimReg::register_arithmetic() {
         return numeric_ops::box(heap, acc);
     });
 
-    env.register_builtin("*", 0, true, [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("*", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto* vm = rt.vm();
         if (vm && PrimReg::has_tape_ref(args)) {
             if (args.empty()) return make_fixnum(heap, int64_t(1));
             LispVal acc = args[0];
@@ -177,7 +184,9 @@ void PrimReg::register_arithmetic() {
         return numeric_ops::box(heap, acc);
     });
 
-    env.register_builtin("/", 1, true, [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("/", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto* vm = rt.vm();
         if (args.empty()) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::InvalidArity,
@@ -237,11 +246,11 @@ void PrimReg::register_arithmetic() {
 
     using numeric_ops::CmpOp;
     using detail::core_primitives_arithmetic::make_comparison_primitive;
-    env.register_builtin("=",  2, true, make_comparison_primitive(heap, vm, "=",  CmpOp::NumEq));
-    env.register_builtin("<",  2, true, make_comparison_primitive(heap, vm, "<",  CmpOp::Lt));
-    env.register_builtin(">",  2, true, make_comparison_primitive(heap, vm, ">",  CmpOp::Gt));
-    env.register_builtin("<=", 2, true, make_comparison_primitive(heap, vm, "<=", CmpOp::Le));
-    env.register_builtin(">=", 2, true, make_comparison_primitive(heap, vm, ">=", CmpOp::Ge));
+    env.register_builtin("=",  2, true, make_comparison_primitive(rt, "=",  CmpOp::NumEq));
+    env.register_builtin("<",  2, true, make_comparison_primitive(rt, "<",  CmpOp::Lt));
+    env.register_builtin(">",  2, true, make_comparison_primitive(rt, ">",  CmpOp::Gt));
+    env.register_builtin("<=", 2, true, make_comparison_primitive(rt, "<=", CmpOp::Le));
+    env.register_builtin(">=", 2, true, make_comparison_primitive(rt, ">=", CmpOp::Ge));
 
     /**
      * Equivalence: eq? eqv? not
@@ -251,7 +260,8 @@ void PrimReg::register_arithmetic() {
         return (args[0] == args[1]) ? nanbox::True : nanbox::False;
     });
 
-    env.register_builtin("eqv?", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("eqv?", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         LispVal a = args[0], b = args[1];
         if (a == b) return nanbox::True;
         if (!ops::is_boxed(a) || !ops::is_boxed(b)) return nanbox::False;
@@ -279,7 +289,8 @@ void PrimReg::register_arithmetic() {
      * Type predicates
      */
 
-    env.register_builtin("number?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("number?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         return classify_numeric(args[0], heap).is_valid() ? nanbox::True : nanbox::False;
     });
 
@@ -304,7 +315,8 @@ void PrimReg::register_arithmetic() {
         return (ops::tag(args[0]) == Tag::Symbol) ? nanbox::True : nanbox::False;
     });
 
-    env.register_builtin("procedure?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("procedure?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
             return nanbox::False;
         }
@@ -318,7 +330,8 @@ void PrimReg::register_arithmetic() {
         return nanbox::False;
     });
 
-    env.register_builtin("integer?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("integer?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto n = classify_numeric(args[0], heap);
         if (n.is_fixnum()) return nanbox::True;
         if (n.is_flonum()) {
@@ -341,7 +354,8 @@ void PrimReg::register_arithmetic() {
      * of value: (integer? 13.0) is #t, (exact-integer? 13.0) is #f.
      */
 
-    auto require_number = [&heap](const char* name, LispVal v) -> std::expected<NumericValue, RuntimeError> {
+    auto require_number = [rt](const char* name, LispVal v) -> std::expected<NumericValue, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const auto n = classify_numeric(v, heap);
         if (!n.is_valid()) {
             return std::unexpected(RuntimeError{VMError{
@@ -363,11 +377,13 @@ void PrimReg::register_arithmetic() {
     });
 
     /// Any object: #t only for exact integers (no error for non-numbers).
-    env.register_builtin("exact-integer?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("exact-integer?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         return classify_numeric(args[0], heap).is_fixnum() ? nanbox::True : nanbox::False;
     });
 
-    env.register_builtin("exact", 1, false, [&heap, require_number](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("exact", 1, false, [rt, require_number](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const auto n = require_number("exact", args[0]);
         if (!n) return std::unexpected(n.error());
         if (n->is_fixnum()) return args[0];
@@ -397,7 +413,8 @@ void PrimReg::register_arithmetic() {
      * Numeric predicates: zero? positive? negative?
      */
 
-    env.register_builtin("zero?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("zero?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto n = classify_numeric(args[0], heap);
         if (!n.is_valid()) {
             return std::unexpected(RuntimeError{VMError{
@@ -407,7 +424,8 @@ void PrimReg::register_arithmetic() {
         return (n.int_val == 0) ? nanbox::True : nanbox::False;
     });
 
-    env.register_builtin("positive?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("positive?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto n = classify_numeric(args[0], heap);
         if (!n.is_valid()) {
             return std::unexpected(RuntimeError{VMError{
@@ -418,7 +436,8 @@ void PrimReg::register_arithmetic() {
         return (n.int_val > 0) ? nanbox::True : nanbox::False;
     });
 
-    env.register_builtin("negative?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("negative?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto n = classify_numeric(args[0], heap);
         if (!n.is_valid()) {
             return std::unexpected(RuntimeError{VMError{
@@ -434,10 +453,11 @@ void PrimReg::register_arithmetic() {
      */
 
     auto resolve_tape_numeric =
-        [&heap](types::Tape* tape,
+        [rt](types::Tape* tape,
                 LispVal value,
                 const char* op_name,
                 const char* role) -> std::expected<uint32_t, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             if (types::tape_ref::is_tape_ref(value)) {
                 return PrimReg::validate_ref_for_tape(tape, value, op_name, role);
             }
@@ -464,8 +484,10 @@ void PrimReg::register_arithmetic() {
 
     env.register_builtin(
         "abs", 1, false,
-        [&heap, vm, resolve_tape_numeric, make_tape_ref_result](Args args)
+        [rt, resolve_tape_numeric, make_tape_ref_result](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && types::tape_ref::is_tape_ref(args[0])) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "abs");
                 if (!tape) return std::unexpected(tape.error());
@@ -493,8 +515,10 @@ void PrimReg::register_arithmetic() {
 
     env.register_builtin(
         "min", 2, true,
-        [&heap, vm, resolve_tape_numeric, make_tape_ref_result](Args args)
+        [rt, resolve_tape_numeric, make_tape_ref_result](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && PrimReg::has_tape_ref(args)) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "min");
                 if (!tape) return std::unexpected(tape.error());
@@ -526,8 +550,10 @@ void PrimReg::register_arithmetic() {
 
     env.register_builtin(
         "max", 2, true,
-        [&heap, vm, resolve_tape_numeric, make_tape_ref_result](Args args)
+        [rt, resolve_tape_numeric, make_tape_ref_result](Args args)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (vm && PrimReg::has_tape_ref(args)) {
                 auto tape = PrimReg::get_active_tape_for_op(heap, vm, "max");
                 if (!tape) return std::unexpected(tape.error());
@@ -557,7 +583,8 @@ void PrimReg::register_arithmetic() {
             return numeric_extremum(heap, args, "max", numeric_ops::CmpOp::Gt);
         });
 
-    env.register_builtin("modulo", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("modulo", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = classify_numeric(args[0], heap);
         auto b = classify_numeric(args[1], heap);
         if (!a.is_valid() || !b.is_valid()) {
@@ -585,7 +612,8 @@ void PrimReg::register_arithmetic() {
         return make_fixnum(heap, r);
     });
 
-    env.register_builtin("remainder", 2, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("remainder", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto a = classify_numeric(args[0], heap);
         auto b = classify_numeric(args[1], heap);
         if (!a.is_valid() || !b.is_valid()) {
@@ -614,8 +642,9 @@ void PrimReg::register_arithmetic() {
      * roundToIntegral: NaN and infinities pass through, the sign of zero is
      * kept ((ceiling -0.5) is -0.0), and round breaks ties to even.
      */
-    auto register_rounding = [&env, &heap](const char* name, double (*round_fn)(double)) {
-        env.register_builtin(name, 1, false, [&heap, name, round_fn](Args args) -> std::expected<LispVal, RuntimeError> {
+    auto register_rounding = [rt, &env](const char* name, double (*round_fn)(double)) {
+        env.register_builtin(name, 1, false, [rt, name, round_fn](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             const auto n = numeric_ops::classify(args[0], heap);
             if (!n.is_valid()) {
                 return std::unexpected(RuntimeError{VMError{

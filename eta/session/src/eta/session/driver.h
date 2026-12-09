@@ -63,6 +63,11 @@ public:
         150u * 1024u * 1024u;
     static constexpr std::size_t DEFAULT_CHILD_HEAP_SOFT_LIMIT_BYTES =
         50u * 1024u * 1024u;
+    /// A spawned actor's heap starts with few cons cells (the pool doubles as needed):
+    /// most actors are small, and an idle one should cost little.
+    static constexpr std::size_t DEFAULT_CHILD_INITIAL_CONS_CAPACITY = 256u;
+    /// Only the actor's own slices touch its heap: one object-map shard (~8 KiB) is enough.
+    static constexpr std::size_t DEFAULT_CHILD_HEAP_SHARDS = 1u;
 
     /**
      * Parse a human-readable heap size from an environment variable.
@@ -406,6 +411,22 @@ private:
         std::size_t primitive_global_ref_slot_limit);
     struct SpawnedActorState;
     std::expected<void, std::string> bind_sidecars_for_child(SpawnedActorState& state);
+
+    /**
+     * The builtins every spawned actor runs: registered once, in dynamic
+     * mode (each primitive works on the VM that calls it), and shared.
+     */
+    struct SharedActorBuiltins;
+    const SharedActorBuiltins& shared_actor_builtins();
+    std::unique_ptr<SharedActorBuiltins> shared_actor_builtins_;
+    std::once_flag shared_actor_builtins_once_;
+    /**
+     * Sidecar primitives shared by every spawned actor (sidecars that work on
+     * whichever runtime calls them), by name, with the ids of those sidecars.
+     * Rebuilt when more sidecars load. Guarded by sidecar_mutex_.
+     */
+    struct SharedActorSidecars;
+    std::shared_ptr<const SharedActorSidecars> shared_actor_sidecars_;
     void run_spawned_actor(
         runtime::types::Pid pid,
         const std::shared_ptr<SpawnedActorState>& state);

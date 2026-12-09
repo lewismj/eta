@@ -20,6 +20,7 @@
 #include <eta/runtime/process_primitives.h>
 #include <eta/runtime/time_primitives.h>
 #include <eta/runtime/vm/vm.h>
+#include <eta/runtime/primitive_runtime.h>
 #include <eta/torch/torch_primitives.h>
 #include <eta/stats/stats_primitives.h>
 #include <eta/log/log_primitives.h>
@@ -1107,6 +1108,182 @@ BOOST_AUTO_TEST_CASE(patch_mode_basic_mechanics) {
 
     /// Size unchanged
     BOOST_TEST(env.size() == 2u);
+}
+
+/**
+ * A builtin installed into several heaps (one per actor) shares one function:
+ * each Primitive object holds a reference, not a copy. Replacing the spec's
+ * function later does not change primitives already installed.
+ */
+BOOST_AUTO_TEST_CASE(installed_builtins_share_one_function) {
+    BuiltinEnvironment env;
+    env.register_builtin("answer", 0, false,
+        [](types::PrimitiveArgs) -> std::expected<nanbox::LispVal, error::RuntimeError> {
+            return nanbox::True;
+        });
+
+    Heap heap_a(1ull << 22, 64, 1);
+    Heap heap_b(1ull << 22, 64, 1);
+    std::vector<nanbox::LispVal> globals_a;
+    std::vector<nanbox::LispVal> globals_b;
+    BOOST_REQUIRE(env.install(heap_a, globals_a, 1).has_value());
+    BOOST_REQUIRE(env.install(heap_b, globals_b, 1).has_value());
+
+    auto* prim_a = heap_a.try_get_as<ObjectKind::Primitive, types::Primitive>(
+        nanbox::ops::payload(globals_a[0]));
+    auto* prim_b = heap_b.try_get_as<ObjectKind::Primitive, types::Primitive>(
+        nanbox::ops::payload(globals_b[0]));
+    BOOST_REQUIRE(prim_a != nullptr);
+    BOOST_REQUIRE(prim_b != nullptr);
+
+    const auto* shared = env.specs()[0].func.shared().get();
+    BOOST_REQUIRE(shared != nullptr);
+    BOOST_TEST(prim_a->func.shared().get() == shared);
+    BOOST_TEST(prim_b->func.shared().get() == shared);
+    BOOST_TEST(prim_a->debug_name == "answer");
+
+    env.overwrite_func("answer",
+        [](types::PrimitiveArgs) -> std::expected<nanbox::LispVal, error::RuntimeError> {
+            return nanbox::False;
+        });
+    BOOST_TEST(env.specs()[0].func.shared().get() != shared);
+    BOOST_TEST(prim_a->func.shared().get() == shared);
+
+    auto result = prim_a->func({});
+    BOOST_REQUIRE(result.has_value());
+    BOOST_TEST(*result == nanbox::True);
+}
+
+/**
+ * Builtins registered in dynamic mode (shared by spawned actors) work on the
+ * VM that calls them: one registration, any number of runtimes.
+ */
+namespace {
+vm::VM* g_host_vm_for_source_test = nullptr;
+void* host_current_vm_for_source_test() { return g_host_vm_for_source_test; }
+} // namespace
+
+/// C3: a sidecar module learns the current VM from the host, not its own scope.
+BOOST_AUTO_TEST_CASE(current_vm_source_overrides_the_module_scope) {
+    Heap heap_a(1ull << 22, 64, 1);
+    Heap heap_b(1ull << 22, 64, 1);
+    InternTable intern_a;
+    InternTable intern_b;
+    vm::VM vm_a(heap_a, intern_a);
+    vm::VM vm_b(heap_b, intern_b);
+
+    PrimitiveRuntime::CurrentVmScope local(&vm_a);
+    BOOST_TEST(PrimitiveRuntime::current_vm() == &vm_a);
+    BOOST_TEST(PrimitiveRuntime::current_vm_untyped() == static_cast<void*>(&vm_a));
+
+    g_host_vm_for_source_test = &vm_b;
+    PrimitiveRuntime::set_current_vm_source(&host_current_vm_for_source_test);
+    BOOST_TEST(PrimitiveRuntime::current_vm() == &vm_b);
+    BOOST_TEST(&PrimitiveRuntime::dynamic().heap() == &heap_b);
+    PrimitiveRuntime::set_current_vm_source(nullptr);
+    g_host_vm_for_source_test = nullptr;
+
+    BOOST_TEST(PrimitiveRuntime::current_vm() == &vm_a);
+}
+
+BOOST_AUTO_TEST_CASE(dynamic_builtins_work_on_the_current_vm) {
+    Heap template_heap(1ull << 22, 64, 1);
+    InternTable template_intern;
+    vm::VM template_vm(template_heap, template_intern);
+
+    BuiltinEnvironment env;
+    {
+        PrimitiveRuntime::DynamicRegistrationScope dynamic_registration;
+        register_builtin_specs(env);
+        env.begin_patching();
+        eta::interpreter::register_all_primitives(env, template_heap, template_intern, template_vm);
+        env.verify_all_patched();
+    }
+    /// Outside the scope, registration is fixed again.
+    BOOST_TEST(!PrimitiveRuntime::for_registration(template_heap, template_intern, &template_vm).is_dynamic());
+
+    const auto slot = env.lookup("vector");
+    BOOST_REQUIRE(slot.has_value());
+    const auto& make_vector = env.specs()[*slot].func;
+
+    Heap heap_a(1ull << 22, 64, 1);
+    Heap heap_b(1ull << 22, 64, 1);
+    InternTable intern_a;
+    InternTable intern_b;
+    vm::VM vm_a(heap_a, intern_a);
+    vm::VM vm_b(heap_b, intern_b);
+
+    const auto template_before = template_heap.total_bytes();
+    const auto a_before = heap_a.total_bytes();
+    const auto b_before = heap_b.total_bytes();
+
+    {
+        PrimitiveRuntime::CurrentVmScope current(&vm_a);
+        BOOST_TEST(PrimitiveRuntime::current_vm() == &vm_a);
+        auto made = make_vector({nanbox::True, nanbox::False, nanbox::Nil});
+        BOOST_REQUIRE(made.has_value());
+    }
+    BOOST_TEST(heap_a.total_bytes() > a_before);
+    BOOST_TEST(heap_b.total_bytes() == b_before);
+
+    {
+        PrimitiveRuntime::CurrentVmScope current(&vm_b);
+        auto made = make_vector({nanbox::True});
+        BOOST_REQUIRE(made.has_value());
+    }
+    BOOST_TEST(heap_b.total_bytes() > b_before);
+    BOOST_TEST(template_heap.total_bytes() == template_before);
+    BOOST_TEST(PrimitiveRuntime::current_vm() == nullptr);
+}
+
+/**
+ * A lazy builtin global is made by the VM's resolver on first read, stored in
+ * its slot, and not made again.
+ */
+BOOST_AUTO_TEST_CASE(lazy_builtin_globals_are_made_once_on_first_read) {
+    Heap heap(1ull << 22, 64, 1);
+    InternTable intern;
+    vm::VM vm(heap, intern);
+
+    BOOST_TEST(nanbox::is_lazy_builtin(nanbox::make_lazy_builtin(7)));
+    BOOST_TEST(nanbox::lazy_builtin_slot(nanbox::make_lazy_builtin(7)) == 7u);
+    BOOST_TEST(!nanbox::is_lazy_builtin(nanbox::Nil));
+    BOOST_TEST(!nanbox::is_lazy_builtin(nanbox::True));
+    BOOST_TEST(!nanbox::is_lazy_builtin(nanbox::False));
+
+    auto& globals = vm.globals();
+    globals.assign(2, nanbox::Nil);
+    globals[1] = nanbox::make_lazy_builtin(1);
+
+    /// No resolver: a lazy slot is an error, not a value.
+    BOOST_TEST(!vm.global_value(1).has_value());
+
+    int made = 0;
+    vm.set_lazy_global_resolver(
+        [&](std::uint32_t slot) -> std::expected<nanbox::LispVal, error::RuntimeError> {
+            ++made;
+            BOOST_TEST(slot == 1u);
+            return memory::factory::make_primitive(
+                heap,
+                [](types::PrimitiveArgs) -> std::expected<nanbox::LispVal, error::RuntimeError> {
+                    return nanbox::True;
+                },
+                0);
+        });
+
+    auto first = vm.global_value(1);
+    BOOST_REQUIRE(first.has_value());
+    BOOST_TEST(!nanbox::is_lazy_builtin(*first));
+    BOOST_TEST(globals[1] == *first);
+    auto second = vm.global_value(1);
+    BOOST_REQUIRE(second.has_value());
+    BOOST_TEST(*second == *first);
+    BOOST_TEST(made == 1);
+
+    /// Ordinary slots are returned as they are.
+    auto plain = vm.global_value(0);
+    BOOST_REQUIRE(plain.has_value());
+    BOOST_TEST(*plain == nanbox::Nil);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

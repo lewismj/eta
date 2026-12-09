@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,6 +19,13 @@ struct ExtensionSymbolDescriptor {
     std::uint32_t arity{0};
     bool has_rest{false};
     void* callable{nullptr};
+    /**
+     * The host's own copy of the callable, when it made one as the sidecar
+     * registered it (see EtaNativeApiV1::copies_callables_on_register);
+     * `callable` then points at it, so it stays valid however long the
+     * sidecar keeps its own.
+     */
+    std::shared_ptr<const void> owned_callable;
 };
 
 /**

@@ -275,4 +275,26 @@ namespace eta::runtime::nanbox {
    constexpr LispVal True  = ops::box(Tag::Nil, 1);
    constexpr LispVal False = ops::box(Tag::Nil, 2);
 
+   /**
+    * A builtin's global slot whose Primitive object has not been made yet.
+    * A spawned actor's VM starts with these in its builtin slots and makes
+    * each Primitive on first load (VM::LoadGlobal), so an actor pays only for
+    * the builtins it uses. Never a user-visible value: every read of a global
+    * goes through the VM, which replaces it.
+    */
+   constexpr std::uint64_t LAZY_BUILTIN_PAYLOAD_BASE = 1ull << 32;
+
+   constexpr LispVal make_lazy_builtin(const std::uint32_t slot) {
+       return ops::box(Tag::Nil, LAZY_BUILTIN_PAYLOAD_BASE + slot);
+   }
+
+   constexpr bool is_lazy_builtin(const LispVal value) {
+       return ops::is_boxed(value) && ops::tag(value) == Tag::Nil
+           && ops::payload(value) >= LAZY_BUILTIN_PAYLOAD_BASE;
+   }
+
+   constexpr std::uint32_t lazy_builtin_slot(const LispVal value) {
+       return static_cast<std::uint32_t>(ops::payload(value) - LAZY_BUILTIN_PAYLOAD_BASE);
+   }
+
 }

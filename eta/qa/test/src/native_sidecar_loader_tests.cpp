@@ -9,12 +9,16 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "eta/native/extension_registry.h"
 #include "eta/native/runtime_binding.h"
 #include "eta/native/sidecar_loader.h"
 #include "eta/runtime/memory/heap.h"
+#include "eta/runtime/memory/intern_table.h"
+#include "eta/runtime/types/primitive.h"
+#include "eta/runtime/vm/vm.h"
 
 namespace fs = std::filesystem;
 
@@ -560,6 +564,167 @@ BOOST_AUTO_TEST_CASE(sidecar_loader_native_object_alloc_accepts_trace_vtable) {
 
     const auto* extension = registry.find_extension("eta.native.trace.sidecar");
     BOOST_REQUIRE(extension != nullptr);
+}
+
+/**
+ * The host copies each callable as the sidecar registers it, so the sidecar
+ * keeps nothing per runtime: a runtime's functions still work after the
+ * sidecar has been bound again for others.
+ */
+BOOST_AUTO_TEST_CASE(sidecar_loader_owns_callables_copied_at_registration) {
+    using eta::runtime::memory::heap::Heap;
+    using eta::runtime::memory::intern::InternTable;
+    using eta::runtime::types::PrimitiveFunc;
+    using eta::runtime::vm::VM;
+
+    const auto fixture = sidecar_fixture_path();
+    BOOST_REQUIRE_MESSAGE(fs::is_regular_file(fixture),
+                          "missing sidecar fixture binary: " + fixture.string());
+
+    struct Runtime {
+        Heap heap{1ull << 22};
+        InternTable intern;
+        VM vm{heap, intern};
+        eta::native::SidecarRuntimeBindingV1 binding{};
+        Runtime() {
+            binding.heap = &heap;
+            binding.intern_table = &intern;
+            binding.vm = &vm;
+        }
+    };
+    Runtime main_rt;
+    Runtime actor_a;
+    Runtime actor_b;
+
+    eta::native::ExtensionRegistry registry;
+    eta::native::SidecarLoader loader(registry);
+    loader.set_runtime_context(&main_rt.binding);
+
+    eta::native::ResolvedNativeSidecar sidecar;
+    sidecar.spec.package_name = "eta.log.sidecar";
+    sidecar.spec.artifact_relpath = fixture.filename();
+    sidecar.spec.entrypoint = "eta_register_log_extension_v1";
+    sidecar.package_root = fixture.parent_path();
+    sidecar.artifact_path = fixture;
+    BOOST_REQUIRE(loader.load(sidecar).has_value());
+
+    auto symbols_a = loader.bind_extension("eta.log.sidecar", &actor_a.binding);
+    BOOST_REQUIRE(symbols_a.has_value());
+    /// Binding again for another runtime: the sidecar keeps nothing from the first.
+    auto symbols_b = loader.bind_extension("eta.log.sidecar", &actor_b.binding);
+    BOOST_REQUIRE(symbols_b.has_value());
+
+    const auto find = [](const std::vector<eta::native::ExtensionSymbolDescriptor>& symbols,
+                         std::string_view name) -> const eta::native::ExtensionSymbolDescriptor* {
+        for (const auto& symbol : symbols) {
+            if (symbol.name == name) return &symbol;
+        }
+        return nullptr;
+    };
+    for (const auto& symbol : *symbols_a) {
+        BOOST_TEST_CONTEXT(symbol.name) {
+            BOOST_TEST(symbol.owned_callable != nullptr);
+            BOOST_TEST(symbol.callable == symbol.owned_callable.get());
+        }
+    }
+
+    const auto* logger_a = find(*symbols_a, "%log-default-logger");
+    BOOST_REQUIRE(logger_a != nullptr);
+    const auto a_before = actor_a.heap.total_bytes();
+    const auto b_before = actor_b.heap.total_bytes();
+    auto made = (*static_cast<const PrimitiveFunc*>(logger_a->callable))({});
+    BOOST_REQUIRE(made.has_value());
+    /// Still bound to actor A's runtime, not the last one bound.
+    BOOST_TEST(actor_a.heap.total_bytes() > a_before);
+    BOOST_TEST(actor_b.heap.total_bytes() == b_before);
+}
+
+/**
+ * The http sidecar binds each runtime to its own state: binding it for a
+ * second runtime must not move the first runtime's primitives onto the
+ * second's heap. Skipped when the http package has not been built here.
+ */
+BOOST_AUTO_TEST_CASE(http_sidecar_keeps_each_runtime_on_its_own_heap) {
+    using eta::runtime::memory::heap::Heap;
+    using eta::runtime::memory::intern::InternTable;
+    using eta::runtime::types::PrimitiveFunc;
+    using eta::runtime::vm::VM;
+
+#if defined(_WIN32)
+    const fs::path http_dll = fs::path(ETA_STDLIB_DIR).parent_path()
+        / "packages" / "net" / "native" / "http" / "libs" / "amd64" / "eta_http.dll";
+#elif defined(__APPLE__)
+    const fs::path http_dll;
+#else
+    const fs::path http_dll = fs::path(ETA_STDLIB_DIR).parent_path()
+        / "packages" / "net" / "native" / "http" / "libs" / "amd64" / "libeta_http.so";
+#endif
+    if (http_dll.empty() || !fs::is_regular_file(http_dll)) {
+        BOOST_TEST_MESSAGE("http sidecar not built here; skipped");
+        return;
+    }
+
+    struct Runtime {
+        Heap heap{1ull << 22};
+        InternTable intern;
+        VM vm{heap, intern};
+        eta::native::SidecarRuntimeBindingV1 binding{};
+        Runtime() {
+            binding.heap = &heap;
+            binding.intern_table = &intern;
+            binding.vm = &vm;
+        }
+    };
+    /// Declared before the runtimes, so the library outlives their heaps'
+    /// native objects (their finalizers are its code).
+    eta::native::ExtensionRegistry registry;
+    eta::native::SidecarLoader loader(registry);
+    Runtime main_rt;
+    Runtime actor;
+    loader.set_runtime_context(&main_rt.binding);
+
+    eta::native::ResolvedNativeSidecar sidecar;
+    sidecar.spec.package_name = "eta-http";
+    sidecar.spec.artifact_relpath = http_dll.filename();
+    sidecar.spec.entrypoint = "eta_register_http_extension_v1";
+    sidecar.package_root = http_dll.parent_path();
+    sidecar.artifact_path = http_dll;
+    const auto loaded = loader.load(sidecar);
+    BOOST_REQUIRE_MESSAGE(loaded.has_value(), "http sidecar failed to load");
+
+    const auto* extension = registry.find_extension("eta.http.sidecar");
+    BOOST_REQUIRE(extension != nullptr);
+    const PrimitiveFunc* main_session_new = nullptr;
+    for (const auto& symbol : extension->symbols) {
+        if (symbol.name == "http/session-new") {
+            main_session_new = static_cast<const PrimitiveFunc*>(symbol.callable);
+        }
+    }
+    BOOST_REQUIRE(main_session_new != nullptr);
+
+    /// A spawned actor binds the sidecar after the main runtime.
+    auto actor_symbols = loader.bind_extension("eta.http.sidecar", &actor.binding);
+    BOOST_REQUIRE(actor_symbols.has_value());
+    const PrimitiveFunc* actor_session_new = nullptr;
+    for (const auto& symbol : *actor_symbols) {
+        if (symbol.name == "http/session-new") {
+            actor_session_new = static_cast<const PrimitiveFunc*>(symbol.callable);
+        }
+    }
+    BOOST_REQUIRE(actor_session_new != nullptr);
+
+    const auto main_before = main_rt.heap.total_bytes();
+    const auto actor_before = actor.heap.total_bytes();
+    auto main_session = (*main_session_new)({});
+    BOOST_REQUIRE(main_session.has_value());
+    BOOST_TEST(main_rt.heap.total_bytes() > main_before);
+    BOOST_TEST(actor.heap.total_bytes() == actor_before);
+
+    const auto main_mid = main_rt.heap.total_bytes();
+    auto actor_session = (*actor_session_new)({});
+    BOOST_REQUIRE(actor_session.has_value());
+    BOOST_TEST(actor.heap.total_bytes() > actor_before);
+    BOOST_TEST(main_rt.heap.total_bytes() == main_mid);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <memory>
 #include <optional>
+#include <span>
 #include <ostream>
 #include <functional>
 #include <unordered_map>
@@ -225,7 +226,19 @@ namespace eta::runtime::memory::heap {
             bool active_{true};
         };
 
-        explicit Heap(size_t max_heap_soft_limit);
+        /// Cons cells a heap starts with; the pool doubles when it runs out.
+        constexpr static std::size_t DEFAULT_INITIAL_CONS_CAPACITY = 8192;
+
+        /**
+         * `initial_cons_capacity`: cons slots allocated (and linked) up front.
+         * `shard_count`: object-map shards (a power of two), to spread
+         * contention between threads; each one costs ~8 KiB even when empty
+         * (the concurrent map's lock array).
+         * A heap that only its actor uses wants small values of both.
+         */
+        explicit Heap(size_t max_heap_soft_limit,
+                      size_t initial_cons_capacity = DEFAULT_INITIAL_CONS_CAPACITY,
+                      size_t shard_count = NUM_SHARDS);
         ~Heap();
 
         Heap(const Heap&) = delete;
@@ -496,10 +509,12 @@ namespace eta::runtime::memory::heap {
         };
 
         static uint64_t split_mix_64(uint64_t x) noexcept;
-        static size_t select_shard(ObjectId id) noexcept;
+        size_t select_shard(ObjectId id) const noexcept;
 
         size_t max_heap_soft_limit_;
-        std::array<Shard, NUM_SHARDS> shards;
+        size_t shard_mask_;
+        std::unique_ptr<Shard[]> shard_storage_;
+        std::span<Shard> shards;
         std::atomic<ObjectId> next_id{ 1 };
         std::unique_ptr<ConsPool> cons_pool_;
         std::vector<LispVal> external_roots_;

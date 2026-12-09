@@ -6,6 +6,7 @@
  *        sleep, UTC/local calendar breakdown, and ISO-8601 formatting.
  */
 
+#include "eta/runtime/primitive_runtime.h"
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -268,50 +269,62 @@ inline void register_time_primitives(
     InternTable& intern_table,
     [[maybe_unused]] vm::VM* vm = nullptr)
 {
-    env.register_builtin("%time-now-ms", 0, false, [&heap](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    const auto rt = PrimitiveRuntime::for_registration(heap, intern_table, vm);
+    env.register_builtin("%time-now-ms", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const auto now = std::chrono::system_clock::now().time_since_epoch();
         const auto count = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
         return make_fixnum(heap, static_cast<std::int64_t>(count));
     });
 
-    env.register_builtin("%time-now-us", 0, false, [&heap](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%time-now-us", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const auto now = std::chrono::system_clock::now().time_since_epoch();
         const auto count = std::chrono::duration_cast<std::chrono::microseconds>(now).count();
         return make_fixnum(heap, static_cast<std::int64_t>(count));
     });
 
-    env.register_builtin("%time-now-ns", 0, false, [&heap](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%time-now-ns", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const auto now = std::chrono::system_clock::now().time_since_epoch();
         const auto count = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
         return make_fixnum(heap, static_cast<std::int64_t>(count));
     });
 
-    env.register_builtin("%time-monotonic-ms", 0, false, [&heap](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%time-monotonic-ms", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const auto now = std::chrono::steady_clock::now().time_since_epoch();
         const auto count = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
         return make_fixnum(heap, static_cast<std::int64_t>(count));
     });
 
-    env.register_builtin("%time-sleep-ms", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%time-sleep-ms", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto ms = require_integer_arg(heap, args[0], "%time-sleep-ms", true);
         if (!ms) return std::unexpected(ms.error());
         std::this_thread::sleep_for(std::chrono::milliseconds(*ms));
         return Nil;
     });
 
-    env.register_builtin("%time-utc-parts", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%time-utc-parts", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto epoch_ms = require_integer_arg(heap, args[0], "%time-utc-parts");
         if (!epoch_ms) return std::unexpected(epoch_ms.error());
         return make_parts(heap, intern_table, *epoch_ms, false, "%time-utc-parts");
     });
 
-    env.register_builtin("%time-local-parts", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%time-local-parts", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto epoch_ms = require_integer_arg(heap, args[0], "%time-local-parts");
         if (!epoch_ms) return std::unexpected(epoch_ms.error());
         return make_parts(heap, intern_table, *epoch_ms, true, "%time-local-parts");
     });
 
-    env.register_builtin("%time-format-iso8601-utc", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%time-format-iso8601-utc", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto epoch_ms = require_integer_arg(heap, args[0], "%time-format-iso8601-utc");
         if (!epoch_ms) return std::unexpected(epoch_ms.error());
 
@@ -325,7 +338,9 @@ inline void register_time_primitives(
         return make_string(heap, intern_table, format_iso_date_time(tm_parts) + "Z");
     });
 
-    env.register_builtin("%time-format-iso8601-local", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%time-format-iso8601-local", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto epoch_ms = require_integer_arg(heap, args[0], "%time-format-iso8601-local");
         if (!epoch_ms) return std::unexpected(epoch_ms.error());
 

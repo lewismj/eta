@@ -50,6 +50,22 @@ std::expected<void, runtime::error::RuntimeError> RuntimePrimitiveInstaller::ins
     return {};
 }
 
+std::expected<void, runtime::error::RuntimeError> RuntimePrimitiveInstaller::install_lazy_into(
+    std::vector<runtime::nanbox::LispVal>& globals,
+    std::size_t total_globals) {
+    if (globals.size() < total_globals) {
+        globals.resize(total_globals, runtime::nanbox::Nil);
+    }
+    for (std::size_t i = 0; i < builtins_.specs().size(); ++i) {
+        globals[i] = runtime::nanbox::make_lazy_builtin(static_cast<std::uint32_t>(i));
+    }
+    auto extension_install = extensions_.install(
+        heap_, globals, total_globals, builtins_.specs().size());
+    if (!extension_install) return std::unexpected(extension_install.error());
+    installed_ = true;
+    return {};
+}
+
 void RuntimePrimitiveInstaller::record_names(
     std::unordered_map<uint32_t, std::string>& global_names) const {
     std::size_t slot = 0;

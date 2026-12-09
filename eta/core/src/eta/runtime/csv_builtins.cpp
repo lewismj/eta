@@ -1,3 +1,4 @@
+#include "eta/runtime/primitive_runtime.h"
 #include "eta/runtime/csv_builtins.h"
 
 #include <charconv>
@@ -960,8 +961,11 @@ std::expected<void, RuntimeError> write_cells(
 void register_csv_builtins(BuiltinEnvironment& env,
                            Heap& heap,
                            InternTable& intern_table) {
+    const auto rt = PrimitiveRuntime::for_registration(heap, intern_table, nullptr);
     env.register_builtin("%csv-open-reader", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto path = require_string(intern_table, args[0], "%csv-open-reader", "first argument");
             if (!path) return std::unexpected(path.error());
 
@@ -998,7 +1002,9 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-reader-from-string", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto input = require_string(intern_table, args[0], "%csv-reader-from-string", "first argument");
             if (!input) return std::unexpected(input.error());
 
@@ -1036,14 +1042,17 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-columns", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto reader = require_csv_reader(heap, args[0], "%csv-columns");
             if (!reader) return std::unexpected(reader.error());
             return make_vector(heap, (*reader)->column_symbols);
         });
 
     env.register_builtin("%csv-read-row", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto reader = require_csv_reader(heap, args[0], "%csv-read-row");
             if (!reader) return std::unexpected(reader.error());
 
@@ -1061,7 +1070,9 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-read-record", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto reader = require_csv_reader(heap, args[0], "%csv-read-record");
             if (!reader) return std::unexpected(reader.error());
 
@@ -1089,7 +1100,9 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-read-typed-row", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto reader = require_csv_reader(heap, args[0], "%csv-read-typed-row");
             if (!reader) return std::unexpected(reader.error());
 
@@ -1115,7 +1128,8 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-close", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             if (ops::is_boxed(args[0]) && ops::tag(args[0]) == Tag::HeapObject) {
                 const auto id = ops::payload(args[0]);
                 if (auto* reader = heap.try_get_as<ObjectKind::CsvReader, types::CsvReader>(id)) {
@@ -1131,7 +1145,9 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-open-writer", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto path = require_string(intern_table, args[0], "%csv-open-writer", "first argument");
             if (!path) return std::unexpected(path.error());
 
@@ -1165,7 +1181,9 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-write-row", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto writer = require_csv_writer(heap, args[0], "%csv-write-row");
             if (!writer) return std::unexpected(writer.error());
 
@@ -1190,7 +1208,9 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-write-record", 3, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto writer = require_csv_writer(heap, args[0], "%csv-write-record");
             if (!writer) return std::unexpected(writer.error());
 
@@ -1224,7 +1244,8 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-flush", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto writer = require_csv_writer(heap, args[0], "%csv-flush");
             if (!writer) return std::unexpected(writer.error());
 
@@ -1239,7 +1260,9 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%fact-table-load-csv", 2, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto path = require_string(intern_table, args[0], "%fact-table-load-csv", "first argument");
             if (!path) return std::unexpected(path.error());
 
@@ -1346,7 +1369,9 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%fact-table-save-csv", 3, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto table = require_fact_table(heap, args[0], "%fact-table-save-csv");
             if (!table) return std::unexpected(table.error());
 
@@ -1419,7 +1444,8 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-reader?", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
                 return False;
             }
@@ -1429,7 +1455,8 @@ void register_csv_builtins(BuiltinEnvironment& env,
         });
 
     env.register_builtin("%csv-writer?", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject) {
                 return False;
             }

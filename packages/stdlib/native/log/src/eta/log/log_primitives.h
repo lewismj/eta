@@ -1,5 +1,6 @@
 #pragma once
 
+#include "eta/runtime/primitive_runtime.h"
 #include <cstddef>
 #include <cctype>
 #include <cstdint>
@@ -297,9 +298,12 @@ inline void register_log_primitives(
     Heap& heap,
     InternTable& intern,
     eta::runtime::vm::VM* vm = nullptr) {
+    const auto rt = eta::runtime::PrimitiveRuntime::for_registration(heap, intern, vm);
 
     env.register_builtin("%log-make-stdout-sink", 2, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto color = require_bool(args[0], "%log-make-stdout-sink", "first argument");
             if (!color) return std::unexpected(color.error());
 
@@ -330,7 +334,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-make-file-sink", 2, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto path = require_string(intern, args[0], "%log-make-file-sink", "first argument");
             if (!path) return std::unexpected(path.error());
             auto truncate = require_bool(args[1], "%log-make-file-sink", "second argument");
@@ -347,7 +353,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-make-rotating-sink", 3, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto path = require_string(intern, args[0], "%log-make-rotating-sink", "first argument");
             if (!path) return std::unexpected(path.error());
             auto max_size = require_size(heap, args[1], "%log-make-rotating-sink", "second argument");
@@ -370,7 +378,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-make-daily-sink", 4, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto path = require_string(intern, args[0], "%log-make-daily-sink", "first argument");
             if (!path) return std::unexpected(path.error());
             auto hour = require_size(heap, args[1], "%log-make-daily-sink", "second argument");
@@ -399,7 +409,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-make-port-sink", 1, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             auto port_obj = require_output_port(heap, args[0], "%log-make-port-sink");
             if (!port_obj) return std::unexpected(port_obj.error());
             (void)port_obj;
@@ -411,7 +423,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-make-current-error-sink", 0, false,
-        [&heap, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return internal_error("%log-make-current-error-sink: VM is not available");
             auto state = std::make_shared<SinkState>();
             state->sink = std::make_shared<EtaPortSink>(heap, vm, Nil, true);
@@ -421,7 +435,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-make-logger", 2, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto name = require_string(intern, args[0], "%log-make-logger", "first argument");
             if (!name) return std::unexpected(name.error());
             auto bundle = collect_sinks(heap, args[1], "%log-make-logger");
@@ -437,7 +453,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-get-logger", 1, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto name = require_string(intern, args[0], "%log-get-logger", "first argument");
             if (!name) return std::unexpected(name.error());
 
@@ -455,7 +473,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-default-logger", 0, false,
-        [&heap, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return internal_error("%log-default-logger: VM is not available");
             auto state = global_log_state().default_logger_for(*vm);
             if (!state) {
@@ -472,7 +492,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-set-default!", 1, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return internal_error("%log-set-default!: VM is not available");
             auto logger_obj = require_log_logger(heap, args[0], "%log-set-default!");
             if (!logger_obj) return std::unexpected(logger_obj.error());
@@ -483,7 +505,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-set-level!", 2, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto logger_obj = require_log_logger(heap, args[0], "%log-set-level!");
             if (!logger_obj) return std::unexpected(logger_obj.error());
             auto state = logger_state_from_obj(*logger_obj, "%log-set-level!");
@@ -495,7 +519,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-level", 1, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto logger_obj = require_log_logger(heap, args[0], "%log-level");
             if (!logger_obj) return std::unexpected(logger_obj.error());
             auto state = logger_state_from_obj(*logger_obj, "%log-level");
@@ -504,7 +530,8 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-set-global-level!", 1, false,
-        [&intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto level = parse_level(intern, args[0], "%log-set-global-level!", "first argument");
             if (!level) return std::unexpected(level.error());
             spdlog::set_level(*level);
@@ -512,7 +539,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-set-pattern!", 2, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto logger_obj = require_log_logger(heap, args[0], "%log-set-pattern!");
             if (!logger_obj) return std::unexpected(logger_obj.error());
             auto state = logger_state_from_obj(*logger_obj, "%log-set-pattern!");
@@ -528,7 +557,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-set-formatter!", 2, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto logger_obj = require_log_logger(heap, args[0], "%log-set-formatter!");
             if (!logger_obj) return std::unexpected(logger_obj.error());
             auto state = logger_state_from_obj(*logger_obj, "%log-set-formatter!");
@@ -547,7 +578,8 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-flush!", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto logger_obj = require_log_logger(heap, args[0], "%log-flush!");
             if (!logger_obj) return std::unexpected(logger_obj.error());
             auto state = logger_state_from_obj(*logger_obj, "%log-flush!");
@@ -557,7 +589,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-flush-on!", 2, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto logger_obj = require_log_logger(heap, args[0], "%log-flush-on!");
             if (!logger_obj) return std::unexpected(logger_obj.error());
             auto state = logger_state_from_obj(*logger_obj, "%log-flush-on!");
@@ -569,7 +603,9 @@ inline void register_log_primitives(
         });
 
     env.register_builtin("%log-emit", 4, false,
-        [&heap, &intern](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern = rt.intern_table();
             auto logger_obj = require_log_logger(heap, args[0], "%log-emit");
             if (!logger_obj) return std::unexpected(logger_obj.error());
             auto state = logger_state_from_obj(*logger_obj, "%log-emit");

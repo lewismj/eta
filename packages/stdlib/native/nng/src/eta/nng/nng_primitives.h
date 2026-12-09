@@ -393,6 +393,11 @@ inline std::expected<ProcessManager::SerializedClosure, RuntimeError> build_seri
             }
 
             const auto gv = vm_globals[slot];
+            /**
+             * A builtin this runtime has not used yet: the receiving runtime
+             * has the same builtin in the same slot, so there is nothing to send.
+             */
+            if (nanbox::is_lazy_builtin(gv)) continue;
             if (auto hit = find_cross_vm_ad_value(gv, heap, "global[" + std::to_string(slot) + "]")) {
                 return cross_vm_ref_error("spawn-thread", *hit);
             }

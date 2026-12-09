@@ -6,6 +6,7 @@
  *        process arguments, process control, and filesystem metadata.
  */
 
+#include "eta/runtime/primitive_runtime.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -320,9 +321,12 @@ inline void register_os_primitives(
     [[maybe_unused]] vm::VM& vm,
     std::span<const std::string> command_line_arguments = {})
 {
+    const auto rt = PrimitiveRuntime::for_registration(heap, intern_table, &vm);
     const std::vector<std::string> cli_args(command_line_arguments.begin(), command_line_arguments.end());
 
-    env.register_builtin("getenv", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("getenv", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto key = require_string_arg(intern_table, args[0], "getenv", "name");
         if (!key) return std::unexpected(key.error());
         const char* value = std::getenv(key->c_str());
@@ -330,7 +334,8 @@ inline void register_os_primitives(
         return make_string(heap, intern_table, value);
     });
 
-    env.register_builtin("setenv!", 2, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("setenv!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto key = require_string_arg(intern_table, args[0], "setenv!", "name");
         if (!key) return std::unexpected(key.error());
         auto value = require_string_arg(intern_table, args[1], "setenv!", "value");
@@ -348,7 +353,8 @@ inline void register_os_primitives(
         return Nil;
     });
 
-    env.register_builtin("unsetenv!", 1, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("unsetenv!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto key = require_string_arg(intern_table, args[0], "unsetenv!", "name");
         if (!key) return std::unexpected(key.error());
 
@@ -364,17 +370,22 @@ inline void register_os_primitives(
         return Nil;
     });
 
-    env.register_builtin("environment-variables", 0, false, [&heap, &intern_table](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("environment-variables", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto vars = collect_environment_variables();
         if (!vars) return std::unexpected(vars.error());
         return build_string_alist(heap, intern_table, *vars);
     });
 
-    env.register_builtin("command-line-arguments", 0, false, [&heap, &intern_table, cli_args](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("command-line-arguments", 0, false, [rt, cli_args](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         return build_string_list(heap, intern_table, cli_args);
     });
 
-    env.register_builtin("exit", 0, true, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("exit", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         int code = 0;
         if (!args.empty()) {
             auto decoded = decode_exit_code(heap, args[0]);
@@ -384,14 +395,17 @@ inline void register_os_primitives(
         std::exit(code);
     });
 
-    env.register_builtin("current-directory", 0, false, [&heap, &intern_table](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("current-directory", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         std::error_code ec;
         auto cwd = fs::current_path(ec);
         if (ec) return std::unexpected(os_type_error("current-directory: failed to query current directory"));
         return make_string(heap, intern_table, cwd.make_preferred().string());
     });
 
-    env.register_builtin("change-directory!", 1, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("change-directory!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "change-directory!");
         if (!path) return std::unexpected(path.error());
         std::error_code ec;
@@ -400,7 +414,8 @@ inline void register_os_primitives(
         return Nil;
     });
 
-    env.register_builtin("file-exists?", 1, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("file-exists?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "file-exists?");
         if (!path) return std::unexpected(path.error());
         std::error_code ec;
@@ -409,7 +424,8 @@ inline void register_os_primitives(
         return bool_to_lisp(exists);
     });
 
-    env.register_builtin("directory?", 1, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("directory?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "directory?");
         if (!path) return std::unexpected(path.error());
         std::error_code ec;
@@ -418,7 +434,8 @@ inline void register_os_primitives(
         return bool_to_lisp(is_dir);
     });
 
-    env.register_builtin("delete-file", 1, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("delete-file", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "delete-file");
         if (!path) return std::unexpected(path.error());
         std::error_code ec;
@@ -433,7 +450,8 @@ inline void register_os_primitives(
         return Nil;
     });
 
-    env.register_builtin("make-directory", 1, false, [&intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("make-directory", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "make-directory");
         if (!path) return std::unexpected(path.error());
         std::error_code ec;
@@ -443,7 +461,9 @@ inline void register_os_primitives(
         return std::unexpected(os_type_error("make-directory: target exists and is not a directory"));
     });
 
-    env.register_builtin("list-directory", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("list-directory", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "list-directory");
         if (!path) return std::unexpected(path.error());
         std::error_code ec;
@@ -462,7 +482,9 @@ inline void register_os_primitives(
         return build_string_list(heap, intern_table, entries);
     });
 
-    env.register_builtin("path-join", 1, true, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("path-join", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto first = require_path_arg(intern_table, args[0], "path-join");
         if (!first) return std::unexpected(first.error());
         fs::path out = *first;
@@ -474,7 +496,9 @@ inline void register_os_primitives(
         return make_string(heap, intern_table, out.make_preferred().string());
     });
 
-    env.register_builtin("path-split", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("path-split", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "path-split");
         if (!path) return std::unexpected(path.error());
 
@@ -490,26 +514,34 @@ inline void register_os_primitives(
         return build_string_list(heap, intern_table, parts);
     });
 
-    env.register_builtin("path-normalize", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("path-normalize", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "path-normalize");
         if (!path) return std::unexpected(path.error());
         auto normalized = path->lexically_normal().make_preferred().string();
         return make_string(heap, intern_table, normalized);
     });
 
-    env.register_builtin("temp-file", 0, false, [&heap, &intern_table](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("temp-file", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = create_temp_file_path();
         if (!path) return std::unexpected(path.error());
         return make_string(heap, intern_table, path->make_preferred().string());
     });
 
-    env.register_builtin("temp-directory", 0, false, [&heap, &intern_table](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("temp-directory", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = create_temp_directory_path();
         if (!path) return std::unexpected(path.error());
         return make_string(heap, intern_table, path->make_preferred().string());
     });
 
-    env.register_builtin("file-modification-time", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("file-modification-time", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "file-modification-time");
         if (!path) return std::unexpected(path.error());
         std::error_code ec;
@@ -518,7 +550,9 @@ inline void register_os_primitives(
         return make_fixnum(heap, file_time_to_epoch_ms(stamp));
     });
 
-    env.register_builtin("file-size", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("file-size", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "file-size");
         if (!path) return std::unexpected(path.error());
         std::error_code ec;
@@ -527,7 +561,9 @@ inline void register_os_primitives(
         return make_fixnum(heap, static_cast<std::int64_t>(size));
     });
 
-    env.register_builtin("%module-source-path", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%module-source-path", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         const LispVal value = args[0];
         if (!ops::is_boxed(value) || (ops::tag(value) != Tag::Symbol && ops::tag(value) != Tag::String)) {
             return std::unexpected(os_type_error("module-source-path: module name must be a symbol or string"));
@@ -542,14 +578,18 @@ inline void register_os_primitives(
     });
 
     /// (%sha256-string text): lowercase hex SHA-256 of the UTF-8 bytes of text.
-    env.register_builtin("%sha256-string", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%sha256-string", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto text = require_string_arg(intern_table, args[0], "sha256-string", "text");
         if (!text) return std::unexpected(text.error());
         return make_string(heap, intern_table, util::sha256::hex_of_bytes(*text));
     });
 
     /// (%sha256-file path): lowercase hex SHA-256 of a file's bytes, #f if unreadable.
-    env.register_builtin("%sha256-file", 1, false, [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%sha256-file", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto path = require_path_arg(intern_table, args[0], "sha256-file");
         if (!path) return std::unexpected(path.error());
         auto digest = util::sha256::hex_of_file(*path);
@@ -558,7 +598,9 @@ inline void register_os_primitives(
     });
 
     /// (%eta-version): the release this runtime was built from.
-    env.register_builtin("%eta-version", 0, false, [&heap, &intern_table](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("%eta-version", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
         return make_string(heap, intern_table, std::string(eta_runtime_version()));
     });
 }

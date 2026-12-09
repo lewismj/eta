@@ -4,6 +4,7 @@
 #include "eta/runtime/builtin_env.h"
 #include "eta/runtime/error.h"
 #include "eta/runtime/nanbox.h"
+#include "eta/runtime/primitive_runtime.h"
 #include "eta/runtime/types/types.h"
 #include "eta/log/log_primitives.h"
 #include "eta/nng/nng_primitives.h"
@@ -11,6 +12,7 @@
 #include "eta/torch/torch_primitives.h"
 #include "eta/ui/ui_primitives.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -50,12 +52,40 @@ PrimitiveBatches g_ui_primitive_batches;
 
 void fill_extension_info(EtaExtensionInfoV1* out_info,
                          const char* abi,
-                         const char* extension_id) {
+                         const char* extension_id,
+                         const bool shared = false) {
     if (out_info == nullptr) return;
-    out_info->struct_size = sizeof(EtaExtensionInfoV1);
+    /// An older host's info has no capabilities: do not write past it.
+    const bool host_has_capabilities = ETA_EXTENSION_INFO_V1_HAS_FIELD(out_info, capabilities);
+    out_info->struct_size = host_has_capabilities
+        ? static_cast<std::uint32_t>(sizeof(EtaExtensionInfoV1))
+        : static_cast<std::uint32_t>(offsetof(EtaExtensionInfoV1, capabilities));
     out_info->abi_id = abi;
     out_info->extension_id = extension_id;
     out_info->extension_version = "0.1.0";
+    if (host_has_capabilities) {
+        out_info->capabilities = shared ? ETA_EXTENSION_CAP_SHARED_RUNTIME : 0u;
+    }
+}
+
+/// The host asks for primitives shared by all its runtimes (sdk.h).
+[[nodiscard]] bool shared_runtime_requested(const EtaNativeApiV1* api) {
+    return ETA_NATIVE_API_V1_HAS_FIELD(api, current_runtime_vm)
+        && api->shared_runtime != 0
+        && api->current_runtime_vm != nullptr;
+}
+
+/**
+ * Run a registration either as usual (primitives bound to the binding's
+ * runtime) or, when shared, in dynamic mode: each primitive then works on the
+ * host VM current on the calling thread, which this module learns from the host.
+ */
+template <typename RegisterFn>
+int register_maybe_shared(const EtaNativeApiV1* api, const bool shared, RegisterFn&& register_fn) {
+    if (!shared) return register_fn();
+    eta::runtime::PrimitiveRuntime::set_current_vm_source(api->current_runtime_vm);
+    eta::runtime::PrimitiveRuntime::DynamicRegistrationScope dynamic_registration;
+    return register_fn();
 }
 
 template <typename Predicate>
@@ -151,7 +181,7 @@ int register_bound_symbol_set(const EtaNativeApiV1* api,
         primitive.name = spec.name;
         primitive.arity = spec.arity;
         primitive.has_rest = static_cast<std::uint8_t>(spec.has_rest ? 1u : 0u);
-        primitive.func = std::make_unique<PrimitiveFunc>(spec.func);
+        primitive.func = std::make_unique<PrimitiveFunc>(spec.func.get());
         batch->push_back(std::move(primitive));
     }
 
@@ -165,6 +195,13 @@ int register_bound_symbol_set(const EtaNativeApiV1* api,
         if (status != ETA_NATIVE_STATUS_OK) return status;
     }
 
+    if (ETA_NATIVE_API_V1_HAS_FIELD(api, copies_callables_on_register)
+        && api->copies_callables_on_register != 0) {
+        /// The host has its own copies: keep nothing (`batch` is freed here).
+        batches.erase(api->runtime_context);
+        return ETA_NATIVE_STATUS_OK;
+    }
+    /// An older host copies after this returns: keep the batch until rebound.
     batches[api->runtime_context] = std::move(batch);
     return ETA_NATIVE_STATUS_OK;
 }
@@ -256,32 +293,35 @@ int register_ui_bound_symbols(const EtaNativeApiV1* api,
 
 extern "C" ETA_NATIVE_EXPORT int eta_register_log_extension_v1(const EtaNativeApiV1* api,
                                                                EtaExtensionInfoV1* out_info) {
-    fill_extension_info(out_info, ETA_NATIVE_ABI_ID_V1, "eta.log.sidecar");
     const auto* binding = runtime_binding_or_null(api);
+    const bool shared = binding != nullptr && shared_runtime_requested(api);
+    fill_extension_info(out_info, ETA_NATIVE_ABI_ID_V1, "eta.log.sidecar", shared);
     if (binding == nullptr) {
         return register_builtin_symbol_metadata(api, is_log_primitive_name);
     }
-    return register_log_bound_symbols(api, *binding);
+    return register_maybe_shared(api, shared, [&] { return register_log_bound_symbols(api, *binding); });
 }
 
 extern "C" ETA_NATIVE_EXPORT int eta_register_stats_extension_v1(const EtaNativeApiV1* api,
                                                                  EtaExtensionInfoV1* out_info) {
-    fill_extension_info(out_info, ETA_NATIVE_ABI_ID_V1, "eta.stats.sidecar");
     const auto* binding = runtime_binding_or_null(api);
+    const bool shared = binding != nullptr && shared_runtime_requested(api);
+    fill_extension_info(out_info, ETA_NATIVE_ABI_ID_V1, "eta.stats.sidecar", shared);
     if (binding == nullptr) {
         return register_builtin_symbol_metadata(api, is_stats_primitive_name);
     }
-    return register_stats_bound_symbols(api, *binding);
+    return register_maybe_shared(api, shared, [&] { return register_stats_bound_symbols(api, *binding); });
 }
 
 extern "C" ETA_NATIVE_EXPORT int eta_register_torch_extension_v1(const EtaNativeApiV1* api,
                                                                  EtaExtensionInfoV1* out_info) {
-    fill_extension_info(out_info, ETA_NATIVE_ABI_ID_V1, "eta.torch.sidecar");
     const auto* binding = runtime_binding_or_null(api);
+    const bool shared = binding != nullptr && shared_runtime_requested(api);
+    fill_extension_info(out_info, ETA_NATIVE_ABI_ID_V1, "eta.torch.sidecar", shared);
     if (binding == nullptr) {
         return register_builtin_symbol_metadata(api, is_torch_primitive_name);
     }
-    return register_torch_bound_symbols(api, *binding);
+    return register_maybe_shared(api, shared, [&] { return register_torch_bound_symbols(api, *binding); });
 }
 
 extern "C" ETA_NATIVE_EXPORT int eta_register_nng_extension_v1(const EtaNativeApiV1* api,
@@ -296,10 +336,11 @@ extern "C" ETA_NATIVE_EXPORT int eta_register_nng_extension_v1(const EtaNativeAp
 
 extern "C" ETA_NATIVE_EXPORT int eta_register_ui_extension_v1(const EtaNativeApiV1* api,
                                                               EtaExtensionInfoV1* out_info) {
-    fill_extension_info(out_info, ETA_NATIVE_ABI_ID_V1, "eta.ui.sidecar");
     const auto* binding = runtime_binding_or_null(api);
+    const bool shared = binding != nullptr && shared_runtime_requested(api);
+    fill_extension_info(out_info, ETA_NATIVE_ABI_ID_V1, "eta.ui.sidecar", shared);
     if (binding == nullptr) {
         return register_builtin_symbol_metadata(api, is_ui_primitive_name);
     }
-    return register_ui_bound_symbols(api, *binding);
+    return register_maybe_shared(api, shared, [&] { return register_ui_bound_symbols(api, *binding); });
 }

@@ -30,6 +30,7 @@
 namespace eta::runtime {
 
 void PrimReg::register_clp() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -53,7 +54,10 @@ void PrimReg::register_clp() {
      * Adds the domain to the constraint store (trailed for backtracking).
      */
     env.register_builtin("%clp-domain-z!", 3, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                 "%clp-domain-z!: requires a running VM"}});
             /// Resolve the variable through any binding chain
@@ -90,7 +94,9 @@ void PrimReg::register_clp() {
      * Constrain `var` to the finite set of integers given as an Eta proper list.
      */
     env.register_builtin("%clp-domain-fd!", 2, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                 "%clp-domain-fd!: requires a running VM"}});
             LispVal var = args[0];
@@ -137,7 +143,9 @@ void PrimReg::register_clp() {
      * rejected at post time as a UserError.
      */
     env.register_builtin("%clp-domain-r!", 5, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                 "%clp-domain-r!: requires a running VM"}});
             LispVal var = args[0];
@@ -229,7 +237,10 @@ void PrimReg::register_clp() {
      * Returns the domain of `var` as an Eta value:
      */
     env.register_builtin("%clp-get-domain", 1, false,
-        [&heap, &intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return False;
             /// Deref the variable
             LispVal var = args[0];
@@ -317,7 +328,9 @@ void PrimReg::register_clp() {
      * canonical var-id order.
      */
     env.register_builtin("%clp-linearize", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto linear = clp::linearize(args[0], heap, intern_table);
             if (!linear) {
                 std::ostringstream oss;
@@ -383,15 +396,17 @@ void PrimReg::register_clp() {
             return RuntimeError{VMError{RuntimeErrorCode::UserError, std::move(msg)}};
         };
 
-        auto symbol_text = [&intern_table](LispVal v) -> std::optional<std::string> {
+        auto symbol_text = [rt](LispVal v) -> std::optional<std::string> {
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             if (!ops::is_boxed(v) || ops::tag(v) != Tag::Symbol) return std::nullopt;
             auto s = intern_table.get_string(ops::payload(v));
             if (!s) return std::nullopt;
             return std::string(*s);
         };
 
-        auto parse_relation = [&heap, symbol_text, fm_user_error](LispVal term)
+        auto parse_relation = [rt, symbol_text, fm_user_error](LispVal term)
             -> std::expected<ParsedRelation, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             if (!ops::is_boxed(term) || ops::tag(term) != Tag::HeapObject) {
                 return std::unexpected(fm_user_error(
                     "clp.fm.parse.relation: each constraint must be a relation term"));
@@ -465,8 +480,10 @@ void PrimReg::register_clp() {
             return oss.str();
         };
 
-        auto linear_diff = [&heap, &intern_table, fm_user_error, format_linearize_error]
+        auto linear_diff = [rt, fm_user_error, format_linearize_error]
             (LispVal lhs, LispVal rhs) -> std::expected<clp::LinearExpr, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto l = clp::linearize(lhs, heap, intern_table);
             if (!l) {
                 return std::unexpected(fm_user_error(format_linearize_error(l.error())));
@@ -490,8 +507,9 @@ void PrimReg::register_clp() {
             return out;
         };
 
-        auto parse_constraints = [&heap, parse_relation, linear_diff, fm_user_error](LispVal raw_constraints)
+        auto parse_constraints = [rt, parse_relation, linear_diff, fm_user_error](LispVal raw_constraints)
             -> std::expected<clp::FMSystem, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             clp::FMSystem sys;
             LispVal cursor = raw_constraints;
             while (ops::is_boxed(cursor) && ops::tag(cursor) == Tag::HeapObject) {
@@ -527,8 +545,9 @@ void PrimReg::register_clp() {
             return sys;
         };
 
-        auto parse_row_cap = [&heap, fm_user_error](LispVal arg)
+        auto parse_row_cap = [rt, fm_user_error](LispVal arg)
             -> std::expected<std::size_t, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto n = classify_numeric(arg, heap);
             if (!n.is_valid() || n.is_flonum()) {
                 return std::unexpected(fm_user_error(
@@ -546,12 +565,14 @@ void PrimReg::register_clp() {
             return static_cast<std::size_t>(n.int_val);
         };
 
-        auto cap_symbol = [&intern_table]() -> std::expected<LispVal, RuntimeError> {
+        auto cap_symbol = [rt]() -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             return make_symbol(intern_table, "clp.fm.cap-exceeded");
         };
 
-        auto deref_unbound_lvar = [&heap, fm_user_error](LispVal v)
+        auto deref_unbound_lvar = [rt, fm_user_error](LispVal v)
             -> std::expected<ObjectId, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             LispVal cur = v;
             for (;;) {
                 if (!ops::is_boxed(cur) || ops::tag(cur) != Tag::HeapObject) {
@@ -602,8 +623,9 @@ void PrimReg::register_clp() {
             });
 
         env.register_builtin("%clp-fm-bounds", 2, true,
-            [&heap, deref_unbound_lvar, parse_constraints, parse_row_cap, cap_symbol, fm_user_error](Args args)
+            [rt, deref_unbound_lvar, parse_constraints, parse_row_cap, cap_symbol, fm_user_error](Args args)
                 -> std::expected<LispVal, RuntimeError> {
+                [[maybe_unused]] auto& heap = rt.heap();
                 if (args.size() > 3) {
                     return std::unexpected(fm_user_error(
                         "clp.fm.parse.arity: %clp-fm-bounds expects 2 or 3 arguments"));
@@ -751,8 +773,10 @@ void PrimReg::register_clp() {
             return oss.str();
         };
 
-        auto linear_diff = [&heap, &intern_table, r_user_error, format_linearize_error]
+        auto linear_diff = [rt, r_user_error, format_linearize_error]
             (LispVal lhs, LispVal rhs) -> std::expected<clp::LinearExpr, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             auto l = clp::linearize(lhs, heap, intern_table);
             if (!l) return std::unexpected(r_user_error(format_linearize_error(l.error())));
             auto r = clp::linearize(rhs, heap, intern_table);
@@ -805,8 +829,9 @@ void PrimReg::register_clp() {
         };
 
         auto deref_real_var =
-            [&heap, r_user_error, non_numeric_binding_error](ObjectId id)
+            [rt, r_user_error, non_numeric_binding_error](ObjectId id)
             -> std::expected<std::variant<ObjectId, double>, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             constexpr std::size_t kMaxDerefDepth = 1024;
             LispVal cur = ops::box(Tag::HeapObject, static_cast<int64_t>(id));
             for (std::size_t depth = 0; depth < kMaxDerefDepth; ++depth) {
@@ -830,8 +855,9 @@ void PrimReg::register_clp() {
         };
 
         auto materialize_system =
-            [vm, deref_real_var]()
+            [rt, deref_real_var]()
             -> std::expected<std::pair<clp::FMSystem, std::vector<ObjectId>>, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError,
@@ -929,8 +955,9 @@ void PrimReg::register_clp() {
         };
 
         auto ensure_real_domains =
-            [vm, mixed_domain_error](const std::vector<ObjectId>& vars)
+            [rt, mixed_domain_error](const std::vector<ObjectId>& vars)
             -> std::expected<void, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError,
@@ -946,9 +973,9 @@ void PrimReg::register_clp() {
         };
 
         auto tighten_real_bounds =
-            [vm, same_rdomain, is_unbounded, mixed_domain_error, r_user_error,
-             materialize_system, ensure_real_domains]()
+            [rt, same_rdomain, is_unbounded, mixed_domain_error, r_user_error, materialize_system, ensure_real_domains]()
             -> std::expected<bool, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError,
@@ -1108,8 +1135,9 @@ void PrimReg::register_clp() {
         };
 
         auto post_relation =
-            [vm, tighten_real_bounds](clp::RealRelation rel, clp::LinearExpr expr)
+            [rt, tighten_real_bounds](clp::RealRelation rel, clp::LinearExpr expr)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError,
@@ -1150,7 +1178,8 @@ void PrimReg::register_clp() {
             });
 
         env.register_builtin("%clp-r-propagate!", 0, false,
-            [vm, tighten_real_bounds](Args) -> std::expected<LispVal, RuntimeError> {
+            [rt, tighten_real_bounds](Args) -> std::expected<LispVal, RuntimeError> {
+                [[maybe_unused]] auto* vm = rt.vm();
                 if (!vm) {
                     return std::unexpected(RuntimeError{VMError{
                         RuntimeErrorCode::TypeError,
@@ -1170,9 +1199,10 @@ void PrimReg::register_clp() {
             });
 
         auto pack_optimization_result =
-            [&heap](double optimum,
+            [rt](double optimum,
                     const std::vector<std::pair<ObjectId, double>>& witness_entries)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto roots = heap.make_external_root_frame();
             LispVal witness = Nil;
             roots.push(witness);
@@ -1200,10 +1230,11 @@ void PrimReg::register_clp() {
         };
 
         auto build_qp_model =
-            [vm, r_user_error](const clp::QuadraticObjectiveMatrix& objective,
+            [rt, r_user_error](const clp::QuadraticObjectiveMatrix& objective,
                                const clp::FMSystem& sys,
                                const std::vector<ObjectId>& vars)
             -> std::expected<clp::QPModel, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError,
@@ -1350,9 +1381,10 @@ void PrimReg::register_clp() {
         };
 
         auto build_qp_initial_guess =
-            [vm, r_user_error](const clp::FMSystem& sys,
+            [rt, r_user_error](const clp::FMSystem& sys,
                                const std::vector<ObjectId>& vars)
             -> std::expected<std::optional<std::vector<double>>, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError,
@@ -1415,11 +1447,12 @@ void PrimReg::register_clp() {
         };
 
         auto optimize_real_objective =
-            [&heap, &intern_table, vm, r_user_error, format_quadratic_linearize_error,
-             format_quadratic_model_error, materialize_system, materialize_quadratic_expr,
-             ensure_real_domains, pack_optimization_result]
+            [rt, r_user_error, format_quadratic_linearize_error, format_quadratic_model_error, materialize_system, materialize_quadratic_expr, ensure_real_domains, pack_optimization_result]
             (LispVal objective, clp::SimplexDirection direction)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError,
@@ -1508,12 +1541,12 @@ void PrimReg::register_clp() {
         };
 
         auto optimize_real_qp_objective =
-            [&heap, &intern_table, vm, r_user_error, format_quadratic_linearize_error,
-             format_quadratic_model_error, format_qp_solve_error, materialize_system,
-             materialize_quadratic_expr, ensure_real_domains, build_qp_model,
-             build_qp_initial_guess, pack_optimization_result, optimize_real_objective]
+            [rt, r_user_error, format_quadratic_linearize_error, format_quadratic_model_error, format_qp_solve_error, materialize_system, materialize_quadratic_expr, ensure_real_domains, build_qp_model, build_qp_initial_guess, pack_optimization_result, optimize_real_objective]
             (LispVal objective, clp::SimplexDirection direction)
             -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
                     RuntimeErrorCode::TypeError,
@@ -1623,7 +1656,8 @@ void PrimReg::register_clp() {
      */
     {
         /// Helper: deref a LispVal through any binding chain.
-        auto deref = [&heap](LispVal v) -> LispVal {
+        auto deref = [rt](LispVal v) -> LispVal {
+            [[maybe_unused]] auto& heap = rt.heap();
             for (;;) {
                 if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return v;
                 auto id = ops::payload(v);
@@ -1650,7 +1684,9 @@ void PrimReg::register_clp() {
          * Extract a Bounds for arg. Returns std::nullopt on type error
          * with lo > hi so caller detects infeasibility uniformly.
          */
-        auto extract_bounds = [&heap, vm, deref](LispVal v) -> std::optional<Bounds> {
+        auto extract_bounds = [rt, deref](LispVal v) -> std::optional<Bounds> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             LispVal d = deref(v);
             if (ops::is_boxed(d) && ops::tag(d) == Tag::HeapObject) {
                 auto id = ops::payload(d);
@@ -1701,7 +1737,8 @@ void PrimReg::register_clp() {
          * Only writes through trail_set_domain (trailed) when something actually
          * changes.  For FD domains, values outside [new_lo, new_hi] are filtered out.
          */
-        auto narrow_var = [vm](ObjectId id, int64_t new_lo, int64_t new_hi) -> bool {
+        auto narrow_var = [rt](ObjectId id, int64_t new_lo, int64_t new_hi) -> bool {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (new_lo > new_hi) return false;
             if (!vm) return true;
             auto& store = vm->constraint_store();
@@ -1770,7 +1807,8 @@ void PrimReg::register_clp() {
             });
 
         env.register_builtin("%clp-fd-plus-offset!", 3, false,
-            [&heap, extract_bounds, narrow_var](Args args) -> std::expected<LispVal, RuntimeError> {
+            [rt, extract_bounds, narrow_var](Args args) -> std::expected<LispVal, RuntimeError> {
+                [[maybe_unused]] auto& heap = rt.heap();
                 auto by = extract_bounds(args[0]);
                 auto bx = extract_bounds(args[1]);
                 auto nk = classify_numeric(args[2], heap);
@@ -1889,7 +1927,8 @@ void PrimReg::register_clp() {
             });
 
         /// `xs` is an Eta list of logic vars and/or ground integers.  Bounds:
-        auto walk_list = [&heap](LispVal lst, std::vector<LispVal>& out) -> bool {
+        auto walk_list = [rt](LispVal lst, std::vector<LispVal>& out) -> bool {
+            [[maybe_unused]] auto& heap = rt.heap();
             while (ops::is_boxed(lst) && ops::tag(lst) == Tag::HeapObject) {
                 auto* c = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(lst));
                 if (!c) return false;
@@ -1944,7 +1983,8 @@ void PrimReg::register_clp() {
          * the same subtractive back-propagation as fd_sum.
          */
         env.register_builtin("%clp-fd-scalar-product!", 3, false,
-            [&heap, extract_bounds, narrow_var, walk_list](Args args) -> std::expected<LispVal, RuntimeError> {
+            [rt, extract_bounds, narrow_var, walk_list](Args args) -> std::expected<LispVal, RuntimeError> {
+                [[maybe_unused]] auto& heap = rt.heap();
                 std::vector<LispVal> c_vals, x_vals;
                 if (!walk_list(args[0], c_vals) || !walk_list(args[1], x_vals))
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -2032,8 +2072,10 @@ void PrimReg::register_clp() {
          * domain to values `k` whose xs[k] is consistent with `v`.
          */
         env.register_builtin("%clp-fd-element!", 3, false,
-            [&heap, vm, extract_bounds, narrow_var, walk_list]
+            [rt, extract_bounds, narrow_var, walk_list]
             (Args args) -> std::expected<LispVal, RuntimeError> {
+                [[maybe_unused]] auto& heap = rt.heap();
+                [[maybe_unused]] auto* vm = rt.vm();
                 std::vector<LispVal> elems;
                 if (!walk_list(args[1], elems))
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -2114,7 +2156,9 @@ void PrimReg::register_clp() {
          * Strictly stronger than the pairwise attribute-hook version.
          */
         env.register_builtin("%clp-fd-all-different!", 1, false,
-            [&heap, vm, deref, walk_list](Args args) -> std::expected<LispVal, RuntimeError> {
+            [rt, deref, walk_list](Args args) -> std::expected<LispVal, RuntimeError> {
+                [[maybe_unused]] auto& heap = rt.heap();
+                [[maybe_unused]] auto* vm = rt.vm();
                 if (!vm) return True;
                 std::vector<LispVal> elems;
                 if (!walk_list(args[0], elems))
@@ -2222,7 +2266,8 @@ void PrimReg::register_clp() {
      */
     {
         /// Deref a LispVal through any binding chain.
-        auto deref = [&heap](LispVal v) -> LispVal {
+        auto deref = [rt](LispVal v) -> LispVal {
+            [[maybe_unused]] auto& heap = rt.heap();
             for (;;) {
                 if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return v;
                 auto id = ops::payload(v);
@@ -2236,7 +2281,8 @@ void PrimReg::register_clp() {
          * Walk an Eta proper list into a std::vector<LispVal>.  Returns
          * false if the list is improper (dotted tail / non-cons element).
          */
-        auto walk_list = [&heap](LispVal lst, std::vector<LispVal>& out) -> bool {
+        auto walk_list = [rt](LispVal lst, std::vector<LispVal>& out) -> bool {
+            [[maybe_unused]] auto& heap = rt.heap();
             while (ops::is_boxed(lst) && ops::tag(lst) == Tag::HeapObject) {
                 auto* c = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(lst));
                 if (!c) return false;
@@ -2261,7 +2307,9 @@ void PrimReg::register_clp() {
          * Extract a BoolView for `v`.  Returns std::nullopt on a type
          * error (non-integer ground value, or integer outside {0,1}).
          */
-        auto bool_view = [&heap, vm, deref](LispVal v) -> std::optional<BoolView> {
+        auto bool_view = [rt, deref](LispVal v) -> std::optional<BoolView> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             LispVal d = deref(v);
             if (ops::is_boxed(d) && ops::tag(d) == Tag::HeapObject) {
                 auto id = ops::payload(d);
@@ -2303,7 +2351,8 @@ void PrimReg::register_clp() {
          * Writes only happen when the mask actually shrinks; all writes are
          * trailed.
          */
-        auto narrow_bool = [vm](const BoolView& bv, uint8_t new_mask) -> bool {
+        auto narrow_bool = [rt](const BoolView& bv, uint8_t new_mask) -> bool {
+            [[maybe_unused]] auto* vm = rt.vm();
             const uint8_t m = static_cast<uint8_t>(bv.mask & new_mask);
             if (m == 0) return false;
             if (m == bv.mask) return true;       ///< no change
@@ -2448,8 +2497,9 @@ void PrimReg::register_clp() {
          *   force 1 on every open var if possible_1 == k_lo
          */
         env.register_builtin("%clp-bool-card!", 3, false,
-            [&heap, bool_view, narrow_bool, walk_list](Args args)
+            [rt, bool_view, narrow_bool, walk_list](Args args)
                 -> std::expected<LispVal, RuntimeError> {
+                [[maybe_unused]] auto& heap = rt.heap();
                 auto nl = classify_numeric(args[1], heap);
                 auto nh = classify_numeric(args[2], heap);
                 if (!nl.is_valid() || nl.is_flonum() || !nh.is_valid() || nh.is_flonum())
@@ -2498,12 +2548,14 @@ void PrimReg::register_clp() {
 }
 
 void PrimReg::register_clp_prop_queue_size_bridge() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto* vm = this->vm;
 
     env.register_builtin("%clp-prop-queue-size", 0, false,
-        [vm](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return ops::encode<int64_t>(0).value_or(Nil);
             auto enc = ops::encode<int64_t>(static_cast<int64_t>(vm->prop_queue_size()));
             if (!enc) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,

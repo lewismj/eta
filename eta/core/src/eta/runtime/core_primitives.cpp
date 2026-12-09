@@ -13,7 +13,8 @@
 namespace eta::runtime {
 
 PrimReg::PrimReg(BuiltinEnvironment& env, Heap& heap, InternTable& intern_table, vm::VM* vm)
-    : env(env), heap(heap), intern_table(intern_table), vm(vm) {}
+    : env(env), heap(heap), intern_table(intern_table), vm(vm),
+      rt(PrimitiveRuntime::for_registration(heap, intern_table, vm)) {}
 
 bool PrimReg::has_tape_ref(Args args) {
     for (auto value : args) {

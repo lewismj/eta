@@ -15,6 +15,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 #include "eta/native/extension_registry.h"
@@ -133,6 +135,55 @@ public:
     [[nodiscard]] std::expected<std::vector<BoundPrimitive>, std::string>
     bind_loaded_sidecars(void* runtime_context) const;
 
+    /**
+     * @brief The loaded sidecars' primitives for sharing between runtimes.
+     *
+     * Asks each loaded sidecar for primitives that work on whichever runtime
+     * calls them (EtaNativeApiV1::shared_runtime). `primitives` holds those
+     * of the sidecars that agreed, `shared_extension_ids` names them; the
+     * others must still be bound per runtime (bind_loaded_sidecars with
+     * them excluded). @p runtime_context is a SidecarRuntimeBindingV1 for
+     * no runtime in particular. Not synchronised, like bind_loaded_sidecars.
+     */
+    struct SharedSidecars {
+        std::vector<BoundPrimitive> primitives;
+        std::unordered_set<std::string> shared_extension_ids;
+    };
+    [[nodiscard]] std::expected<SharedSidecars, std::string>
+    bind_loaded_sidecars_shared(void* runtime_context) const;
+
+    /**
+     * @brief As bind_loaded_sidecars, except the sidecars named in @p skip_extension_ids.
+     */
+    [[nodiscard]] std::expected<std::vector<BoundPrimitive>, std::string>
+    bind_loaded_sidecars_excluding(
+        void* runtime_context,
+        const std::unordered_set<std::string>& skip_extension_ids) const;
+
+    /// One lazy package as one runtime sees it (see make_lazy_primitive).
+    struct LazyCell;
+
+    /**
+     * @brief One runtime's lazy stubs, made one at a time as it needs them.
+     *
+     * Holds the runtime's view of each lazy package, so that its stubs for
+     * one package share one binding.
+     */
+    struct LazyStubCache {
+        void* runtime_context{nullptr};
+        std::unordered_map<std::size_t, std::shared_ptr<LazyCell>> cells;
+    };
+
+    /**
+     * @brief The lazy stub for primitive @p name, for the runtime of @p cache.
+     *
+     * As make_lazy_primitives, for one primitive: std::nullopt when @p name
+     * is no lazy package's primitive.
+     */
+    [[nodiscard]] std::optional<runtime::types::PrimitiveFunc> make_lazy_primitive(
+        std::string_view name,
+        LazyStubCache& cache);
+
 private:
     static runtime::types::PrimitiveFunc make_sidecar_placeholder_primitive(
         std::string extension_id,
@@ -155,6 +206,7 @@ private:
         std::optional<std::string> load_error;
     };
 
+public:
     /// One runtime's view of one lazy package.
     struct LazyCell {
         void* runtime_context{nullptr};
@@ -163,6 +215,8 @@ private:
         std::optional<std::string> error;
         std::vector<runtime::types::PrimitiveFunc> funcs;
     };
+
+private:
 
     bool ensure_eager_sidecars_loaded(std::optional<fs::path> start_dir,
                                       std::span<const fs::path> module_dirs);

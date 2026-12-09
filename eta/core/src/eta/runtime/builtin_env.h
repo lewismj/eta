@@ -34,7 +34,7 @@ struct BuiltinSpec {
     std::string name;
     uint32_t arity;
     bool has_rest;
-    PrimitiveFunc func;
+    SharedPrimitiveFunc func;
 };
 
 /**
@@ -62,7 +62,7 @@ public:
      * @param has_rest Whether the primitive accepts variadic arguments
      * @param func    The C++ implementation
      */
-    void register_builtin(std::string name, uint32_t arity, bool has_rest, PrimitiveFunc func) {
+    void register_builtin(std::string name, uint32_t arity, bool has_rest, SharedPrimitiveFunc func) {
         if (!patching_) {
             /// Append mode (default): push a new entry.
             specs_.push_back(BuiltinSpec{std::move(name), arity, has_rest, std::move(func)});
@@ -179,7 +179,7 @@ public:
      * Used by the Driver to install context-dependent primitives after the
      * initial patch/verification pass.
      */
-    void overwrite_func(std::string_view name, PrimitiveFunc func) {
+    void overwrite_func(std::string_view name, SharedPrimitiveFunc func) {
         for (auto& spec : specs_) {
             if (spec.name == name) {
                 spec.func = std::move(func);

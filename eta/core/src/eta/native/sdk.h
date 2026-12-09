@@ -131,6 +131,30 @@ typedef struct EtaNativeApiV1 {
      */
     EtaAllocNativeObjectFnV1 alloc_native_object;
     EtaGetNativeObjectFnV1 get_native_object;
+    /**
+     * Appended (check with ETA_NATIVE_API_V1_HAS_FIELD). Non-zero: the host
+     * asks for primitives that work on whichever runtime calls them, to share
+     * them between runtimes (spawned actors) instead of binding the sidecar
+     * once per runtime. Such a primitive finds its runtime by calling
+     * current_runtime_vm. A sidecar that does this sets
+     * ETA_EXTENSION_CAP_SHARED_RUNTIME in its info's capabilities; one that
+     * does not is bound per runtime as before, whatever this field says.
+     */
+    uint32_t shared_runtime;
+    /**
+     * Appended. The host VM (eta::runtime::vm::VM*) running on the calling
+     * thread, or NULL: how a shared primitive finds its runtime.
+     */
+    void* (*current_runtime_vm)(void);
+    /**
+     * Appended. Non-zero: register_primitive copies the callable (a
+     * PrimitiveFunc) before it returns, so the sidecar may release what it
+     * registered as soon as register_primitive returns. Zero (or an older
+     * host without this field): the host copies it only after the
+     * entrypoint returns, so the sidecar must keep it until it is called
+     * again with the same runtime_context.
+     */
+    uint32_t copies_callables_on_register;
 } EtaNativeApiV1;
 
 /**
@@ -151,7 +175,26 @@ typedef struct EtaExtensionInfoV1 {
     const char* abi_id;
     const char* extension_id;
     const char* extension_version;
+    /**
+     * Appended: ETA_EXTENSION_CAP_* flags. The host reads it only when the
+     * sidecar's struct_size covers it (ETA_EXTENSION_INFO_V1_HAS_FIELD).
+     */
+    uint32_t capabilities;
 } EtaExtensionInfoV1;
+
+/**
+ * @brief The primitives registered for a shared_runtime request work on
+ * whichever runtime calls them (see EtaNativeApiV1::shared_runtime).
+ */
+#define ETA_EXTENSION_CAP_SHARED_RUNTIME 0x1u
+
+/**
+ * @brief Return non-zero when @p info_ptr includes @p field within struct_size.
+ */
+#define ETA_EXTENSION_INFO_V1_HAS_FIELD(info_ptr, field) \
+    ((info_ptr) != NULL && \
+     (info_ptr)->struct_size >= \
+         (uint32_t)(offsetof(EtaExtensionInfoV1, field) + sizeof((info_ptr)->field)))
 
 /**
  * @brief Native sidecar entrypoint function signature.

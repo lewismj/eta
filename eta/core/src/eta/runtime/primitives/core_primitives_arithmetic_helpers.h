@@ -60,12 +60,13 @@ inline std::expected<bool, RuntimeError> compare_tape_operands(
  * @brief Build numeric comparison primitive closures with TapeRef support.
  */
 inline auto make_comparison_primitive(
-    Heap& heap,
-    vm::VM* vm,
+    PrimitiveRuntime rt,
     const char* name,
     numeric_ops::CmpOp op) {
-    return [&heap, vm, name, op](
+    return [rt, name, op](
                PrimReg::Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto* vm = rt.vm();
         if (args.size() < 2) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::InvalidArity,

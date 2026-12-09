@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "eta/native/extension_registry.h"
@@ -88,6 +89,8 @@ using NativeSidecarResolutionResult =
 struct BoundSidecarExtension {
     std::string extension_id;
     std::vector<ExtensionSymbolDescriptor> symbols;
+    /// Bound for shared use and the sidecar agreed (ETA_EXTENSION_CAP_SHARED_RUNTIME).
+    bool shared{false};
 };
 
 /**
@@ -169,6 +172,25 @@ public:
     bind_loaded(void* runtime_context) const;
 
     /**
+     * @brief As bind_loaded(), asking each sidecar for shared primitives.
+     *
+     * Each entrypoint runs with EtaNativeApiV1::shared_runtime set. A sidecar
+     * that supports it returns primitives that work on whichever runtime
+     * calls them (marked `shared`); the rest bind to @p runtime_context as
+     * usual, so their primitives are not for sharing.
+     */
+    [[nodiscard]] std::expected<std::vector<BoundSidecarExtension>, SidecarLoaderError>
+    bind_loaded_shared(void* runtime_context) const;
+
+    /**
+     * @brief As bind_loaded(), skipping the sidecars in @p skip_extension_ids.
+     */
+    [[nodiscard]] std::expected<std::vector<BoundSidecarExtension>, SidecarLoaderError>
+    bind_loaded_excluding(
+        void* runtime_context,
+        const std::unordered_set<std::string>& skip_extension_ids) const;
+
+    /**
      * @brief Whether a sidecar with extension id @p extension_id is loaded.
      */
     [[nodiscard]] bool has_extension(std::string_view extension_id) const noexcept;
@@ -194,7 +216,8 @@ private:
 
     [[nodiscard]] std::expected<BoundSidecarExtension, SidecarLoaderError> bind_library(
         const LoadedLibrary& library,
-        void* runtime_context) const;
+        void* runtime_context,
+        bool shared = false) const;
 
     ExtensionRegistry& registry_;
     void* runtime_context_{nullptr};

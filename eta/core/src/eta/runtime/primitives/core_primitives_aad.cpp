@@ -11,6 +11,7 @@
 namespace eta::runtime {
 
 void PrimReg::register_aad() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -23,7 +24,8 @@ void PrimReg::register_aad() {
      * AD tape primitives expose reverse-mode tape lifecycle and value access.
      */
 
-    env.register_builtin("tape-new", 0, false, [&heap](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("tape-new", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto tv = make_tape(heap);
         if (!tv) return std::unexpected(tv.error());
         auto* tape = heap.try_get_as<ObjectKind::Tape, types::Tape>(ops::payload(*tv));
@@ -35,7 +37,9 @@ void PrimReg::register_aad() {
         return *tv;
     });
 
-    env.register_builtin("tape-start!", 1, false, [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("tape-start!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto* vm = rt.vm();
         if (!vm) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, "tape-start!: requires a running VM"}});
@@ -47,7 +51,8 @@ void PrimReg::register_aad() {
         return True;
     });
 
-    env.register_builtin("tape-stop!", 0, false, [vm](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("tape-stop!", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto* vm = rt.vm();
         if (!vm) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::TypeError, "tape-stop!: requires a running VM"}});
@@ -56,7 +61,8 @@ void PrimReg::register_aad() {
         return True;
     });
 
-    env.register_builtin("tape-clear!", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("tape-clear!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto tape = expect_tape_arg(heap, args[0], "tape-clear!", "argument");
         if (!tape) return std::unexpected(tape.error());
         (*tape)->clear_and_bump_generation();
@@ -64,7 +70,8 @@ void PrimReg::register_aad() {
     });
 
     env.register_builtin("tape-var", 2, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto tape = expect_tape_arg(heap, args[0], "tape-var", "first argument");
             if (!tape) return std::unexpected(tape.error());
             ensure_tape_identity(**tape);
@@ -85,7 +92,8 @@ void PrimReg::register_aad() {
         });
 
     env.register_builtin("tape-backward!", 2, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto tape = expect_tape_arg(heap, args[0], "tape-backward!", "first argument");
             if (!tape) return std::unexpected(tape.error());
             if (!types::tape_ref::is_tape_ref(args[1])) {
@@ -99,7 +107,8 @@ void PrimReg::register_aad() {
         });
 
     env.register_builtin("tape-adjoint", 2, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto tape = expect_tape_arg(heap, args[0], "tape-adjoint", "first argument");
             if (!tape) return std::unexpected(tape.error());
             if (!types::tape_ref::is_tape_ref(args[1])) {
@@ -112,7 +121,8 @@ void PrimReg::register_aad() {
         });
 
     env.register_builtin("tape-primal", 2, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto tape = expect_tape_arg(heap, args[0], "tape-primal", "first argument");
             if (!tape) return std::unexpected(tape.error());
             if (!types::tape_ref::is_tape_ref(args[1])) {
@@ -137,14 +147,16 @@ void PrimReg::register_aad() {
         return ops::encode(static_cast<int64_t>(parts.node_index));
     });
 
-    env.register_builtin("tape-size", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("tape-size", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         auto tape = expect_tape_arg(heap, args[0], "tape-size", "argument");
         if (!tape) return std::unexpected(tape.error());
         return ops::encode(static_cast<int64_t>((*tape)->entries.size()));
     });
 
     env.register_builtin("tape-ref-value-of", 2, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto tape = expect_tape_arg(heap, args[0], "tape-ref-value-of", "first argument");
             if (!tape) return std::unexpected(tape.error());
             if (!types::tape_ref::is_tape_ref(args[1])) {
@@ -161,7 +173,9 @@ void PrimReg::register_aad() {
      * current active tape. Non-TapeRef inputs remain pass-through.
      */
     env.register_builtin("tape-ref-value", 1, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!types::tape_ref::is_tape_ref(args[0])) return args[0];
 
             auto tape = PrimReg::get_active_tape_for_op(heap, vm, "tape-ref-value");

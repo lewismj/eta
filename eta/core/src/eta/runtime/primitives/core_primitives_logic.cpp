@@ -11,6 +11,7 @@
 namespace eta::runtime {
 
 void PrimReg::register_logic() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto& heap = this->heap;
@@ -23,7 +24,8 @@ void PrimReg::register_logic() {
      * Logic variable type predicate: logic-var?
      */
 
-    env.register_builtin("logic-var?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("logic-var?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         const LispVal v = args[0];
         if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return False;
         auto id = ops::payload(v);
@@ -48,7 +50,9 @@ void PrimReg::register_logic() {
      */
 
     env.register_builtin("put-attr", 3, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             const LispVal v = args[0];
             const LispVal mod = args[1];
             const LispVal val = args[2];
@@ -84,7 +88,8 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("get-attr", 2, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             const LispVal v = args[0];
             const LispVal mod = args[1];
             if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return False;
@@ -99,7 +104,9 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("del-attr", 2, false,
-        [&heap, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
             const LispVal v = args[0];
             const LispVal mod = args[1];
             if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return False;
@@ -126,7 +133,8 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("attr-var?", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             const LispVal v = args[0];
             if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return False;
             auto* lv = heap.try_get_as<ObjectKind::LogicVar, types::LogicVar>(ops::payload(v));
@@ -136,7 +144,8 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("register-attr-hook!", 2, false,
-        [vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                 "register-attr-hook!: requires a running VM"}});
             auto key = get_symbol_id(args[0]);
@@ -153,7 +162,9 @@ void PrimReg::register_logic() {
      * `(var-name v)` introspection, tracing, and future error messages.
      */
     env.register_builtin("logic-var/named", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             std::string name;
             const LispVal v = args[0];
             if (ops::is_boxed(v) && ops::tag(v) == Tag::Symbol) {
@@ -172,7 +183,9 @@ void PrimReg::register_logic() {
      * var-name : return the debug name of a LogicVar, or #f if none / not a var
      */
     env.register_builtin("var-name", 1, false,
-        [&heap, &intern_table](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             const LispVal v = args[0];
             if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return False;
             auto* lv = heap.try_get_as<ObjectKind::LogicVar, types::LogicVar>(ops::payload(v));
@@ -188,7 +201,9 @@ void PrimReg::register_logic() {
      * (set-occurs-check! 'error)   ; run occurs-check, raise error on cycle
      */
     env.register_builtin("set-occurs-check!", 1, false,
-        [&intern_table, vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                 "set-occurs-check!: requires a running VM"}});
             const LispVal v = args[0];
@@ -207,7 +222,9 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("occurs-check-mode", 0, false,
-        [&intern_table, vm](Args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                 "occurs-check-mode: requires a running VM"}});
             switch (vm->occurs_check_mode()) {
@@ -224,7 +241,8 @@ void PrimReg::register_logic() {
      * Recurses into Cons pairs and Vectors; treats all other heap objects
      */
 
-    env.register_builtin("ground?", 1, false, [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("ground?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         std::function<bool(LispVal)> is_ground = [&](LispVal v) -> bool {
             LispVal curr = v;
             for (;;) {
@@ -261,7 +279,8 @@ void PrimReg::register_logic() {
      */
 
     env.register_builtin("compound?", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             const LispVal v = args[0];
             if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return False;
             return heap.try_get_as<ObjectKind::CompoundTerm, types::CompoundTerm>(ops::payload(v))
@@ -269,7 +288,8 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("term", 1, true,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             const LispVal fn = args[0];
             if (!ops::is_boxed(fn) || ops::tag(fn) != Tag::Symbol)
                 return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -281,7 +301,8 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("functor", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             const LispVal v = args[0];
             if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return False;
             auto* ct = heap.try_get_as<ObjectKind::CompoundTerm, types::CompoundTerm>(ops::payload(v));
@@ -290,7 +311,8 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("arity", 1, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             const LispVal v = args[0];
             if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject)
                 return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -305,7 +327,8 @@ void PrimReg::register_logic() {
         });
 
     env.register_builtin("arg", 2, false,
-        [&heap](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
             auto idx_opt = ops::decode<int64_t>(args[0]);
             if (!idx_opt || !ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::Fixnum)
                 return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
@@ -339,7 +362,8 @@ void PrimReg::register_logic() {
         return args[0];  ///< pass-through
     });
 
-    env.register_builtin("dual-backprop", 1, false, [&heap](Args) -> std::expected<LispVal, RuntimeError> {
+    env.register_builtin("dual-backprop", 1, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
         /// Return a no-op backpropagator
         return make_primitive(heap,
             [](Args) -> std::expected<LispVal, RuntimeError> { return Nil; },
@@ -353,6 +377,7 @@ void PrimReg::register_logic() {
 }
 
 void PrimReg::register_logic_prop_attr_bridge() {
+    const auto rt = this->rt;
     using Args = PrimReg::Args;
     auto& env = this->env;
     auto* vm = this->vm;
@@ -367,7 +392,8 @@ void PrimReg::register_logic_prop_attr_bridge() {
      *   FIFO propagation queue rather than invoked synchronously.
      */
     env.register_builtin("register-prop-attr!", 1, false,
-        [vm](Args args) -> std::expected<LispVal, RuntimeError> {
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                 "register-prop-attr!: requires a running VM"}});
             auto key = get_symbol_id(args[0]);

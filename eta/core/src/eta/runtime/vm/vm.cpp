@@ -370,7 +370,30 @@ std::expected<VM::ExecuteSliceResult, RuntimeError> VM::execute_with_status(
     return out;
 }
 
+std::expected<LispVal, RuntimeError> VM::resolve_lazy_global(const std::uint32_t slot) {
+    if (!lazy_global_resolver_) {
+        return std::unexpected(RuntimeError{VMError{
+            RuntimeErrorCode::UndefinedGlobal,
+            "builtin global " + std::to_string(slot) + " has no value in this runtime"}});
+    }
+    auto made = lazy_global_resolver_(slot);
+    if (!made) return made;
+    if (slot < globals_.size()) globals_[slot] = *made;
+    return made;
+}
+
+std::expected<LispVal, RuntimeError> VM::global_value(const std::uint32_t slot) {
+    if (slot >= globals_.size()) {
+        return std::unexpected(RuntimeError{VMError{
+            RuntimeErrorCode::UndefinedGlobal, "Global index out of range"}});
+    }
+    const LispVal global = globals_[slot];
+    if (nanbox::is_lazy_builtin(global)) return resolve_lazy_global(slot);
+    return global;
+}
+
 std::expected<LispVal, RuntimeError> VM::call_value(LispVal proc, std::vector<LispVal> args) {
+    PrimitiveRuntime::CurrentVmScope current_vm_scope(this);
     const bool host_call = (current_func_ == nullptr);
     const auto process_finalizers_if_host = [&]() {
         if (host_call) process_pending_finalizers();
@@ -789,12 +812,15 @@ std::expected<DispatchResult, RuntimeError> VM::dispatch_callee(
 
                 const bool queued = actor_system_->enqueue_dirty_task(
                     [task_promise,
+                     task_vm = this,
                      actor_system = actor_system_,
                      actor_pid = *actor_pid,
                      prim_func = prim->func,
                      prim_label = std::move(prim_label),
                      captured_args = std::move(captured_args)]() mutable {
                         std::expected<LispVal, RuntimeError> result;
+                        /// Shared builtins resolve the runtime from the current VM.
+                        PrimitiveRuntime::CurrentVmScope current_vm_scope(task_vm);
                         try {
                             result = prim_func(std::span<const LispVal>(
                                 captured_args.data(),
@@ -1135,7 +1161,13 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
             }
             case OpCode::LoadGlobal:
                 if (instr.arg < globals_.size()) {
-                    push(globals_[instr.arg]);
+                    LispVal global = globals_[instr.arg];
+                    if (nanbox::is_lazy_builtin(global)) [[unlikely]] {
+                        auto made = resolve_lazy_global(instr.arg);
+                        if (!made) return std::unexpected(made.error());
+                        global = *made;
+                    }
+                    push(global);
                 } else {
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::UndefinedGlobal, "Global index out of range"}});
                 }

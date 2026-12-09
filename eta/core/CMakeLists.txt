@@ -81,6 +81,7 @@ target_sources(${PROJECT_NAME}
         src/eta/runtime/builtin_catalog.cpp
         src/eta/runtime/builtin_metadata.cpp
         src/eta/runtime/core_primitives.cpp
+        src/eta/runtime/primitive_runtime.cpp
         src/eta/runtime/primitives/core_primitives_arithmetic.cpp
         src/eta/runtime/primitives/core_primitives_math.cpp
         src/eta/runtime/primitives/core_primitives_sequences.cpp
