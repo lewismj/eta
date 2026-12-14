@@ -944,13 +944,20 @@ BOOST_AUTO_TEST_CASE(builtin_metadata_order_matches_catalog_order) {
 }
 
 BOOST_AUTO_TEST_CASE(blocking_builtin_classification_matches_catalog_and_metadata) {
-    constexpr std::array<std::string_view, 6> expected_blocking = {{
+    constexpr std::array<std::string_view, 13> expected_blocking = {{
         "%process-run",
         "%process-wait",
         "%time-sleep-ms",
         "recv!",
         "spawn-wait",
         "thread-join",
+        "lgbm/train!",
+        "lgbm/predict-batch",
+        "lgbm/predict-contrib",
+        "%clp-r-minimize",
+        "%clp-r-maximize",
+        "%clp-r-qp-minimize",
+        "%clp-r-qp-maximize",
     }};
 
     for (const auto name : expected_blocking) {

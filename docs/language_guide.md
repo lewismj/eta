@@ -60,7 +60,7 @@ Eta is a Lisp/Scheme-like language with a hygienic macro system and a
 stack-based bytecode VM that uses NaN-boxing for value representation.
 The same VM supports symbolic programming, logic and constraint solving
 (CLP), automatic differentiation, statistics, neural-network workflows,
-causal inference, and BEAM-like actor concurrency through language
+causal inference, and Erlang-style supervised actor concurrency through language
 features and `std.*` modules.
 
 ### Toolchain

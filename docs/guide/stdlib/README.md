@@ -113,7 +113,8 @@ the distribution and is importable with `(import <name>)`.
 | [std.actor.agent](./actor-agent.md) | `(import std.actor.agent)` | Spawn actors on other nodes through named entry points (`spawn-on`, agent processes). |
 | [std.actor.pool](./actor-pool.md) | `(import std.actor.pool)` | Worker pools over local actors, connected nodes and launched agent processes, with retry. |
 | [std.actor.gen_server](./actor-gen-server.md) | `(import std.actor.gen_server)` | OTP-style server behaviour (`start`, `call`, `cast`, `stop`). |
-| [std.actor.supervisor](./actor-supervisor.md) | `(import std.actor.supervisor)` | Local actor supervisor helpers (strategies, child specs, restart intensity). |
+| [std.actor.supervisor](./actor-supervisor.md) | `(import std.actor.supervisor)` | Erlang-style supervisors and supervision trees (strategies, graceful shutdown, restart intensity). |
+| [std.actor.view](./actor-view.md) | `(import std.actor.view)` | Live std.ui views of a supervision tree: graph, process table, event log. |
 | [std.net](./net.md) | `(import std.net)` | High-level networking patterns over NNG. *(requires `-DETA_BUILD_NNG=ON`)* |
 | [std.supervisor](./supervisor.md) | `(import std.supervisor)` | Compatibility shim that re-exports `std.actor.supervisor`. |
 

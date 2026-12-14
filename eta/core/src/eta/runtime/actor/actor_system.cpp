@@ -41,6 +41,26 @@ void apply_outbox_messages(
     outbox.clear();
 }
 
+/// Like parse_size_t_env, but an explicit 0 is a valid setting (to turn a
+/// pool off) instead of meaning "use the default".
+[[nodiscard]] std::size_t parse_count_env_allow_zero(
+    const char* name,
+    std::size_t default_value) noexcept {
+    const char* value = std::getenv(name);
+    if (!value || value[0] == '\0') return default_value;
+
+    char* end = nullptr;
+    errno = 0;
+    const auto parsed = std::strtoull(value, &end, 10);
+    if (end == value || errno == ERANGE) return default_value;
+    if (end && *end != '\0') return default_value;
+
+    constexpr auto kMaxSizeT = static_cast<unsigned long long>(
+        (std::numeric_limits<std::size_t>::max)());
+    if (parsed > kMaxSizeT) return default_value;
+    return static_cast<std::size_t>(parsed);
+}
+
 [[nodiscard]] std::size_t parse_size_t_env(
     const char* name,
     std::size_t default_value) noexcept {
@@ -939,7 +959,16 @@ void ActorSystem::set_scheduler_mode(SchedulerMode mode) {
 
     if (mode == SchedulerMode::ThreadPerActor) return;
 
-    const auto dirty_worker_count = parse_size_t_env("ETA_ACTOR_DIRTY_SCHEDULERS", 0u);
+    /**
+     * Dirty schedulers run blocking builtins (sleeps, joins, LightGBM
+     * training, CLP(R) optimisation) off the normal schedulers. As in
+     * Erlang, default to one per normal scheduler; they sleep when idle.
+     * ETA_ACTOR_DIRTY_SCHEDULERS=0 turns them off (blocking calls then run
+     * inline on the actor's scheduler thread).
+     */
+    const auto dirty_worker_count = parse_count_env_allow_zero(
+        "ETA_ACTOR_DIRTY_SCHEDULERS",
+        default_scheduler_worker_count());
     const auto dirty_queue_limit = parse_size_t_env("ETA_ACTOR_DIRTY_QUEUE_LIMIT", 0u);
 
     Scheduler::DispatchFn dispatch{};

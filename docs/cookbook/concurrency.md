@@ -92,6 +92,10 @@ request reference and gathers matching responses until timeout:
 
 - `gen-server-counter.eta`: OTP-style request/reply and cast workflow via
   `std.actor.gen_server`.
+- `supervision-tree.eta`: a small risk platform as a nested supervision tree
+  (one-for-one, one-for-all, rest-for-one), drawn live with
+  `std.actor.view`. Crash or kill any actor and watch its supervisor
+  restart it; a restart storm shows a failure escalating up the tree.
 - `distributed-actors.eta`: node handshake and topology listing via
   `std.actor.node`.
 - `distributed-pool.eta`: a `std.actor.pool` over two local workers and

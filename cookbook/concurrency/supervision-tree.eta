@@ -1,0 +1,263 @@
+;;; supervision-tree.eta -- A live supervision tree you can break.
+;;;
+;;; Starts a small risk platform as an Erlang-style supervision tree:
+;;;
+;;;   platform (one-for-one)
+;;;     market-data            streams quotes to the engines
+;;;     pricing (one-for-all)  engines that share calibrated state
+;;;       calibrator
+;;;       cva-engine
+;;;       pfe-engine
+;;;     reporting (rest-for-one)
+;;;       aggregator
+;;;       publisher            depends on the aggregator
+;;;     audit                  transient: restarted only after a crash
+;;;
+;;; and draws it live with std.actor.view. Click an actor, then crash or
+;;; kill it and watch its supervisor react: one-for-one restarts just that
+;;; actor, one-for-all restarts all of pricing, rest-for-one restarts the
+;;; failed actor and those started after it. "Restart storm" crashes the
+;;; calibrator faster than pricing allows (3 restarts in 5 s): pricing gives
+;;; up and the platform restarts the whole pricing subtree.
+;;;
+;;; Run:  etai cookbook/concurrency/supervision-tree.eta
+;;;       (set ETA_UI=none to print the URL without opening a browser)
+
+(module supervision-tree
+  (import std.io std.collections std.time std.actor std.actor.supervisor std.actor.view std.ui)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; Workers: each registers its name, does a slice of work, then waits
+    ;; briefly for messages, forever. The work makes reductions move in
+    ;; the process table.
+    ;; ------------------------------------------------------------------
+
+    (defun busy (k)
+      (let loop ((i 0) (acc 0)) (if (< i k) (loop (+ i 1) (+ acc i)) acc)))
+
+    (defun send-to (name message)
+      (let ((pid (whereis name))) (when pid (send pid message))))
+
+    (defun worker (name work pause-ms)
+      (lambda ()
+        (register name (self))
+        (let loop ((n 0)) (work n) (receive-after pause-ms) (loop (+ n 1)))))
+
+    (defun market-data ()
+      (worker
+        'market-data
+        (lambda (n)
+          (busy 400)
+          (send-to 'calibrator (list 'quote n))
+          (send-to 'cva-engine (list 'tick n))
+          (send-to 'pfe-engine (list 'tick n)))
+        150))
+
+    (defun engine (name k) (worker name (lambda (n) (busy k)) 150))
+
+    (defun aggregator ()
+      (worker 'aggregator (lambda (n) (busy 1500) (send-to 'publisher (list 'report n))) 250))
+
+    (define platform-children
+      (list
+        (child-spec 'market-data (market-data) 'doc "Streams quotes to the calibrator and the engines.")
+        (supervisor-spec
+          'pricing
+          'strategy
+          'one-for-all
+          'max-restarts
+          3
+          'max-seconds
+          5
+          'doc
+          "Pricing engines that share the calibrated curve, so they restart together."
+          'children
+          (list
+            (child-spec 'calibrator (engine 'calibrator 1200) 'doc "Calibrates the hazard curve to market quotes.")
+            (child-spec 'cva-engine (engine 'cva-engine 3000) 'doc "Prices CVA for the book.")
+            (child-spec 'pfe-engine (engine 'pfe-engine 2500) 'doc "Simulates potential future exposure.")))
+        (supervisor-spec
+          'reporting
+          'strategy
+          'rest-for-one
+          'doc
+          "Reporting pipeline: the publisher depends on the aggregator."
+          'children
+          (list
+            (child-spec 'aggregator (aggregator) 'doc "Aggregates results by counterparty.")
+            (child-spec 'publisher (engine 'publisher 600) 'doc "Publishes reports downstream.")))
+        (child-spec
+          'audit
+          (engine 'audit 300)
+          'restart
+          'transient
+          'doc
+          "Writes the audit trail; restarted only if it crashes.")))
+
+    (defun start-platform ()
+      (supervisor-start
+        'strategy
+        'one-for-one
+        'name
+        'platform
+        'max-restarts
+        5
+        'max-seconds
+        10
+        'children
+        platform-children))
+
+    ;; ------------------------------------------------------------------
+    ;; App state
+    ;; ------------------------------------------------------------------
+
+    (define root (start-platform))
+
+    (define state
+      (ui:state
+        'root
+        root
+        'snap
+        (actor:tree-snapshot root 'platform)
+        'selected
+        "platform/pricing/cva-engine"))
+
+    (defun refresh! (s) (ui:set! s 'snap (actor:tree-snapshot (ui:get s 'root) 'platform)))
+
+    (defun selected-row (s) (actor:find (ui:get s 'snap) (ui:get s 'selected)))
+
+    (defun selected-pid (s)
+      (let ((row (selected-row s)))
+        (if (and row (cdr (assoc 'alive row))) (cdr (assoc 'pid row)) #f)))
+
+    (defun crash-selected! (s)
+      (let ((pid (selected-pid s))) (when pid (exit pid 'crash) (time:sleep-ms 50) (refresh! s))))
+
+    (defun kill-selected! (s)
+      (let ((pid (selected-pid s))) (when pid (kill pid) (time:sleep-ms 50) (refresh! s))))
+
+    ;; Crash the calibrator four times, each time after its restart: more
+    ;; than pricing's 3 restarts in 5 s.
+    (defun restart-storm! (s)
+      (let loop
+        ((i 0))
+        (when (< i 4)
+          (let ((pid (whereis 'calibrator))) (when pid (exit pid 'crash)))
+          (time:sleep-ms 120)
+          (loop (+ i 1))))
+      (refresh! s))
+
+    (defun restart-platform! (s)
+      (let ((old (ui:get s 'root)))
+        (when (alive? old) (kill old))
+        (time:sleep-ms 100)
+        (ui:set! s 'root (start-platform))
+        (time:sleep-ms 100)
+        (refresh! s)))
+
+    ;; ------------------------------------------------------------------
+    ;; View
+    ;; ------------------------------------------------------------------
+
+    (define tree-info
+      (string-append
+        "**Supervision tree.** Each supervisor starts its children, watches them, "
+        "and restarts them by its strategy when they exit:\n\n"
+        "- **one-for-one**: only the failed child;\n"
+        "- **one-for-all**: every child (they share state);\n"
+        "- **rest-for-one**: the failed child and those started after it.\n\n"
+        "A supervisor gives up when its children restart more than `max-restarts` "
+        "times in `max-seconds`: it stops them and exits, and its own supervisor "
+        "decides what happens next. Children are linked to their supervisor, so "
+        "nothing outlives the tree.\n\n"
+        "The number on each actor is its restart count; marked actors restarted "
+        "in the last few seconds. Hover an actor for what it does."))
+
+    (define table-info
+      (string-append
+        "Every actor with its scheduler state: **state** (running, runnable, "
+        "waiting), **mailbox** length and **reductions**, the VM work it has "
+        "done. Actors are preempted after a budget of reductions, so one busy "
+        "actor cannot starve the others."))
+
+    (defun controls (s)
+      (let ((row (selected-row s)) (live (if (selected-pid s) #t #f)))
+        (ui:panel
+          'title
+          "Actor"
+          'icon
+          "cpu"
+          (or
+            (actor:node-details (ui:get s 'snap) (ui:get s 'selected))
+            (ui:text "Click an actor in the tree." 'muted #t))
+          (ui:row
+            (ui:button "Crash" 'variant "primary" 'disabled (not live) 'on-click (lambda (ev) (crash-selected! s)))
+            (ui:button "Kill" 'disabled (not live) 'on-click (lambda (ev) (kill-selected! s))))
+          (if (and row (not (cdr (assoc 'alive row))))
+            (ui:text "Stopped." 'muted #t)
+            #f))))
+
+    (defun scenarios (s)
+      (ui:panel
+        'title
+        "Scenarios"
+        'icon
+        "flask-conical"
+        (ui:button "Restart storm (pricing gives up)" 'on-click (lambda (ev) (restart-storm! s)))
+        (ui:button "Restart the platform" 'on-click (lambda (ev) (restart-platform! s)))))
+
+    (defun view (s)
+      (let ((snap (ui:get s 'snap)))
+        (ui:window
+          "Supervision tree"
+          'id
+          "eta.cookbook.supervision-tree"
+          (ui:row
+            (ui:column
+              'flex
+              1.6
+              (if (cdr (assoc 'root snap))
+                (actor:tree-graph
+                  snap
+                  'title
+                  "Supervision tree"
+                  'subtitle
+                  "Click an actor to select it"
+                  'info
+                  tree-info
+                  'selected
+                  (ui:get s 'selected)
+                  'on-select
+                  (lambda (path) (ui:set! s 'selected path))
+                  'height
+                  420)
+                (ui:panel
+                  'title
+                  "Supervision tree"
+                  (ui:text "The platform has stopped." 'tone "critical")
+                  (ui:button "Start it again" 'variant "primary" 'on-click (lambda (ev) (restart-platform! s)))))
+              (ui:panel
+                'title
+                "Actors"
+                'icon
+                "layers"
+                'info
+                table-info
+                (actor:process-table
+                  snap
+                  'selected
+                  (ui:get s 'selected)
+                  'on-select
+                  (lambda (row) (ui:set! s 'selected (cdr (assoc 'path row))))
+                  'height
+                  300)))
+            (ui:column
+              'width
+              400
+              (controls s)
+              (scenarios s)
+              (ui:panel 'title "Events" 'icon "workflow" (actor:event-table snap 'height 360)))))))
+
+    (ui:run view state 'on-tick refresh! 'tick-ms 500)
+    (kill (ui:get state 'root))))

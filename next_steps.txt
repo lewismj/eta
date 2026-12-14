@@ -1,0 +1,11 @@
+call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+cd /d C:\Users\lewis\develop\eta
+set ETA_MODULE_PATH=
+cmake --build build-release -j 2
+build-release\eta\qa\test\eta_core_test.exe --run_test=builtin_sync_tests,actor_scheduler_tests,actor_runtime_tests
+build-release\eta\tools\test_runner\eta_test.exe --path stdlib stdlib\tests\actor_supervisor.test.eta
+build-release\eta\tools\test_runner\eta_test.exe --path stdlib stdlib\tests\actor.test.eta
+build-release\eta\tools\test_runner\eta_test.exe --path stdlib stdlib\tests\actor_pool.test.eta
+etai cookbook\concurrency\supervision-tree.eta
+
+The pool test is there because the pool runs on top of the actor runtime, which this change touches. The Eta files have only been reviewed by reading them, so expect some fixes on the first run.

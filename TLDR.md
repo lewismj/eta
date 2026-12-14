@@ -80,7 +80,7 @@ C:\tmp\eta-v0.0.2-win-x64>
 
 The `cookbook/` directory inside the release bundle contains several `.eta` programs.
 
-Try the BEAM-like actor examples first if you want to exercise the new
+Try the Erlang-style actor examples first if you want to exercise the new
 PID/mailbox runtime:
 
 ```console

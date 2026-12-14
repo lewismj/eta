@@ -1,0 +1,335 @@
+;;; std/actor/view.eta - Live views of a supervision tree for std.ui apps.
+;;;
+;;; Take a snapshot of a running tree, then draw it:
+;;;
+;;;   (define snap (actor:tree-snapshot sup 'app))
+;;;   (ui:row
+;;;     (actor:tree-graph snap 'title "Supervision tree")
+;;;     (actor:event-table snap))
+;;;
+;;; A snapshot is plain data: the tree from `supervisor-tree`, flattened
+;;; into one row per actor with its scheduler state from `process-info`
+;;; (run state, mailbox length, reductions), and the supervisors' recent
+;;; events merged newest first. Take a new one on each UI tick to watch the
+;;; tree live: restarted actors are marked, and restart counts pulse.
+;;;
+;;; Every actor has a path id such as "app/pricing/cva", which the graph
+;;; and tables use as their key and `actor:find` looks up.
+
+(module std.actor.view
+  (export actor:tree-snapshot
+    actor:snapshot-nodes
+    actor:snapshot-events
+    actor:find
+    actor:tree-graph
+    actor:process-table
+    actor:event-table
+    actor:node-details)
+  (import std.actor std.actor.supervisor std.collections std.io std.time std.ui std.chart)
+  (begin
+
+    (defun %get (alist key default)
+      (if (pair? alist) (let ((hit (assoc key alist))) (if hit (cdr hit) default)) default))
+
+    (defun %str (v)
+      (cond ((string? v) v)
+        ((symbol? v) (symbol->string v))
+        ((not v) "")
+        (else (display->string v))))
+
+    ;; How recently a restart still marks an actor in the graph.
+    (define %recent-ms 2500)
+
+    ;; ------------------------------------------------------------------
+    ;; Snapshot
+    ;; ------------------------------------------------------------------
+
+    (defun %process-fields (pid)
+      (let ((info (if pid (process-info pid) #f)))
+        (if (pair? info)
+          (list
+            (cons 'state (%get info 'state 'exited))
+            (cons 'state-text (%str (%get info 'state 'exited)))
+            (cons 'mailbox (%get info 'message-queue-len 0))
+            (cons 'reductions (%get info 'reductions 0))
+            (cons 'last-yield (%get info 'last-yield-reason 'none)))
+          (list (cons 'state 'exited) (cons 'state-text "exited") (cons 'mailbox 0) (cons 'reductions 0) (cons 'last-yield 'none)))))
+
+    ;; The newest restart event of a supervisor, as (time-ms strategy
+    ;; child-id), when it is recent.
+    (defun %recent-restart (events now)
+      (let
+        loop
+        ((es events))
+        (cond ((null? es) #f)
+          ((> (- now (car (car es))) %recent-ms) #f)
+          ((eq? (car (cdr (car es))) 'restart) (car es))
+          (else (loop (cdr es))))))
+
+    (defun %index-of-id (children id)
+      (let
+        loop
+        ((cs children) (i 0))
+        (cond ((null? cs) #f) ((equal? (%get (car cs) 'id #f) id) i) (else (loop (cdr cs) (+ i 1))))))
+
+    ;; Was child number `index` restarted by its supervisor's latest
+    ;; restart? Follows the strategy: one-for-one restarts the failed child,
+    ;; rest-for-one it and those after it, one-for-all every child.
+    (defun %restarted? (restart children index)
+      (if (not restart)
+        #f
+        (let* ((strategy (car (cdr (cdr (cdr restart)))))
+               (failed (%index-of-id children (car (cdr (cdr restart))))))
+          (cond ((not failed) #f)
+            ((eq? strategy 'one-for-all) #t)
+            ((eq? strategy 'rest-for-one) (>= index failed))
+            ((eq? strategy 'requested) (= index failed))
+            (else (= index failed))))))
+
+    ;; Flatten one tree node and its descendants into rows (depth first,
+    ;; parents before children).
+    (defun %flatten (node parent-path depth restarted now)
+      (let* ((id (%get node 'id 'actor))
+             (path (if parent-path (string-append parent-path "/" (%str id)) (%str id)))
+             (kind (%get node 'type 'worker))
+             (pid (%get node 'pid #f))
+             (alive (and pid (%get node 'alive #f)))
+             (children (%get node 'children '()))
+             (events (%get node 'events '()))
+             (restart (%recent-restart events now))
+             (row
+               (append
+                 (list
+                   (cons 'path path)
+                   (cons 'parent parent-path)
+                   (cons 'id id)
+                   (cons 'label (%str id))
+                   (cons 'kind kind)
+                   (cons 'kind-text (%str kind))
+                   (cons 'pid pid)
+                   (cons 'pid-text (if pid (%str pid) "-"))
+                   (cons 'alive (if alive #t #f))
+                   (cons 'depth depth)
+                   (cons 'doc (%get node 'doc ""))
+                   (cons 'restart (%get node 'restart 'permanent))
+                   (cons 'restarts (%get node 'restarts 0))
+                   (cons 'strategy (%get node 'strategy #f))
+                   (cons 'recently-restarted restarted))
+                 (%process-fields (if alive pid #f)))))
+        (cons
+          row
+          (let
+            loop
+            ((cs children) (i 0) (acc '()))
+            (if (null? cs)
+              acc
+              (loop
+                (cdr cs)
+                (+ i 1)
+                (append acc (%flatten (car cs) path (+ depth 1) (%restarted? restart children i) now))))))))
+
+    ;; Every supervisor's events, tagged with its path, newest first.
+    (defun %collect-events (rows tree now)
+      (let
+        walk
+        ((node tree) (path (%str (%get tree 'id 'actor))) (acc '()))
+        (let* ((own
+                 (map*
+                   (lambda (e)
+                     (list
+                       (cons 'key (string-append path "#" (number->string (car e)) "#" (%str (car (cdr e))) "#" (%str (car (cdr (cdr e))))))
+                       (cons 'time-ms (car e))
+                       (cons 'ago (/ (- now (car e)) 1000.0))
+                       (cons 'supervisor path)
+                       (cons 'event (%str (car (cdr e))))
+                       (cons 'child (%str (car (cdr (cdr e)))))
+                       (cons 'detail (%str (car (cdr (cdr (cdr e))))))))
+                   (%get node 'events '())))
+               (with-own (append acc own)))
+          (foldl
+            (lambda (acc2 child)
+              (if (eq? (%get child 'type 'worker) 'supervisor)
+                (walk child (string-append path "/" (%str (%get child 'id 'actor))) acc2)
+                acc2))
+            with-own
+            (%get node 'children '())))))
+
+    ;;@doc (actor:tree-snapshot supervisor [name])
+    ;;@category Actor
+    ;;@module std.actor.view
+    ;; Snapshot a supervision tree for drawing: an association list with
+    ;; 'root (the `supervisor-tree`), 'nodes (one row per actor: 'path
+    ;; 'parent 'id 'label 'kind 'kind-text 'pid 'pid-text 'alive 'depth 'doc 'restart
+    ;; 'restarts 'strategy 'recently-restarted 'state 'state-text 'mailbox
+    ;; 'reductions
+    ;; 'last-yield), 'events (newest first: 'time-ms 'ago 'supervisor
+    ;; 'event 'child 'detail) and 'time-ms. With no answer from the root,
+    ;; 'nodes and 'events are empty and 'root is #f.
+    ;;@example
+    ;; (actor:tree-snapshot sup 'app)
+    (defun actor:tree-snapshot (supervisor . rest)
+      (let* ((name (if (null? rest) 'supervisor (car rest)))
+             (tree (supervisor-tree supervisor name))
+             (now (time:now-ms)))
+        (if (not tree)
+          (list (cons 'root #f) (cons 'nodes '()) (cons 'events '()) (cons 'time-ms now))
+          (let ((rows (%flatten tree #f 0 #f now)))
+            (list
+              (cons 'root tree)
+              (cons 'nodes rows)
+              (cons 'events (sort (lambda (a b) (> (%get a 'time-ms 0) (%get b 'time-ms 0))) (%collect-events rows tree now)))
+              (cons 'time-ms now))))))
+
+    (defun actor:snapshot-nodes (snapshot) (%get snapshot 'nodes '()))
+    (defun actor:snapshot-events (snapshot) (%get snapshot 'events '()))
+
+    ;;@doc (actor:find snapshot path)
+    ;;@category Actor
+    ;;@module std.actor.view
+    ;; The row for the actor at `path` ("app/pricing/cva"), or #f.
+    ;;@example
+    ;; (actor:find snap "app/feed")
+    (defun actor:find (snapshot path)
+      (let
+        loop
+        ((rows (actor:snapshot-nodes snapshot)))
+        (cond ((null? rows) #f)
+          ((equal? (%get (car rows) 'path "") path) (car rows))
+          (else (loop (cdr rows))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Views
+    ;; ------------------------------------------------------------------
+
+    (defun %strategy-badge (strategy)
+      (cond ((eq? strategy 'one-for-one) "one-for-one")
+        ((eq? strategy 'one-for-all) "one-for-all")
+        ((eq? strategy 'rest-for-one) "rest-for-one")
+        (else #f)))
+
+    (defun %note (row)
+      (let ((doc (%get row 'doc "")))
+        (string-append
+          (if (equal? doc "") "" (string-append doc "\n"))
+          (%str (%get row 'kind 'worker))
+          " "
+          (%get row 'pid-text "-")
+          ", "
+          (%str (%get row 'state 'exited))
+          ", mailbox "
+          (number->string (%get row 'mailbox 0))
+          ", "
+          (number->string (%get row 'restarts 0))
+          " restarts")))
+
+    (defun %graph-node (row)
+      (let* ((kind (%get row 'kind 'worker))
+             (alive (%get row 'alive #f))
+             (restarts (%get row 'restarts 0))
+             (badge
+               (if (eq? kind 'supervisor)
+                 (%strategy-badge (%get row 'strategy #f))
+                 (if (> restarts 0) (string-append (number->string restarts) " restarts") #f))))
+        (append
+          (list
+            (cons 'id (%get row 'path ""))
+            (cons 'label (%get row 'label ""))
+            (cons 'value restarts)
+            (cons 'format "int")
+            (cons 'group (cond ((not alive) "latent") ((eq? kind 'supervisor) "control") (else "driver")))
+            (cons 'note (%note row)))
+          (if badge (list (cons 'badge badge)) '())
+          (if (%get row 'recently-restarted #f) (list (cons 'mark "intervened")) '()))))
+
+    (defun %graph-edges (rows)
+      (foldl
+        (lambda (acc row)
+          (let ((parent (%get row 'parent #f)))
+            (if parent
+              (append
+                acc
+                (list
+                  (append
+                    (list (cons 'from parent) (cons 'to (%get row 'path "")))
+                    (if (%get row 'alive #f) '() (list (cons 'tone "removed"))))))
+              acc)))
+        '()
+        rows))
+
+    ;;@doc (actor:tree-graph snapshot . props)
+    ;;@category Actor
+    ;;@module std.actor.view
+    ;; The tree as a graph, root on the left: supervisors show their
+    ;; strategy, workers their restart count; stopped actors are greyed and
+    ;; recently restarted ones marked. Hover for an actor's 'doc and state.
+    ;; Props go to `chart:dag` ('title, 'selected, 'on-select called with a
+    ;; path, 'height, 'flex, 'info ...).
+    ;;@example
+    ;; (actor:tree-graph snap 'title "Supervision tree")
+    (defun actor:tree-graph (snapshot . props)
+      (let ((rows (actor:snapshot-nodes snapshot)))
+        (apply chart:dag (map* %graph-node rows) (%graph-edges rows) (append (list 'arrows #t) props))))
+
+    ;;@doc (actor:process-table snapshot . props)
+    ;;@category Actor
+    ;;@module std.actor.view
+    ;; One row per actor: path, kind, run state, mailbox length,
+    ;; reductions, restarts and what it does. Props go to `ui:table`
+    ;; ('title, 'selected, 'on-select called with the row, 'height).
+    ;;@example
+    ;; (actor:process-table snap 'title "Actors")
+    (defun actor:process-table (snapshot . props)
+      (apply
+        ui:table
+        (actor:snapshot-nodes snapshot)
+        '((path "Actor")
+          (kind-text "Kind")
+          (state-text "State")
+          (mailbox "Mailbox" "int")
+          (reductions "Reductions" "int")
+          (restarts "Restarts" "int")
+          (doc "Does"))
+        (append (list 'key 'path) props)))
+
+    ;;@doc (actor:event-table snapshot . props)
+    ;;@category Actor
+    ;;@module std.actor.view
+    ;; The supervisors' recent events, newest first: starts, exits (with
+    ;; the reason), restarts (with the strategy) and give-ups. Props go to
+    ;; `ui:table`.
+    ;;@example
+    ;; (actor:event-table snap 'title "Events")
+    (defun actor:event-table (snapshot . props)
+      (apply
+        ui:table
+        (actor:snapshot-events snapshot)
+        '((ago "Seconds ago" "num") (supervisor "Supervisor") (event "Event") (child "Child") (detail "Detail"))
+        (append (list 'key 'key) props)))
+
+    ;;@doc (actor:node-details snapshot path)
+    ;;@category Actor
+    ;;@module std.actor.view
+    ;; Key/value details of one actor, for a side panel; #f when `path` is
+    ;; not in the snapshot.
+    ;;@example
+    ;; (actor:node-details snap "app/feed")
+    (defun actor:node-details (snapshot path)
+      (let ((row (actor:find snapshot path)))
+        (if (not row)
+          #f
+          (ui:kv
+            (append
+              (list
+                (cons "Actor" (%get row 'path ""))
+                (cons "Does" (let ((d (%get row 'doc ""))) (if (equal? d "") "-" d)))
+                (cons "Kind" (%str (%get row 'kind 'worker)))
+                (cons "Pid" (%get row 'pid-text "-"))
+                (cons "State" (%str (%get row 'state 'exited)))
+                (cons "Last yield" (%str (%get row 'last-yield 'none)))
+                (cons "Mailbox" (number->string (%get row 'mailbox 0)))
+                (cons "Reductions" (number->string (%get row 'reductions 0)))
+                (cons "Restart policy" (%str (%get row 'restart 'permanent)))
+                (cons "Restarts" (number->string (%get row 'restarts 0))))
+              (if (eq? (%get row 'kind 'worker) 'supervisor)
+                (list (cons "Strategy" (%str (%get row 'strategy #f))))
+                '()))))))))

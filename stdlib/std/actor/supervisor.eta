@@ -1,10 +1,46 @@
-;;; std/actor/supervisor.eta - Local actor supervision helpers.
+;;; std/actor/supervisor.eta - Erlang-style actor supervision.
+;;;
+;;; A supervisor starts child actors from child specs, restarts them when
+;;; they exit (one-for-one, one-for-all or rest-for-one), and gives up when
+;;; children restart more than 'max-restarts times in 'max-seconds: it then
+;;; shuts its children down and exits, so its own supervisor can react.
+;;;
+;;; Supervisors nest. A child whose spec has 'type 'supervisor runs a
+;;; supervisor in the child process (see `supervisor-spec`), which makes a
+;;; supervision tree:
+;;;
+;;;   (supervisor-start-link
+;;;     'strategy 'one-for-one
+;;;     'children
+;;;       (list (child-spec 'feed (lambda () (run-feed)) 'doc "Market data feed")
+;;;             (supervisor-spec 'pricing
+;;;               'strategy 'one-for-all
+;;;               'doc "Pricing engines, restarted together"
+;;;               'children (list (child-spec 'cva (lambda () (run-cva)))
+;;;                               (child-spec 'pfe (lambda () (run-pfe)))))))
+;;;
+;;; Lifetimes follow Erlang:
+;;;   - a supervisor links to and monitors each child, and traps exits: when
+;;;     a supervisor dies, however it dies, its children die with it;
+;;;   - it stops a child by sending exit reason 'shutdown and waiting up to
+;;;     the child's 'shutdown time (ms) for it to finish, then killing it;
+;;;     'brutal-kill kills at once, 'infinity waits (the default for
+;;;     supervisors, which stop their own children first);
+;;;   - children stop in reverse start order;
+;;;   - a supervisor started with a parent (`supervisor-start-link`, or as a
+;;;     child) stops its children and exits when the parent exits.
+;;;
+;;; `supervisor-tree` returns a snapshot of a whole tree (children, restart
+;;; counts, each child's 'doc, recent events) for tools such as
+;;; `std.actor.view`.
 
 (module std.actor.supervisor
   (export child-spec
     make-child-spec
+    supervisor-spec
     supervisor-start
     supervisor-start-link
+    supervisor-run
     supervisor-pid?
     supervisor-which-children
     supervisor-count-children
@@ -12,11 +48,17 @@
     supervisor-terminate-child
     supervisor-restart-child
     supervisor-delete-child
+    supervisor-describe
+    supervisor-tree
     one-for-one
     one-for-all
     rest-for-one)
   (import std.actor std.collections std.time)
   (begin
+
+    ;; ------------------------------------------------------------------
+    ;; Options and child specs
+    ;; ------------------------------------------------------------------
 
     (defun %plist-get (plist key default)
       (if (null? plist)
@@ -28,44 +70,107 @@
     (defun %spec-ref (spec key default)
       (let ((entry (assoc key spec))) (if entry (cdr entry) default)))
 
+    ;; Supervisors stop their own children before they exit, so they get as
+    ;; long as they need; workers get five seconds.
+    (defun %default-shutdown (kind) (if (eq? kind 'supervisor) 'infinity 5000))
+
+    ;;@doc (make-child-spec id start . options)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; One child: `start` is a zero-argument procedure, the child's body,
+    ;; run in a new actor. Options: 'restart ('permanent, 'transient,
+    ;; 'temporary), 'shutdown (ms, 'brutal-kill or 'infinity), 'type
+    ;; ('worker or 'supervisor), 'doc (what the child does, shown by
+    ;; std.actor.view) and 'modules (metadata).
+    ;;@example
+    ;; (make-child-spec 'feed (lambda () (run-feed)) 'doc "Market data feed")
     (defun make-child-spec (id start . rest)
-      (let ((restart (%plist-get rest 'restart 'permanent))
-            (shutdown (%plist-get rest 'shutdown 5000))
-            (kind (%plist-get rest 'type 'worker))
-            (modules (%plist-get rest 'modules '())))
+      (let* ((kind (%plist-get rest 'type 'worker))
+             (restart (%plist-get rest 'restart 'permanent))
+             (shutdown (%plist-get rest 'shutdown (%default-shutdown kind)))
+             (doc (%plist-get rest 'doc ""))
+             (modules (%plist-get rest 'modules '())))
         (list
           (cons 'id id)
           (cons 'start start)
           (cons 'restart restart)
           (cons 'shutdown shutdown)
           (cons 'type kind)
+          (cons 'doc doc)
           (cons 'modules modules))))
 
     (defun child-spec (id start . rest) (apply make-child-spec (cons id (cons start rest))))
 
     (defun %normalize-spec (spec)
-      (make-child-spec
-        (%spec-ref spec 'id #f)
-        (%spec-ref spec 'start #f)
-        'restart
-        (%spec-ref spec 'restart 'permanent)
-        'shutdown
-        (%spec-ref spec 'shutdown 5000)
-        'type
-        (%spec-ref spec 'type 'worker)
-        'modules
-        (%spec-ref spec 'modules '())))
+      (let ((kind (%spec-ref spec 'type 'worker)))
+        (make-child-spec
+          (%spec-ref spec 'id #f)
+          (%spec-ref spec 'start #f)
+          'restart
+          (%spec-ref spec 'restart 'permanent)
+          'shutdown
+          (%spec-ref spec 'shutdown (%default-shutdown kind))
+          'type
+          kind
+          'doc
+          (%spec-ref spec 'doc "")
+          'modules
+          (%spec-ref spec 'modules '()))))
 
-    (defun %make-entry (spec pid ref) (vector (%spec-ref spec 'id #f) spec pid ref))
+    ;;@doc (supervisor-spec id . options)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; A child spec for a nested supervisor. Takes the supervisor options
+    ;; ('strategy, 'children, 'max-restarts, 'max-seconds) and the child
+    ;; options 'restart, 'shutdown and 'doc.
+    ;;@example
+    ;; (supervisor-spec 'pricing 'strategy 'one-for-all 'children (list spec-a spec-b))
+    (defun supervisor-spec (id . options)
+      (let ((sup-options (cons 'name (cons id options))))
+        (make-child-spec
+          id
+          (lambda () (apply supervisor-run sup-options))
+          'type
+          'supervisor
+          'restart
+          (%plist-get options 'restart 'permanent)
+          'shutdown
+          (%plist-get options 'shutdown 'infinity)
+          'doc
+          (%plist-get options 'doc ""))))
+
+    ;; ------------------------------------------------------------------
+    ;; Child entries: #(id spec pid monitor-ref restart-count)
+    ;; ------------------------------------------------------------------
+
+    (defun %make-entry (spec pid ref restarts) (vector (%spec-ref spec 'id #f) spec pid ref restarts))
 
     (defun %entry-id (entry) (vector-ref entry 0))
     (defun %entry-spec (entry) (vector-ref entry 1))
     (defun %entry-pid (entry) (vector-ref entry 2))
     (defun %entry-ref (entry) (vector-ref entry 3))
+    (defun %entry-restarts (entry) (vector-ref entry 4))
 
-    (defun %start-one (spec)
-      (let* ((start (%spec-ref spec 'start #f)) (pid (spawn start)) (ref (monitor pid)))
-        (%make-entry spec pid ref)))
+    ;; A nested supervisor learns its parent from the first message in its
+    ;; mailbox (see %start-one and supervisor-run). Workers get no message.
+    (defun %parent-message? (msg)
+      (and (pair? msg) (eq? (car msg) 'supervisor-parent) (pair? (cdr msg))))
+
+    ;; Start one child: monitor first (a monitor on a pid that has already
+    ;; exited still delivers DOWN), then link, so no exit is missed. The
+    ;; monitor reports every exit, normal ones included; the link takes the
+    ;; child down with the supervisor.
+    (defun %start-one (spec restarts)
+      (let* ((start (%spec-ref spec 'start #f))
+             (parent (self))
+             (body
+               (if (eq? (%spec-ref spec 'type 'worker) 'supervisor)
+                 (lambda () (send (self) (list 'supervisor-parent parent)) (start))
+                 start))
+             (pid (spawn body))
+             (ref (monitor pid)))
+        (link pid)
+        (%make-entry spec pid ref restarts)))
 
     (defun %start-children (specs)
       (let* ((count (length specs)) (children (make-vector count #f)))
@@ -73,7 +178,7 @@
           loop
           ((i 0) (rest specs))
           (when (< i count)
-            (vector-set! children i (%start-one (car rest)))
+            (vector-set! children i (%start-one (car rest) 0))
             (loop (+ i 1) (cdr rest))))
         children))
 
@@ -91,6 +196,10 @@
           ((i 0))
           (if (>= i n) #f (if (equal? (%entry-id (vector-ref children i)) id) i (loop (+ i 1)))))))
 
+    ;; ------------------------------------------------------------------
+    ;; Messages
+    ;; ------------------------------------------------------------------
+
     (defun %down-message? (msg)
       (and
         (pair? msg)
@@ -102,6 +211,12 @@
 
     (defun %down-ref (msg) (car (cdr msg)))
     (defun %down-reason (msg) (car (cdr (cdr (cdr (cdr msg))))))
+
+    (defun %exit-message? (msg)
+      (and (pair? msg) (eq? (car msg) 'EXIT) (pair? (cdr msg)) (pair? (cdr (cdr msg)))))
+
+    (defun %exit-from (msg) (car (cdr msg)))
+    (defun %exit-reason (msg) (car (cdr (cdr msg))))
 
     (defun %control-message? (msg)
       (and
@@ -129,20 +244,43 @@
           (equal? (car (cdr msg)) ref))))
 
     (defun %supervisor-call (supervisor request timeout-ms)
-      (let ((ref (list 'supervisor-ref (time:monotonic-ms) (mailbox-length))))
+      (let ((ref (list 'supervisor-ref (self) supervisor (time:now-ns))))
         (send supervisor (list 'supervisor-call (self) ref request))
         (receive
           (list (match-case (%reply-matcher ref) (lambda (msg) (car (cdr (cdr msg))))))
           timeout-ms
           (lambda () #f))))
 
+    ;; ------------------------------------------------------------------
+    ;; Stopping children
+    ;; ------------------------------------------------------------------
+
+    (defun %down-for (ref)
+      (lambda (msg) (and (%down-message? msg) (equal? (%down-ref msg) ref))))
+
+    ;; Drop an EXIT from `pid` that was queued before the unlink took effect.
+    (defun %flush-exit (pid)
+      (receive-match (lambda (msg) (and (%exit-message? msg) (equal? (%exit-from msg) pid))) 0))
+
+    ;; Stop one child as its 'shutdown says and wait until it has exited.
     (defun %stop-entry! (entry)
       (let ((ref (%entry-ref entry)) (pid (%entry-pid entry)))
-        (when ref (demonitor ref #t))
-        (when pid (kill pid))
+        (when pid
+          (let ((shutdown (%spec-ref (%entry-spec entry) 'shutdown 5000)))
+            (unlink pid)
+            (if (eq? shutdown 'brutal-kill) (kill pid) (exit pid 'shutdown))
+            (let ((down
+                    (if ref
+                      (receive-match (%down-for ref) (if (eq? shutdown 'infinity) 'wait shutdown))
+                      #t)))
+              (unless down
+                (kill pid)
+                (receive-match (%down-for ref) 5000)))
+            (%flush-exit pid)))
         (vector-set! entry 2 #f)
         (vector-set! entry 3 #f)))
 
+    ;; Reverse start order, as in Erlang.
     (defun %stop-range! (children start end)
       (let loop ((i end)) (when (>= i start) (%stop-entry! (vector-ref children i)) (loop (- i 1)))))
 
@@ -151,8 +289,11 @@
         loop
         ((i start))
         (when (<= i end)
-          (let* ((entry (vector-ref children i)) (spec (%entry-spec entry)))
-            (vector-set! children i (%start-one spec)))
+          (let ((entry (vector-ref children i)))
+            (vector-set!
+              children
+              i
+              (%start-one (%entry-spec entry) (+ (%entry-restarts entry) 1))))
           (loop (+ i 1)))))
 
     (defun %restart-range! (children start end)
@@ -180,6 +321,49 @@
     (defun %record-restart (history window-ms)
       (let ((now (time:monotonic-ms))) (cons now (%prune-restart-history history now window-ms))))
 
+    (defun %apply-strategy-restart! (children strategy failed-index)
+      (let ((last-index (- (vector-length children) 1)))
+        (if (< last-index 0)
+          children
+          (cond ((eq? strategy 'one-for-all) (%restart-range! children 0 last-index))
+            ((eq? strategy 'rest-for-one) (%restart-range! children failed-index last-index))
+            (else (%restart-range! children failed-index failed-index))))))
+
+    (defun %shutdown-all! (children)
+      (let ((last-index (- (vector-length children) 1)))
+        (when (>= last-index 0) (%stop-range! children 0 last-index))))
+
+    ;; ------------------------------------------------------------------
+    ;; State: #(children strategy max-restarts window-ms history events
+    ;;          parent name max-seconds)
+    ;; ------------------------------------------------------------------
+
+    (define %event-limit 40)
+
+    (defun %st-children (st) (vector-ref st 0))
+    (defun %st-strategy (st) (vector-ref st 1))
+    (defun %st-max-restarts (st) (vector-ref st 2))
+    (defun %st-window-ms (st) (vector-ref st 3))
+    (defun %st-history (st) (vector-ref st 4))
+    (defun %st-events (st) (vector-ref st 5))
+    (defun %st-parent (st) (vector-ref st 6))
+    (defun %st-name (st) (vector-ref st 7))
+    (defun %st-max-seconds (st) (vector-ref st 8))
+
+    (defun %take-n (xs n)
+      (if (or (null? xs) (<= n 0)) '() (cons (car xs) (%take-n (cdr xs) (- n 1)))))
+
+    ;; Events, newest first: (time-ms kind child-id detail).
+    (defun %log! (st kind id detail)
+      (vector-set!
+        st
+        5
+        (%take-n (cons (list (time:now-ms) kind id detail) (%st-events st)) %event-limit)))
+
+    ;; ------------------------------------------------------------------
+    ;; Requests
+    ;; ------------------------------------------------------------------
+
     (defun %children-snapshot (children)
       (let ((n (vector-length children)))
         (let
@@ -200,10 +384,41 @@
             (let ((entry (vector-ref children i)))
               (loop (+ i 1) (if (%entry-pid entry) (+ count 1) count)))))))
 
-    (defun %append-child (children spec)
+    ;; One child as plain data (no closures, so it can travel in a message).
+    (defun %describe-entry (entry)
+      (let ((spec (%entry-spec entry)))
+        (list
+          (cons 'id (%entry-id entry))
+          (cons 'pid (%entry-pid entry))
+          (cons 'type (%spec-ref spec 'type 'worker))
+          (cons 'restart (%spec-ref spec 'restart 'permanent))
+          (cons 'shutdown (%spec-ref spec 'shutdown 5000))
+          (cons 'doc (%spec-ref spec 'doc ""))
+          (cons 'restarts (%entry-restarts entry)))))
+
+    (defun %describe (st)
+      (let ((children (%st-children st)))
+        (list
+          (cons 'name (%st-name st))
+          (cons 'pid (self))
+          (cons 'strategy (%st-strategy st))
+          (cons 'max-restarts (%st-max-restarts st))
+          (cons 'max-seconds (%st-max-seconds st))
+          (cons 'recent-restarts (length (%st-history st)))
+          (cons
+            'children
+            (let
+              loop
+              ((i 0) (acc '()))
+              (if (>= i (vector-length children))
+                (reverse acc)
+                (loop (+ i 1) (cons (%describe-entry (vector-ref children i)) acc)))))
+          (cons 'events (%st-events st)))))
+
+    (defun %append-entry (children entry)
       (let* ((n (vector-length children)) (out (make-vector (+ n 1) #f)))
         (let copy ((i 0)) (when (< i n) (vector-set! out i (vector-ref children i)) (copy (+ i 1))))
-        (vector-set! out n (%start-one (%normalize-spec spec)))
+        (vector-set! out n entry)
         out))
 
     (defun %remove-index (children idx)
@@ -217,97 +432,158 @@
               (loop (+ i 1) j)
               (begin (vector-set! out j (vector-ref children i)) (loop (+ i 1) (+ j 1))))))))
 
-    (defun %handle-request (children request)
-      (if (not (pair? request))
-        (cons children #f)
-        (let ((op (car request)))
-          (cond ((eq? op 'which-children) (cons children (%children-snapshot children)))
-            ((eq? op 'count-children) (cons children (%children-alive-count children)))
-            ((and (eq? op 'start-child) (pair? (cdr request)))
-             (let ((next (%append-child children (car (cdr request)))))
-               (cons next (%children-snapshot next))))
-            ((and (eq? op 'terminate-child) (pair? (cdr request)))
-             (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
-               (if idx
-                 (begin (%stop-entry! (vector-ref children idx)) (cons children #t))
-                 (cons children #f))))
-            ((and (eq? op 'restart-child) (pair? (cdr request)))
-             (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
-               (if idx
-                 (begin (%restart-range! children idx idx) (cons children #t))
-                 (cons children #f))))
-            ((and (eq? op 'delete-child) (pair? (cdr request)))
-             (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
-               (if idx
-                 (begin
-                   (%stop-entry! (vector-ref children idx))
-                   (cons (%remove-index children idx) #t))
-                 (cons children #f))))
-            (else (cons children #f))))))
+    ;; Handle one request; returns the reply value.
+    (defun %handle-request! (st request)
+      (let ((children (%st-children st)))
+        (if (not (pair? request))
+          #f
+          (let ((op (car request)))
+            (cond ((eq? op 'which-children) (%children-snapshot children))
+              ((eq? op 'count-children) (%children-alive-count children))
+              ((eq? op 'describe) (%describe st))
+              ((and (eq? op 'start-child) (pair? (cdr request)))
+               (let ((entry (%start-one (%normalize-spec (car (cdr request))) 0)))
+                 (vector-set! st 0 (%append-entry children entry))
+                 (%log! st 'start (%entry-id entry) 'added)
+                 (%children-snapshot (%st-children st))))
+              ((and (eq? op 'terminate-child) (pair? (cdr request)))
+               (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
+                 (if idx
+                   (begin (%stop-entry! (vector-ref children idx)) (%log! st 'stop id 'requested) #t)
+                   #f)))
+              ((and (eq? op 'restart-child) (pair? (cdr request)))
+               (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
+                 (if idx
+                   (begin
+                     (%restart-range! children idx idx)
+                     (%log! st 'restart id 'requested)
+                     #t)
+                   #f)))
+              ((and (eq? op 'delete-child) (pair? (cdr request)))
+               (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
+                 (if idx
+                   (begin
+                     (%stop-entry! (vector-ref children idx))
+                     (vector-set! st 0 (%remove-index children idx))
+                     (%log! st 'delete id 'requested)
+                     #t)
+                   #f)))
+              (else #f))))))
 
-    (defun %apply-strategy-restart! (children strategy failed-index)
-      (let ((last (- (vector-length children) 1)))
-        (if (< last 0)
-          children
-          (cond ((eq? strategy 'one-for-all) (%restart-range! children 0 last))
-            ((eq? strategy 'rest-for-one) (%restart-range! children failed-index last))
-            (else (%restart-range! children failed-index failed-index))))))
+    ;; ------------------------------------------------------------------
+    ;; The supervisor loop
+    ;; ------------------------------------------------------------------
 
-    (defun %shutdown-all! (children)
-      (let ((last (- (vector-length children) 1)))
-        (when (>= last 0) (%stop-range! children 0 last))))
+    ;; Shut every child down, then exit with `reason`. Returns its reason.
+    (defun %give-up (st reason)
+      (%shutdown-all! (%st-children st))
+      (exit (self) reason)
+      reason)
 
-    (defun %supervisor-loop (children strategy max-restarts window-ms restart-history)
-      (let ((msg (receive-after 100)))
+    ;; A child exited (its monitor fired). Restart it as the strategy says,
+    ;; unless restarts are too frequent: then give up.
+    (defun %on-child-down! (st idx reason)
+      (let* ((children (%st-children st))
+             (entry (vector-ref children idx))
+             (spec (%entry-spec entry))
+             (id (%entry-id entry)))
+        (vector-set! entry 2 #f)
+        (vector-set! entry 3 #f)
+        (%log! st 'exit id reason)
+        (if (not (%should-restart? spec reason))
+          'continue
+          (let ((history (%record-restart (%st-history st) (%st-window-ms st))))
+            (vector-set! st 4 history)
+            (if (> (length history) (%st-max-restarts st))
+              (begin
+                (%log! st 'give-up id 'restart-intensity-exceeded)
+                (%give-up st '(shutdown restart-intensity-exceeded)))
+              (begin
+                (%apply-strategy-restart! children (%st-strategy st) idx)
+                (%log! st 'restart id (%st-strategy st))
+                'continue))))))
+
+    (defun %supervisor-loop (st)
+      (let ((msg (receive-match (lambda (m) #t))))
         (cond ((not msg)
-               (if (alive? (self))
-                 (%supervisor-loop children strategy max-restarts window-ms restart-history)
-                 'ok))
+               ;; The receive ends without a message only when this actor
+               ;; is being torn down.
+               (if (alive? (self)) (%supervisor-loop st) 'stopped))
           ((%control-message? msg)
-           (let* ((result (%handle-request children (%control-request msg)))
-                  (next-children (car result))
-                  (reply-value (cdr result)))
-             (%reply (%control-from msg) (%control-ref msg) reply-value)
-             (%supervisor-loop next-children strategy max-restarts window-ms restart-history)))
+           (%reply (%control-from msg) (%control-ref msg) (%handle-request! st (%control-request msg)))
+           (%supervisor-loop st))
           ((%down-message? msg)
-           (let* ((idx (%find-index-by-ref children (%down-ref msg))))
+           (let ((idx (%find-index-by-ref (%st-children st) (%down-ref msg))))
              (if (not idx)
-               (%supervisor-loop children strategy max-restarts window-ms restart-history)
-               (let* ((entry (vector-ref children idx))
-                      (spec (%entry-spec entry))
-                      (reason (%down-reason msg)))
-                 (vector-set! entry 2 #f)
-                 (vector-set! entry 3 #f)
-                 (if (%should-restart? spec reason)
-                   (if (alive? (self))
-                     (let ((history (%record-restart restart-history window-ms)))
-                       (if (> (length history) max-restarts)
-                         (begin
-                           (%shutdown-all! children)
-                           (exit (self) '(shutdown restart-intensity-exceeded)))
-                         (begin
-                           (%apply-strategy-restart! children strategy idx)
-                           (%supervisor-loop children strategy max-restarts window-ms history))))
-                     'ok)
-                   (%supervisor-loop children strategy max-restarts window-ms restart-history))))))
-          (else (%supervisor-loop children strategy max-restarts window-ms restart-history)))))
+               (%supervisor-loop st)
+               (let ((outcome (%on-child-down! st idx (%down-reason msg))))
+                 (if (eq? outcome 'continue) (%supervisor-loop st) outcome)))))
+          ((%exit-message? msg)
+           ;; Children's exits are handled through their monitors. An exit
+           ;; from the parent takes the whole subtree down.
+           (if (and (%st-parent st) (equal? (%exit-from msg) (%st-parent st)))
+             (begin
+               (%log! st 'parent-exit #f (%exit-reason msg))
+               (%give-up st (%exit-reason msg)))
+             (%supervisor-loop st)))
+          (else (%supervisor-loop st)))))
 
-    (defun %spawn-supervisor (link? options)
+    ;; Run a supervisor in the calling actor; returns only when it stops.
+    (defun %run (parent options)
+      (trap-exit! #t)
       (let* ((strategy (%plist-get options 'strategy 'one-for-one))
              (max-restarts (%plist-get options 'max-restarts 3))
              (max-seconds (%plist-get options 'max-seconds 5))
-             (children-specs (%plist-get options 'children '()))
-             (window-ms (* max-seconds 1000))
-             (specs (map* %normalize-spec children-specs))
-             (pid
-               (spawn
-                 (lambda ()
-                   (%supervisor-loop (%start-children specs) strategy max-restarts window-ms '())))))
+             (name (%plist-get options 'name #f))
+             (specs (map* %normalize-spec (%plist-get options 'children '())))
+             (st (vector (vector) strategy max-restarts (* max-seconds 1000) '() '() parent name max-seconds)))
+        (vector-set! st 0 (%start-children specs))
+        (let ((children (%st-children st)))
+          (let
+            loop
+            ((i 0))
+            (when (< i (vector-length children))
+              (%log! st 'start (%entry-id (vector-ref children i)) 'init)
+              (loop (+ i 1)))))
+        (%supervisor-loop st)))
+
+    ;;@doc (supervisor-run key value ...)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; Run a supervisor in the current actor; returns only when it stops.
+    ;; This is the body of a nested supervisor (see `supervisor-spec`):
+    ;; started as a child, it treats the supervisor that started it as its
+    ;; parent. Options as for `supervisor-start`, plus 'name.
+    ;;@example
+    ;; (spawn (lambda () (supervisor-run 'strategy 'one-for-one 'children specs)))
+    (defun supervisor-run (key value . rest)
+      (let* ((parent-msg (receive-match %parent-message? 0))
+             (parent (if parent-msg (car (cdr parent-msg)) #f)))
+        (%run parent (cons key (cons value rest)))))
+
+    (defun %spawn-supervisor (link? options)
+      (let* ((parent (if link? (self) #f))
+             (pid (spawn (lambda () (%run parent options)))))
         (when link? (link pid))
         pid))
 
+    ;;@doc (supervisor-start key value ...)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; Start a supervisor actor. Options: 'strategy ('one-for-one,
+    ;; 'one-for-all, 'rest-for-one), 'children (child specs),
+    ;; 'max-restarts (default 3) in 'max-seconds (default 5), 'name.
+    ;;@example
+    ;; (supervisor-start 'strategy 'one-for-one 'children specs)
     (defun supervisor-start (key value . rest) (%spawn-supervisor #f (cons key (cons value rest))))
 
+    ;;@doc (supervisor-start-link key value ...)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; As `supervisor-start`, linked to the caller, which becomes the
+    ;; supervisor's parent: when the caller exits, the tree shuts down.
+    ;;@example
+    ;; (supervisor-start-link 'strategy 'one-for-all 'children specs)
     (defun supervisor-start-link (key value . rest)
       (%spawn-supervisor #t (cons key (cons value rest))))
 
@@ -323,13 +599,73 @@
       (%supervisor-call supervisor (list 'start-child (%normalize-spec spec)) 1000))
 
     (defun supervisor-terminate-child (supervisor id)
-      (%supervisor-call supervisor (list 'terminate-child id) 1000))
+      (%supervisor-call supervisor (list 'terminate-child id) 10000))
 
     (defun supervisor-restart-child (supervisor id)
-      (%supervisor-call supervisor (list 'restart-child id) 1000))
+      (%supervisor-call supervisor (list 'restart-child id) 10000))
 
     (defun supervisor-delete-child (supervisor id)
-      (%supervisor-call supervisor (list 'delete-child id) 1000))
+      (%supervisor-call supervisor (list 'delete-child id) 10000))
+
+    ;;@doc (supervisor-describe supervisor)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; One supervisor as an association list: 'name 'pid 'strategy
+    ;; 'max-restarts 'max-seconds 'recent-restarts, 'children (each with
+    ;; 'id 'pid 'type 'restart 'shutdown 'doc 'restarts; 'pid is #f while
+    ;; stopped) and 'events (newest first: (time-ms kind child-id detail)).
+    ;; #f when the supervisor does not answer within a second.
+    ;;@example
+    ;; (supervisor-describe sup)
+    (defun supervisor-describe (supervisor) (%supervisor-call supervisor '(describe) 1000))
+
+    (defun %tree-node (description fallback-name)
+      (let ((name (%spec-ref description 'name #f)))
+        (cons
+          (cons 'id (if name name fallback-name))
+          (cons (cons 'type 'supervisor) (cons (cons 'alive #t) description)))))
+
+    (defun %tree-child (child)
+      (let ((pid (%spec-ref child 'pid #f)) (kind (%spec-ref child 'type 'worker)))
+        (if (and pid (eq? kind 'supervisor))
+          (let ((description (supervisor-describe pid)))
+            (if description
+              (%merge-child child (%tree-of pid description (%spec-ref child 'id #f)))
+              (cons (cons 'alive #f) child)))
+          (cons (cons 'alive (if pid #t #f)) child))))
+
+    ;; A nested supervisor's node: its own description, with the spec
+    ;; fields ('doc 'restart 'restarts 'shutdown) its parent knows.
+    (defun %merge-child (child node)
+      (append
+        node
+        (list
+          (cons 'doc (%spec-ref child 'doc ""))
+          (cons 'restart (%spec-ref child 'restart 'permanent))
+          (cons 'shutdown (%spec-ref child 'shutdown 'infinity))
+          (cons 'restarts (%spec-ref child 'restarts 0)))))
+
+    (defun %tree-of (pid description fallback-name)
+      (let ((node (%tree-node description fallback-name)))
+        (map*
+          (lambda (field)
+            (if (eq? (car field) 'children) (cons 'children (map* %tree-child (cdr field))) field))
+          node)))
+
+    ;;@doc (supervisor-tree supervisor [name])
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; Snapshot of the whole tree under `supervisor`: its description (see
+    ;; `supervisor-describe`) with 'id, 'type 'supervisor and 'alive, whose
+    ;; nested supervisors' 'children are expanded the same way. Every node
+    ;; has 'id 'type 'alive 'pid; workers also 'doc 'restart 'restarts.
+    ;; #f when the root does not answer.
+    ;;@example
+    ;; (supervisor-tree sup 'app)
+    (defun supervisor-tree (supervisor . rest)
+      (let ((description (supervisor-describe supervisor))
+            (fallback-name (if (null? rest) 'supervisor (car rest))))
+        (if description (%tree-of supervisor description fallback-name) #f)))
 
     (defun one-for-one (children-specs . rest)
       (apply supervisor-start (append (list 'strategy 'one-for-one 'children children-specs) rest)))

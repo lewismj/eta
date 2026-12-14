@@ -194,8 +194,18 @@
                       (assert-true (pid? (car (cdr (cdr r)))))
                       (assert-not-equal pid-b (car (cdr (cdr r))))
                       (assert-equal #f (receive-after 250))
-                      (assert-true (kill sup))
-                      (assert-true (exit pid-a 'shutdown))
-                      (assert-true (exit (car (cdr (cdr r))) 'shutdown))))))))))))
+                      ;; Children are linked to their supervisor: killing it
+                      ;; takes them down too.
+                      (begin
+                        (monitor pid-a)
+                        (monitor (car (cdr (cdr r))))
+                        (assert-true (kill sup))
+                        (let ((d1 (receive-after 2000)) (d2 (receive-after 2000)))
+                          (assert-true (pair? d1))
+                          (assert-equal 'DOWN (car d1))
+                          (assert-true (pair? d2))
+                          (assert-equal 'DOWN (car d2))
+                          (assert-equal #f (alive? pid-a))
+                          (assert-equal #f (alive? (car (cdr (cdr r)))))))))))))))))
 
   (print-tap (run suite)))

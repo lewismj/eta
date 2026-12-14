@@ -48,7 +48,11 @@ Scheduler runtime controls:
 - Default scheduler mode is `pool`.
 - `ETA_ACTOR_SCHEDULER=thread-per-actor|pool|pool-shadow`
 - `ETA_ACTOR_REDUCTION_BUDGET=<int>` (default `2000`)
-- `ETA_ACTOR_DIRTY_SCHEDULERS=<int>` (default `0`)
+- `ETA_ACTOR_DIRTY_SCHEDULERS=<int>` (default: one per scheduler; `0` turns
+  them off). Blocking builtins called from a scheduled actor (sleeps, process
+  and thread joins, `lgbm/train!`, `lgbm/predict-batch`, `lgbm/predict-contrib`,
+  CLP(R) LP/QP optimisation) run on a dirty scheduler while the actor is parked,
+  so they do not stall other actors. Torch calls run inline.
 
 `case` is a language keyword in Eta, so the clause constructor is named
 `match-case`.

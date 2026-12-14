@@ -91,7 +91,8 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 - [std.actor.agent](stdlib/actor-agent.md) - Spawn actors on other nodes through named entry points.
 - [std.actor.pool](stdlib/actor-pool.md) - Worker pools over local actors, connected nodes and launched agent processes.
 - [std.actor.gen_server](stdlib/actor-gen-server.md) - OTP-style server behaviour on top of `std.actor`.
-- [std.actor.supervisor](stdlib/actor-supervisor.md) - Local actor supervisor helpers (strategies, child specs, restart intensity).
+- [std.actor.supervisor](stdlib/actor-supervisor.md) - Erlang-style supervisors and supervision trees (strategies, graceful shutdown, restart intensity).
+- [std.actor.view](stdlib/actor-view.md) - Live std.ui views of a supervision tree: graph, process table, event log.
 - [std.net](stdlib/net.md) - Networking patterns over NNG.
 - [net.http](stdlib/net-http.md) - HTTP/HTTPS client helpers via the eta-http sidecar package.
 - [std.supervisor](stdlib/supervisor.md) - Compatibility shim that re-exports `std.actor.supervisor`.

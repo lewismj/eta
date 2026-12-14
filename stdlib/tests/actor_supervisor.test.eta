@@ -1,0 +1,242 @@
+;;; stdlib/tests/actor_supervisor.test.eta - Unit tests for std.actor.supervisor:
+;;; supervision trees, lifetimes, graceful shutdown and restart intensity.
+
+;; eta-lint:disable-file=ETA501
+(module actor_supervisor.tests
+  (import std.test std.actor std.actor.supervisor)
+  (begin
+
+    ;; Each test tags its messages, so a late message from an earlier test
+    ;; never matches.
+    (defun tagged (tag) (lambda (m) (and (pair? m) (eq? (car m) tag))))
+
+    (defun await (tag timeout-ms) (receive-match (tagged tag) timeout-ms))
+
+    ;; Collect `n` (tag id pid) messages; #f entries mark timeouts.
+    (defun await-n (tag n timeout-ms)
+      (if (<= n 0) '() (cons (await tag timeout-ms) (await-n tag (- n 1) timeout-ms))))
+
+    (defun pid-of (messages id)
+      (cond ((null? messages) #f)
+        ((and (pair? (car messages)) (equal? (car (cdr (car messages))) id))
+         (car (cdr (cdr (car messages)))))
+        (else (pid-of (cdr messages) id))))
+
+    (defun ids-of (messages)
+      (if (null? messages)
+        '()
+        (if (pair? (car messages))
+          (cons (car (cdr (car messages))) (ids-of (cdr messages)))
+          (ids-of (cdr messages)))))
+
+    (defun has-id? (ids id)
+      (cond ((null? ids) #f) ((equal? (car ids) id) #t) (else (has-id? (cdr ids) id))))
+
+    ;; A worker that reports (tag id pid) and then waits.
+    (defun worker (parent tag id)
+      (lambda () (send parent (list tag id (self))) (receive-after 60000)))
+
+    (defun await-down (ref timeout-ms)
+      (receive-match
+        (lambda (m) (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
+        timeout-ms))
+
+    (defun down-reason (msg) (car (cdr (cdr (cdr (cdr msg))))))
+
+    ;; root (one-for-one)
+    ;;   feed                worker
+    ;;   pricing (one-for-all)
+    ;;     cva               worker
+    ;;     pfe               worker
+    (defun start-tree (parent tag)
+      (supervisor-start
+        'strategy
+        'one-for-one
+        'name
+        'app
+        'max-restarts
+        10
+        'children
+        (list
+          (child-spec 'feed (worker parent tag 'feed) 'doc "Market data feed")
+          (supervisor-spec
+            'pricing
+            'strategy
+            'one-for-all
+            'max-restarts
+            10
+            'doc
+            "Pricing engines"
+            'children
+            (list
+              (child-spec 'cva (worker parent tag 'cva) 'doc "CVA engine")
+              (child-spec 'pfe (worker parent tag 'pfe) 'doc "PFE engine"))))))
+
+    (define suite
+      (make-group
+        "std.actor.supervisor"
+        (list
+          (make-test
+            "a nested one-for-all supervisor restarts its own children only"
+            (lambda ()
+              (let* ((tag 'nested-restart)
+                     (root (start-tree (self) tag))
+                     (started (await-n tag 3 2000))
+                     (cva (pid-of started 'cva)))
+                (assert-true (pid? cva))
+                (assert-true (pid? (pid-of started 'feed)))
+                (assert-true (exit cva 'crash))
+                (let ((restarted (ids-of (await-n tag 2 2000))))
+                  (assert-true (has-id? restarted 'cva))
+                  (assert-true (has-id? restarted 'pfe))
+                  (assert-equal #f (await tag 300)))
+                (kill root))))
+          (make-test
+            "killing the root takes down the whole tree"
+            (lambda ()
+              (let* ((tag 'tree-teardown)
+                     (root (start-tree (self) tag))
+                     (started (await-n tag 3 2000))
+                     (ref-feed (monitor (pid-of started 'feed)))
+                     (ref-cva (monitor (pid-of started 'cva)))
+                     (ref-pfe (monitor (pid-of started 'pfe))))
+                (assert-true (kill root))
+                (assert-true (pair? (await-down ref-feed 3000)))
+                (assert-true (pair? (await-down ref-cva 3000)))
+                (assert-true (pair? (await-down ref-pfe 3000)))
+                (assert-equal #f (alive? (pid-of started 'cva))))))
+          (make-test
+            "a child that traps exits is asked to shut down and can clean up"
+            (lambda ()
+              (let* ((tag 'graceful)
+                     (parent (self))
+                     (sup
+                       (supervisor-start
+                         'strategy
+                         'one-for-one
+                         'children
+                         (list
+                           (child-spec
+                             'w
+                             (lambda ()
+                               (trap-exit! #t)
+                               (send parent (list tag 'w (self)))
+                               (let ((m (receive-match (lambda (m) (and (pair? m) (eq? (car m) 'EXIT))))))
+                                 (send parent (list tag 'cleaned-up (car (cdr (cdr m)))))))
+                             'restart
+                             'transient))))
+                     (started (await tag 2000)))
+                (assert-true (pair? started))
+                (assert-equal #t (supervisor-terminate-child sup 'w))
+                (let ((m (await tag 2000)))
+                  (assert-true (pair? m))
+                  (assert-equal 'cleaned-up (car (cdr m)))
+                  (assert-equal 'shutdown (car (cdr (cdr m)))))
+                (kill sup))))
+          (make-test
+            "a child that ignores shutdown is killed after its timeout"
+            (lambda ()
+              (let* ((tag 'stubborn)
+                     (parent (self))
+                     (sup
+                       (supervisor-start
+                         'strategy
+                         'one-for-one
+                         'children
+                         (list
+                           (child-spec
+                             'w
+                             (lambda ()
+                               (trap-exit! #t)
+                               (send parent (list tag 'w (self)))
+                               (receive-match (lambda (m) #f) 60000))
+                             'shutdown
+                             200))))
+                     (started (await tag 2000))
+                     (pid (car (cdr (cdr started)))))
+                (assert-equal #t (supervisor-terminate-child sup 'w))
+                (assert-equal #f (alive? pid))
+                (assert-equal 0 (supervisor-count-children sup))
+                (kill sup))))
+          (make-test
+            "restart intensity escalates from a nested supervisor to the root"
+            (lambda ()
+              (let* ((crasher (lambda () (receive-after 30) (exit (self) 'boom)))
+                     (root
+                       (supervisor-start
+                         'strategy
+                         'one-for-one
+                         'max-restarts
+                         1
+                         'max-seconds
+                         10
+                         'children
+                         (list
+                           (supervisor-spec
+                             'inner
+                             'strategy
+                             'one-for-one
+                             'max-restarts
+                             1
+                             'max-seconds
+                             10
+                             'children
+                             (list (child-spec 'crasher crasher))))))
+                     (ref (monitor root))
+                     (down (await-down ref 10000)))
+                (assert-true (pair? down))
+                (assert-equal '(shutdown restart-intensity-exceeded) (down-reason down)))))
+          (make-test
+            "a supervisor started with a parent stops when the parent exits"
+            (lambda ()
+              (let* ((tag 'parent-exit)
+                     (me (self))
+                     (owner
+                       (spawn
+                         (lambda ()
+                           (let ((sup
+                                   (supervisor-start-link
+                                     'strategy
+                                     'one-for-one
+                                     'children
+                                     (list (child-spec 'w (worker me tag 'w))))))
+                             (send me (list tag 'sup sup))
+                             (receive-after 60000)))))
+                     (m1 (await tag 2000))
+                     (m2 (await tag 2000))
+                     (msgs (list m1 m2))
+                     (sup (pid-of msgs 'sup))
+                     (w (pid-of msgs 'w))
+                     (ref-sup (monitor sup))
+                     (ref-w (monitor w)))
+                (assert-true (pid? sup))
+                (assert-true (pid? w))
+                (assert-true (exit owner 'boom))
+                (let ((d (await-down ref-sup 3000)))
+                  (assert-true (pair? d))
+                  (assert-equal 'boom (down-reason d)))
+                (assert-true (pair? (await-down ref-w 3000))))))
+          (make-test
+            "supervisor-tree describes the nested tree"
+            (lambda ()
+              (let* ((tag 'describe)
+                     (root (start-tree (self) tag))
+                     (started (await-n tag 3 2000))
+                     (tree (supervisor-tree root 'app))
+                     (children (cdr (assoc 'children tree)))
+                     (pricing (car (cdr children))))
+                (assert-true (pair? (car started)))
+                (assert-equal 'app (cdr (assoc 'id tree)))
+                (assert-equal 'supervisor (cdr (assoc 'type tree)))
+                (assert-equal 2 (length children))
+                (assert-equal 'feed (cdr (assoc 'id (car children))))
+                (assert-equal "Market data feed" (cdr (assoc 'doc (car children))))
+                (assert-equal 'pricing (cdr (assoc 'id pricing)))
+                (assert-equal 'supervisor (cdr (assoc 'type pricing)))
+                (assert-equal 'one-for-all (cdr (assoc 'strategy pricing)))
+                (assert-equal "Pricing engines" (cdr (assoc 'doc pricing)))
+                (assert-equal 2 (length (cdr (assoc 'children pricing))))
+                (assert-equal #t (cdr (assoc 'alive (car (cdr (assoc 'children pricing))))))
+                (kill root)))))))
+
+    (print-tap (run suite))))

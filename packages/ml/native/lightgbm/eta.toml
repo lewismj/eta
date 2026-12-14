@@ -33,7 +33,7 @@ primitives = [
 [[native.targets]]
 triple = "x86_64-pc-windows-msvc"
 artifact = "libs/amd64/eta_lightgbm.dll"
-sha256 = "129473ca29e45a26322972a82c3723f473f8458f4dfe3a2c46ad2e7d07b1f71b"
+sha256 = "b6233ed6b014b8218473a682c80cdc74dcf8fd540bd0caf6e9d6ae0c5538bf13"
 
 [[native.targets]]
 triple = "x86_64-unknown-linux-gnu"

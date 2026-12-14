@@ -71,6 +71,20 @@ constexpr BundledLazyPrimitive kBundledLazyPrimitives[] = {
     return name.starts_with("%ui-");
 }
 
+/**
+ * Builtins that may hold a thread for a long time. Called from an actor that
+ * the pool scheduler runs, they run on a dirty scheduler thread while the
+ * actor is parked, so they do not stall the actors queued behind it (see
+ * VM dirty dispatch). Two kinds:
+ *   - waits: sleeps, process and thread joins, blocking receives;
+ *   - long native computations that never call back into Eta: LightGBM
+ *     training and batch prediction, and CLP(R) LP/QP optimisation. Each
+ *     reaches its runtime through per-call thread-local state that the
+ *     dirty task sets up (PrimitiveRuntime::CurrentVmScope, or the
+ *     sidecar's own per-call binding).
+ * Torch is left out on purpose: libtorch keeps per-thread state (grad mode,
+ * inference mode) that would not follow the call to another thread.
+ */
 [[nodiscard]] bool is_blocking_builtin(std::string_view name) {
     return name == "%process-run"
         || name == "%ui-recv"
@@ -78,7 +92,14 @@ constexpr BundledLazyPrimitive kBundledLazyPrimitives[] = {
         || name == "%time-sleep-ms"
         || name == "recv!"
         || name == "spawn-wait"
-        || name == "thread-join";
+        || name == "thread-join"
+        || name == "lgbm/train!"
+        || name == "lgbm/predict-batch"
+        || name == "lgbm/predict-contrib"
+        || name == "%clp-r-minimize"
+        || name == "%clp-r-maximize"
+        || name == "%clp-r-qp-minimize"
+        || name == "%clp-r-qp-maximize";
 }
 
 [[nodiscard]] std::string owner_for_builtin(std::string_view name) {

@@ -794,12 +794,21 @@ std::expected<DispatchResult, RuntimeError> VM::dispatch_callee(
 
         const char* prim_name = prim->debug_name.empty() ? nullptr : prim->debug_name.c_str();
         const bool blocking_builtin = prim->is_blocking;
-        const bool allow_dirty_dispatch = !is_tail
+        /**
+         * Only an actor that the pool scheduler runs can park while a dirty
+         * worker runs the call: it is resumed by notify_external_runnable.
+         * A thread bound as an actor but not scheduled (the main program)
+         * runs through execute(), which cannot suspend, so it calls inline.
+         * The scheduled check takes the actor-system lock: keep it last, so
+         * only blocking builtins pay for it.
+         */
+        const bool allow_dirty_dispatch = blocking_builtin
+            && !is_tail
             && execute_depth_ == 1
             && !pending_blocking_primitive_.has_value()
             && actor_system_
             && actor_system_->scheduler_mode() == actor::ActorSystem::SchedulerMode::Pool
-            && blocking_builtin;
+            && actor_system_->current_actor_is_scheduled();
 
         if (allow_dirty_dispatch) {
             auto actor_pid = actor_system_->current_pid();
