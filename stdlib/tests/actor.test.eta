@@ -13,6 +13,15 @@
             "self returns pid and mailbox starts empty"
             (lambda () (assert-true (pid? (self))) (assert-equal 0 (mailbox-length))))
           (make-test
+            "two copies of the same pid are equal?"
+            (lambda ()
+              (let* ((me (self))
+                     (child (spawn (lambda () (send me (list 'pid-copy (self))))))
+                     (msg (receive-match (lambda (m) (and (pair? m) (eq? (car m) 'pid-copy))) 2000)))
+                (assert-true (equal? (self) (self)))
+                (assert-true (equal? child (car (cdr msg))))
+                (assert-equal #f (equal? me child)))))
+          (make-test
             "alive reports pid lifecycle"
             (lambda ()
               (let* ((child (spawn (lambda () (receive-after 10000)))) (ref (monitor child)))

@@ -638,6 +638,27 @@ void sort_native_targets(ManifestNative& native) {
         }
     }
 
+    std::unordered_set<std::string> blocking_names;
+    for (const auto& name : native.blocking) {
+        if (!primitive_names.contains(name)) {
+            return std::unexpected(ManifestError{
+                ManifestError::Code::InvalidValue,
+                "[native].blocking names '" + name + "', which [native].primitives does not declare",
+                0,
+            });
+        }
+        if (!blocking_names.insert(name).second) {
+            return std::unexpected(ManifestError{
+                ManifestError::Code::InvalidValue,
+                "duplicate [native].blocking entry: " + name,
+                0,
+            });
+        }
+    }
+    for (auto& primitive : native.primitives) {
+        primitive.blocking = blocking_names.contains(primitive.name);
+    }
+
     sort_native_targets(native);
     return {};
 }
@@ -743,6 +764,7 @@ ManifestDocumentResult parse_manifest_document(std::string_view text,
     bool saw_native_id = false;
     bool saw_native_entry = false;
     bool saw_native_primitives = false;
+    bool saw_native_blocking = false;
     bool saw_workspace_section = false;
     bool saw_workspace_members = false;
     bool saw_workspace_exclude = false;
@@ -999,6 +1021,18 @@ ManifestDocumentResult parse_manifest_document(std::string_view text,
                     native.primitives.push_back(std::move(*primitive));
                 }
                 saw_native_primitives = true;
+            } else if (key == "blocking") {
+                if (saw_native_blocking) {
+                    return std::unexpected(ManifestError{
+                        ManifestError::Code::ParseError,
+                        "duplicate key [native].blocking",
+                        line_no,
+                    });
+                }
+                auto parsed = parse_string_array(value, "native", "blocking", line_no);
+                if (!parsed) return std::unexpected(parsed.error());
+                native.blocking = std::move(*parsed);
+                saw_native_blocking = true;
             } else if (key == "entry") {
                 if (saw_native_entry) {
                     return std::unexpected(ManifestError{
@@ -1296,6 +1330,13 @@ std::string write_manifest(const Manifest& manifest) {
             out << "primitives = [\n";
             for (const auto& primitive : normalized.native->primitives) {
                 out << "  \"" << escape_string(render_native_primitive(primitive)) << "\",\n";
+            }
+            out << "]\n";
+        }
+        if (!normalized.native->blocking.empty()) {
+            out << "blocking = [\n";
+            for (const auto& name : normalized.native->blocking) {
+                out << "  \"" << escape_string(name) << "\",\n";
             }
             out << "]\n";
         }

@@ -146,11 +146,35 @@ bool EtacLoader::run_etac_file(const fs::path& path) {
 
     const auto freshness_result =
         runtime::vm::BytecodeSerializer::check_freshness(etac, freshness);
-    if (!freshness_result.fresh()) {
-        std::string message =
-            "stale .etac detected: " + std::string(runtime::vm::to_string(freshness_result.status));
-        if (!freshness_result.detail.empty()) {
-            message += " (" + freshness_result.detail + ")";
+
+    /**
+     * v8+ artifacts name the extension primitives each module uses; this
+     * program must have registered each one (its packages are installed or
+     * locked), with the same arity.
+     */
+    std::string missing_extensions;
+    for (const auto& mod : etac.modules) {
+        if (compilation_.has_module(mod.name)) continue;
+        for (const auto& binding : mod.extension_bindings) {
+            if (extension_runtime_slot(binding.name, binding.arity, binding.has_rest).has_value()) {
+                continue;
+            }
+            if (!missing_extensions.empty()) missing_extensions += ", ";
+            missing_extensions += binding.name;
+        }
+    }
+
+    if (!freshness_result.fresh() || !missing_extensions.empty()) {
+        std::string message;
+        if (!freshness_result.fresh()) {
+            message = "stale .etac detected: "
+                + std::string(runtime::vm::to_string(freshness_result.status));
+            if (!freshness_result.detail.empty()) {
+                message += " (" + freshness_result.detail + ")";
+            }
+        } else {
+            message = "stale .etac detected: it uses native primitives this program does not have ("
+                + missing_extensions + "); is the package that provides them a dependency?";
         }
 
         std::error_code ec;
@@ -169,6 +193,19 @@ bool EtacLoader::run_etac_file(const fs::path& path) {
     }
 
     return execute_deserialized_etac(etac, path);
+}
+
+std::optional<std::uint32_t> EtacLoader::extension_runtime_slot(
+    const std::string_view name, const std::uint32_t arity, const bool has_rest) const {
+    const auto& specs = host_.extension_environment().specs();
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        if (specs[i].name != name) continue;
+        if (specs[i].arity != arity || specs[i].has_rest != has_rest) {
+            return std::nullopt;
+        }
+        return static_cast<std::uint32_t>(host_.builtin_count() + i);
+    }
+    return std::nullopt;
 }
 
 void EtacLoader::relocate_function_global_slots(
@@ -342,6 +379,19 @@ bool EtacLoader::execute_deserialized_etac(runtime::vm::EtacFile& etac,
             plan.runtime_global_count = next_runtime_slot;
             plans.emplace(mod.name, std::move(plan));
             continue;
+        }
+
+        for (const auto& binding : mod.extension_bindings) {
+            const auto runtime_slot =
+                extension_runtime_slot(binding.name, binding.arity, binding.has_rest);
+            if (!runtime_slot.has_value()) {
+                host_.diagnostics().emit_error(
+                    diagnostic::DiagnosticCode::ModuleNotFound, {},
+                    "cannot link native primitive '" + binding.name + "' while loading '"
+                        + mod.name + "': no package registered it");
+                return false;
+            }
+            plan.slot_map.emplace(binding.slot, *runtime_slot);
         }
 
         for (const auto& imp : mod.import_bindings) {

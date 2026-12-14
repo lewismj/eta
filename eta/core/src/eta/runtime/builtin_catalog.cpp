@@ -11,25 +11,6 @@
 namespace eta::runtime {
 namespace {
 
-struct BundledLazyPrimitive {
-    std::string_view package;
-    std::string_view name;
-};
-
-constexpr BundledLazyPrimitive kBundledLazyPrimitives[] = {
-#define ETA_BUNDLED_LAZY_PRIMITIVE(package, name, arity, rest) {package, name},
-#include "eta/runtime/generated/bundled_lazy_primitives.inc"
-#undef ETA_BUNDLED_LAZY_PRIMITIVE
-    {"", ""}, /// keeps the array non-empty when no package declares any
-};
-
-[[nodiscard]] std::optional<std::string_view> bundled_lazy_package(std::string_view name) {
-    for (const auto& entry : kBundledLazyPrimitives) {
-        if (!entry.name.empty() && entry.name == name) return entry.package;
-    }
-    return std::nullopt;
-}
-
 [[nodiscard]] bool is_torch_builtin(std::string_view name) {
     return name.starts_with("torch/")
         || name.starts_with("nn/")
@@ -77,11 +58,11 @@ constexpr BundledLazyPrimitive kBundledLazyPrimitives[] = {
  * actor is parked, so they do not stall the actors queued behind it (see
  * VM dirty dispatch). Two kinds:
  *   - waits: sleeps, process and thread joins, blocking receives;
- *   - long native computations that never call back into Eta: LightGBM
- *     training and batch prediction, and CLP(R) LP/QP optimisation. Each
- *     reaches its runtime through per-call thread-local state that the
- *     dirty task sets up (PrimitiveRuntime::CurrentVmScope, or the
- *     sidecar's own per-call binding).
+ *   - long native computations that never call back into Eta: CLP(R) LP/QP
+ *     optimisation. Each reaches its runtime through per-call thread-local
+ *     state that the dirty task sets up (PrimitiveRuntime::CurrentVmScope).
+ * A package's primitives are named in its eta.toml instead
+ * (`[native].blocking`; ExtensionSpec::blocking).
  * Torch is left out on purpose: libtorch keeps per-thread state (grad mode,
  * inference mode) that would not follow the call to another thread.
  */
@@ -93,9 +74,6 @@ constexpr BundledLazyPrimitive kBundledLazyPrimitives[] = {
         || name == "recv!"
         || name == "spawn-wait"
         || name == "thread-join"
-        || name == "lgbm/train!"
-        || name == "lgbm/predict-batch"
-        || name == "lgbm/predict-contrib"
         || name == "%clp-r-minimize"
         || name == "%clp-r-maximize"
         || name == "%clp-r-qp-minimize"
@@ -108,7 +86,6 @@ constexpr BundledLazyPrimitive kBundledLazyPrimitives[] = {
     if (is_log_builtin(name)) return "sidecar:eta-log";
     if (is_nng_builtin(name)) return "sidecar:eta-nng";
     if (is_ui_builtin(name)) return "sidecar:eta-ui";
-    if (auto package = bundled_lazy_package(name)) return "sidecar:" + std::string(*package);
     return "core";
 }
 
@@ -142,10 +119,6 @@ std::span<const BuiltinCatalogEntry> builtin_catalog() {
 
 bool builtin_is_blocking(std::string_view name) {
     return is_blocking_builtin(name);
-}
-
-std::optional<std::string_view> builtin_lazy_sidecar_package(std::string_view name) {
-    return bundled_lazy_package(name);
 }
 
 void register_builtin_specs(BuiltinEnvironment& env) {

@@ -120,6 +120,21 @@ struct CurrentPathGuard {
     }
 };
 
+/// Extension primitives every session here has before any project adds
+/// its own: those of the native packages installed with Eta, found next
+/// to the default stdlib. The caller sets ETA_MODULE_PATH.
+[[nodiscard]] static std::size_t installed_extension_primitive_count(const fs::path& empty_dir) {
+    fs::create_directories(empty_dir);
+    CurrentPathGuard cwd_guard;
+    fs::current_path(empty_dir);
+    eta::session::Driver driver(
+        eta::interpreter::ModulePathResolver::from_args_or_env_at("", empty_dir));
+    eta::runtime::nanbox::LispVal result{eta::runtime::nanbox::Nil};
+    const bool ok = driver.run_source("(module baseline (begin (define result 1)))", &result, "result");
+    BOOST_REQUIRE(ok);
+    return driver.extension_primitive_count();
+}
+
 struct ScopedTempDir {
     fs::path path;
 
@@ -476,7 +491,8 @@ BOOST_AUTO_TEST_CASE(
 )eta", &result, "result");
     BOOST_REQUIRE(ok);
     BOOST_TEST(result != eta::runtime::nanbox::Nil);
-    BOOST_TEST(driver.extension_primitive_count() == 2u);
+    BOOST_TEST(driver.extension_primitive_count()
+               == 2u + installed_extension_primitive_count(temp.path / "baseline"));
 
     const auto completion = driver.completions_at("native.test.a", 13);
     bool found_native_add = false;
@@ -557,7 +573,8 @@ BOOST_AUTO_TEST_CASE(workspace_virtual_root_runs_core_only_without_selected_pack
     const auto decoded = eta::runtime::nanbox::ops::decode<int64_t>(result);
     BOOST_REQUIRE(decoded.has_value());
     BOOST_TEST(*decoded == 1);
-    BOOST_TEST(driver.extension_primitive_count() == 0u);
+    BOOST_TEST(driver.extension_primitive_count()
+               == installed_extension_primitive_count(temp.path / "baseline"));
 }
 
 BOOST_AUTO_TEST_CASE(log_primitives_available_without_package_sidecar) {

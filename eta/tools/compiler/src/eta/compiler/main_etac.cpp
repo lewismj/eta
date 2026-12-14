@@ -154,6 +154,15 @@ int main(int argc, char* argv[]) {
             out_ex.slot = ex.slot;
             entry.export_bindings.push_back(std::move(out_ex));
         }
+        entry.extension_bindings.reserve(cme.extension_bindings.size());
+        for (const auto& ext : cme.extension_bindings) {
+            eta::runtime::vm::ModuleEntry::ExtensionBinding out_ext;
+            out_ext.slot = ext.slot;
+            out_ext.name = ext.name;
+            out_ext.arity = ext.arity;
+            out_ext.has_rest = ext.has_rest;
+            entry.extension_bindings.push_back(std::move(out_ext));
+        }
         module_entries.push_back(std::move(entry));
     }
 

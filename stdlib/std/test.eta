@@ -18,8 +18,9 @@
 ;;; Progress: as each test runs, its name goes to stderr, then its time
 ;;; when it passes, so a slow test reads as slow, not stalled (a runner
 ;;; such as eta-test holds stdout until the file is done; stderr shows at
-;;; once). A test that fails shows its start line only; the report says
-;;; why. ETA_TEST_QUIET=1 turns the lines off.
+;;; once). A test that fails shows FAILED and its error, is reported as
+;;; `not ok`, and the tests after it still run. ETA_TEST_QUIET=1 turns
+;;; the lines off.
 
 (module std.test
   (import std.core)
@@ -177,25 +178,44 @@
 
     ;;  Runner 
 
+    ;; What a passing test's body is replaced by, so `catch` can tell a
+    ;; pass from anything a failing test raises.
+    (define %test-passed (list 'std.test.passed))
+
+    ;; The message of a raised error: a runtime error's own message, or
+    ;; the raised value as text.
+    (defun %error-message (e)
+      (if (and
+            (pair? e)
+            (eq? (car e) 'runtime-error)
+            (pair? (cdr e))
+            (pair? (cdr (cdr e)))
+            (string? (car (cdr (cdr e)))))
+        (car (cdr (cdr e)))
+        (%val->string e)))
+
+    (defun %seconds-since (t0)
+      (number->string (/ (round (/ (- (%time-monotonic-ms) t0) 100.0)) 10.0)))
+
     ;;@doc (%run-test t)
     ;;@category Runner
     ;;@module std.test
-    ;; Execute one test case and return a `test-result` with status `'pass`.
+    ;; Execute one test case and return a `test-result`: status `'pass`,
+    ;; or `'fail` with the error message when the test raises (a failed
+    ;; assertion included). Either way the tests after it still run.
     ;;@example
     ;; (%run-test (make-test "ok" (lambda () (assert-true #t))))
     (defun %run-test (t)
-      ;; Execute the thunk; on success return pass, on error return fail.
-      ;; NOTE: Until try/catch exists, a failing assertion (error) will
-      ;; propagate up. For now, tests either all pass or abort on first failure.
       (%progress (string-append (test-name t) " ..."))
-      (let ((t0 (%time-monotonic-ms)))
-        ((test-thunk t))
-        (%progress
-          (string-append
-            "ok ("
-            (number->string (/ (round (/ (- (%time-monotonic-ms) t0) 100.0)) 10.0))
-            " s)"))
-        (%make-result (test-name t) 'pass '())))
+      (let* ((t0 (%time-monotonic-ms))
+             (outcome (catch (begin ((test-thunk t)) %test-passed))))
+        (if (eq? outcome %test-passed)
+          (begin
+            (%progress (string-append "ok (" (%seconds-since t0) " s)"))
+            (%make-result (test-name t) 'pass '()))
+          (let ((message (%error-message outcome)))
+            (%progress (string-append "FAILED: " message " (" (%seconds-since t0) " s)"))
+            (%make-result (test-name t) 'fail message)))))
 
     ;; Whether progress lines are off: ETA_TEST_QUIET set, and not "0".
     (define %quiet

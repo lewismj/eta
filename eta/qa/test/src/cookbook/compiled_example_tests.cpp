@@ -360,6 +360,10 @@ struct CompiledExampleFixture {
                 out_ex.slot = ex.slot;
                 entry.export_bindings.push_back(std::move(out_ex));
             }
+            for (const auto& ext : cme.extension_bindings) {
+                entry.extension_bindings.push_back(eta::runtime::vm::ModuleEntry::ExtensionBinding{
+                    ext.slot, ext.name, ext.arity, ext.has_rest});
+            }
             module_entries.push_back(std::move(entry));
         }
 

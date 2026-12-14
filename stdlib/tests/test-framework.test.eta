@@ -61,5 +61,39 @@
                          (s (summary r)))
                     (assert-equal 2 (summary-total s))
                     (assert-equal 2 (summary-passed s))
-                    (assert-equal 0 (summary-failed s)))))))))
-      (print-tap (run suite)))))
+                    (assert-equal 0 (summary-failed s)))))))
+
+          ;; ── Failures ─────────────────────────────────────────────
+          ;; A failing test is recorded as failed; the tests after it run.
+          (make-group
+            "failures"
+            (list
+              (make-test
+                "a failed assertion fails its test, not the run"
+                (lambda ()
+                  (let* ((g
+                           (make-group
+                             "g"
+                             (list
+                               (make-test "a" (lambda () 'ok))
+                               (make-test "b" (lambda () (assert-true #f)))
+                               (make-test "c" (lambda () 'ok)))))
+                         (s (summary (run g))))
+                    (assert-equal 3 (summary-total s))
+                    (assert-equal 2 (summary-passed s))
+                    (assert-equal 1 (summary-failed s)))))
+              (make-test
+                "a runtime error fails its test, not the run"
+                (lambda ()
+                  (let* ((g
+                           (make-group
+                             "g"
+                             (list
+                               (make-test "a" (lambda () (car 42)))
+                               (make-test "b" (lambda () 'ok)))))
+                         (s (summary (run g))))
+                    (assert-equal 2 (summary-total s))
+                    (assert-equal 1 (summary-passed s))
+                    (assert-equal 1 (summary-failed s))))))))))
+
+    (print-tap (run suite))))

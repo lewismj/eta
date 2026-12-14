@@ -193,15 +193,12 @@ BOOST_AUTO_TEST_CASE(catalog_matches_analysis_registration_metadata) {
         const auto& entry = catalog[i];
         const auto& spec = specs_env.specs()[i];
 
-        /// Or a package installed with Eta whose sidecar loads on first call
-        /// (generated from packages/**/eta.toml).
-        const auto lazy_package = builtin_lazy_sidecar_package(entry.name);
+        /// Packages' primitives are extensions, never builtins.
         const bool owner_allowed = std::find(
             allowed_owners.begin(),
             allowed_owners.end(),
             std::string_view(entry.owner))
-            != allowed_owners.end()
-            || (lazy_package.has_value() && entry.owner == "sidecar:" + std::string(*lazy_package));
+            != allowed_owners.end();
 
         BOOST_TEST_CONTEXT("slot " << i << " name=" << entry.name) {
             BOOST_TEST(!entry.name.empty());
@@ -944,16 +941,13 @@ BOOST_AUTO_TEST_CASE(builtin_metadata_order_matches_catalog_order) {
 }
 
 BOOST_AUTO_TEST_CASE(blocking_builtin_classification_matches_catalog_and_metadata) {
-    constexpr std::array<std::string_view, 13> expected_blocking = {{
+    constexpr std::array<std::string_view, 10> expected_blocking = {{
         "%process-run",
         "%process-wait",
         "%time-sleep-ms",
         "recv!",
         "spawn-wait",
         "thread-join",
-        "lgbm/train!",
-        "lgbm/predict-batch",
-        "lgbm/predict-contrib",
         "%clp-r-minimize",
         "%clp-r-maximize",
         "%clp-r-qp-minimize",

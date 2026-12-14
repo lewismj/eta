@@ -305,6 +305,7 @@ public:
         uint32_t arity{0};
         bool has_rest{false};
         eta::runtime::types::PrimitiveFunc func;
+        bool blocking{false};
     };
 
     bool allow_extension_registration{true};
@@ -337,9 +338,10 @@ public:
     void register_extension_primitive(std::string name,
                                       uint32_t arity,
                                       bool has_rest,
-                                      eta::runtime::types::PrimitiveFunc func) override {
+                                      eta::runtime::types::PrimitiveFunc func,
+                                      bool blocking) override {
         extension_registrations.push_back(
-            ExtensionRegistration{std::move(name), arity, has_rest, std::move(func)});
+            ExtensionRegistration{std::move(name), arity, has_rest, std::move(func), blocking});
     }
 
     [[nodiscard]] bool can_register_extension_primitives() const noexcept override {
@@ -569,7 +571,8 @@ struct InstallFixture {
                      const std::string& primitives,
                      const std::string& triple,
                      const fs::path& sidecar_binary,
-                     const std::string& sidecar_sha) const {
+                     const std::string& sidecar_sha,
+                     const std::string& blocking = {}) const {
         const auto package_root = root / "packages" / "test" / "native" / name;
         fs::create_directories(package_root / "libs");
         fs::create_directories(package_root / "src");
@@ -584,7 +587,8 @@ struct InstallFixture {
             << "[compatibility]\neta = \">=0.2\"\n\n"
             << "[native]\nkind = \"sidecar\"\nabi = \"eta-native-v1\"\n"
             << "id = \"" << extension_id << "\"\nentry = \"" << entry << "\"\n"
-            << "primitives = [\n" << primitives << "]\n\n"
+            << "primitives = [\n" << primitives << "]\n"
+            << (blocking.empty() ? std::string{} : "blocking = [" + blocking + "]\n") << "\n"
             << "[[native.targets]]\ntriple = \"" << triple << "\"\n"
             << "artifact = \"libs/" << sidecar_binary.filename().generic_string() << "\"\n"
             << "sha256 = \"" << sidecar_sha << "\"\n";
@@ -820,6 +824,59 @@ BOOST_AUTO_TEST_CASE(two_packages_declaring_one_primitive_stop_startup) {
     BOOST_TEST(host.extension_registrations.empty());
     const auto diagnostics = join_lines(host.diagnostics);
     BOOST_TEST(diagnostics.find("native primitive 'native.test.add' is declared by both 'eta-first' and 'eta-second'")
+               != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(primitives_named_blocking_are_registered_as_blocking) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-lazy", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
+                        host_target_triple(), fixture_path, *fixture_sha, "\"native.test.add\"");
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_REQUIRE_MESSAGE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""),
+                          join_lines(host.diagnostics));
+
+    const auto* add = find_registration(host, "native.test.add");
+    const auto* rest = find_registration(host, "native.test.rest");
+    BOOST_REQUIRE(add != nullptr);
+    BOOST_REQUIRE(rest != nullptr);
+    BOOST_TEST(add->blocking);
+    BOOST_TEST(!rest->blocking);
+
+    /// Spawned actors' stubs carry the flag too.
+    for (const auto& primitive : manager.make_lazy_primitives(nullptr)) {
+        BOOST_TEST_CONTEXT("primitive " << primitive.name) {
+            BOOST_TEST(primitive.blocking == (primitive.name == "native.test.add"));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_package_primitive_that_is_a_builtin_stops_startup) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-lazy", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
+                        host_target_triple(), fixture_path, *fixture_sha);
+
+    /// Packages may not take over builtins: their primitives are extensions only.
+    HostRecorder host;
+    host.builtin_names.insert("native.test.add");
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_TEST(!manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+    BOOST_TEST(host.extension_registrations.empty());
+    BOOST_TEST(join_lines(host.diagnostics).find(
+                   "native primitive 'native.test.add' declared by 'eta-lazy' is already a builtin")
                != std::string::npos);
 }
 

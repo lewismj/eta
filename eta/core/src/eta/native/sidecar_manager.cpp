@@ -19,7 +19,6 @@
 #include "eta/package/discovery.h"
 #include "eta/package/lockfile.h"
 #include "eta/package/manifest.h"
-#include "eta/runtime/builtin_catalog.h"
 #include "eta/runtime/error.h"
 #include "eta/runtime/nanbox.h"
 #include "eta/util/path.h"
@@ -745,7 +744,8 @@ bool NativeSidecarManager::sync_sidecar_extensions_into_environment() {
                     symbol.name,
                     symbol.arity,
                     symbol.has_rest,
-                    std::move(primitive));
+                    std::move(primitive),
+                    /*blocking=*/false);
             }
         }
     }
@@ -916,16 +916,12 @@ void NativeSidecarManager::collect_installed_lazy_packages(std::span<const fs::p
 bool NativeSidecarManager::register_lazy_primitives() {
     if (lazy_packages_.empty()) return true;
 
-    /// The builtin reserved for a primitive of a package installed with Eta.
-    const auto reserved_builtin = [](const std::string& name) -> const runtime::BuiltinCatalogEntry* {
-        for (const auto& entry : runtime::builtin_catalog()) {
-            if (entry.name == name) return &entry;
-        }
-        return nullptr;
-    };
-
+    /**
+     * Every lazy primitive gets an extension slot. Compiled code names the
+     * extension primitives it uses (.etac v8), so their slots may differ
+     * between the program that compiled it and the one that runs it.
+     */
     std::unordered_map<std::string, std::string> owner;
-    bool needs_extension_slots = false;
     for (auto& package : lazy_packages_) {
         for (const auto& primitive : package.primitives) {
             if (auto it = owner.find(primitive.name); it != owner.end()) {
@@ -935,26 +931,11 @@ bool NativeSidecarManager::register_lazy_primitives() {
                 return false;
             }
             if (host_.has_builtin_primitive(primitive.name)) {
-                /// Allowed only for the builtins this Eta reserved for that package.
-                const auto reserved_for = runtime::builtin_lazy_sidecar_package(primitive.name);
-                if (!reserved_for.has_value() || *reserved_for != package.package_name) {
-                    host_.emit_sidecar_error(
-                        "native primitive '" + primitive.name + "' declared by '" + package.package_name
-                        + "' is already a builtin");
-                    return false;
-                }
-                const auto* entry = reserved_builtin(primitive.name);
-                if (entry != nullptr
-                    && (entry->arity != primitive.arity || entry->has_rest != primitive.has_rest)
-                    && package.unavailable.empty()) {
-                    package::ManifestNativePrimitive built{entry->name, entry->arity, entry->has_rest};
-                    package.unavailable = "this Eta was built for " + package::render_native_primitive(built)
-                        + " but the installed eta.toml declares " + package::render_native_primitive(primitive);
-                }
-                owner.emplace(primitive.name, package.package_name);
-                continue;
+                host_.emit_sidecar_error(
+                    "native primitive '" + primitive.name + "' declared by '" + package.package_name
+                    + "' is already a builtin");
+                return false;
             }
-            needs_extension_slots = true;
             if (auto eager = registry_.symbol_owner(primitive.name); eager.has_value()) {
                 host_.emit_sidecar_error(
                     "native primitive '" + primitive.name + "' declared by '" + package.package_name
@@ -965,21 +946,19 @@ bool NativeSidecarManager::register_lazy_primitives() {
         }
     }
 
-    if (needs_extension_slots && !host_.can_register_extension_primitives()) {
+    if (!host_.can_register_extension_primitives()) {
         host_.emit_sidecar_error(
             "lazy native sidecars must be reserved before the session starts executing modules");
         return false;
     }
 
-    /// Packages installed with Eta fill the builtin slots reserved for them;
-    /// others (a project's dependencies, the module path) get extension slots.
     for (auto& primitive : make_lazy_primitives_locked(runtime_context_)) {
-        if (host_.has_builtin_primitive(primitive.name)) {
-            host_.overwrite_builtin_primitive(primitive.name, std::move(primitive.func));
-        } else {
-            host_.register_extension_primitive(
-                std::move(primitive.name), primitive.arity, primitive.has_rest, std::move(primitive.func));
-        }
+        host_.register_extension_primitive(
+            std::move(primitive.name),
+            primitive.arity,
+            primitive.has_rest,
+            std::move(primitive.func),
+            primitive.blocking);
     }
     host_.invalidate_primitive_installer();
     return true;
@@ -1025,6 +1004,7 @@ NativeSidecarManager::make_lazy_primitives_locked(void* runtime_context) {
                 primitives[slot].arity,
                 primitives[slot].has_rest,
                 make_lazy_stub(cell, slot),
+                primitives[slot].blocking,
             });
         }
     }

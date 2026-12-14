@@ -124,6 +124,7 @@ Rules:
 - Each `[[native.targets]]` row requires `triple`, relative `artifact`, and `sha256`.
 - Duplicate target triples in one package are rejected.
 - `primitives` is optional; see below.
+- `blocking` is optional, and names only declared primitives; see below.
 
 ### Declared primitives: load on first call
 
@@ -171,18 +172,43 @@ copy of a package found wins:
    module path, after the project's own packages, so `(import db.duckdb)`
    works anywhere.
 
-The primitives of packages installed with Eta are builtins: Eta's build
-reads the `[native].primitives` of every package under `packages/` and
-reserves those names in the builtin table (re-run CMake after changing such
-a list). So their slots are the same in every program, and compiled `.etac`
-bytecode does not depend on which packages are installed; where a package is
-missing, its builtins say so when called. Lazily loaded packages that are not
-installed with Eta (a project dependency, the module path) get extension
-slots, as eagerly loaded dependencies do.
+A package's primitives are never builtins: wherever the package is found,
+they get extension slots, after the builtins, in the order the program finds
+its packages. Compiled `.etac` bytecode (format 8 and later) names each
+extension primitive a module uses, and the loader links it by name to this
+program's slot. So a `.etac` runs whatever other packages the program has,
+and in whatever order; the stdlib's `.etac` files use no package. If the
+program has no package that provides a primitive the `.etac` uses (or one
+with a different arity), the `.etac` is stale: it is recompiled from its
+source when that is next to it, and otherwise the error names the missing
+primitives.
 
 Two packages that declare the same primitive stop the program at startup,
-naming both. So does a declared name that is already a builtin (other than
-one reserved for that package) or an eagerly loaded sidecar's.
+naming both. So does a declared name that is already a builtin or an
+eagerly loaded sidecar's.
+
+### Blocking primitives
+
+A primitive that may hold its thread for a long time (training a model, a
+large batch prediction) and never calls back into Eta can be named in
+`blocking`:
+
+```toml
+[native]
+# ...
+primitives = [
+  "lgbm/train!/2",
+  "lgbm/predict/1+",
+]
+blocking = [
+  "lgbm/train!",
+]
+```
+
+When an actor that the pool scheduler runs calls it, the call runs on a
+dirty scheduler thread while the actor is parked, so the actors queued
+behind it keep running. Each name must be one of `primitives` (written
+without its arity), and appears once.
 
 Each runtime binds the library on its own first call: a spawned actor that
 calls DuckDB loads (or, if another runtime already loaded it, binds) it for

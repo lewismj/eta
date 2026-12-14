@@ -1018,11 +1018,83 @@ BOOST_AUTO_TEST_CASE(freshness_reports_extension_env_hash_mismatch) {
     BOOST_CHECK(result->has_extension_env_hash);
     BOOST_CHECK_EQUAL(result->extension_env_hash, artifact_hash);
 
+    /// A v6/v7 artifact has fixed extension slots, so the hash must match.
+    result->format_version = BytecodeSerializer::FORMAT_VERSION_V7;
     FreshnessContext ctx;
     ctx.expected_extension_env_hash = artifact_hash ^ 0xFFFFu;
     auto freshness = BytecodeSerializer::check_freshness(*result, ctx);
     BOOST_CHECK(!freshness.fresh());
     BOOST_CHECK(freshness.status == FreshnessStatus::ExtensionEnvHashMismatch);
+}
+
+BOOST_AUTO_TEST_CASE(freshness_ignores_extension_env_hash_from_v8) {
+    semantics::BytecodeFunctionRegistry reg;
+    BytecodeFunction func;
+    func.name = "v8_ext_hash";
+    func.code.push_back({OpCode::Return, 0});
+    func.source_map.push_back({});
+    reg.add(std::move(func));
+
+    constexpr uint64_t artifact_hash = 0x1234ull;
+    auto result = roundtrip({}, reg, /*hash=*/17, /*debug=*/true, /*num_builtins=*/0,
+                            std::nullopt, {}, nullptr, artifact_hash);
+    BOOST_REQUIRE(result.has_value());
+    BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION);
+
+    /// The loader links v8 extension bindings by name instead.
+    FreshnessContext ctx;
+    ctx.expected_extension_env_hash = artifact_hash ^ 0xFFFFu;
+    BOOST_CHECK(BytecodeSerializer::check_freshness(*result, ctx).fresh());
+}
+
+BOOST_AUTO_TEST_CASE(roundtrip_extension_bindings) {
+    semantics::BytecodeFunctionRegistry reg;
+    BytecodeFunction func;
+    func.name = "init";
+    func.code.push_back({OpCode::LoadGlobal, 4});
+    func.code.push_back({OpCode::Return, 0});
+    func.source_map.resize(2);
+    reg.add(std::move(func));
+
+    ModuleEntry mod;
+    mod.name = "uses_ext";
+    mod.total_globals = 6;
+    mod.func_count = 1;
+    mod.extension_bindings.push_back({3u, "pkg/open", 1u, false});
+    mod.extension_bindings.push_back({4u, "pkg/query", 2u, true});
+
+    auto result = roundtrip({mod}, reg, /*hash=*/42, /*debug=*/true, /*num_builtins=*/3);
+    BOOST_REQUIRE(result.has_value());
+    BOOST_REQUIRE_EQUAL(result->modules.size(), 1u);
+    const auto& bindings = result->modules[0].extension_bindings;
+    BOOST_REQUIRE_EQUAL(bindings.size(), 2u);
+    BOOST_CHECK_EQUAL(bindings[0].slot, 3u);
+    BOOST_CHECK_EQUAL(bindings[0].name, "pkg/open");
+    BOOST_CHECK_EQUAL(bindings[0].arity, 1u);
+    BOOST_CHECK(!bindings[0].has_rest);
+    BOOST_CHECK_EQUAL(bindings[1].slot, 4u);
+    BOOST_CHECK_EQUAL(bindings[1].name, "pkg/query");
+    BOOST_CHECK_EQUAL(bindings[1].arity, 2u);
+    BOOST_CHECK(bindings[1].has_rest);
+}
+
+BOOST_AUTO_TEST_CASE(extension_binding_in_builtin_range_is_rejected) {
+    semantics::BytecodeFunctionRegistry reg;
+    BytecodeFunction func;
+    func.name = "init";
+    func.code.push_back({OpCode::Return, 0});
+    func.source_map.push_back({});
+    reg.add(std::move(func));
+
+    ModuleEntry mod;
+    mod.name = "bad_ext";
+    mod.total_globals = 6;
+    mod.func_count = 1;
+    mod.extension_bindings.push_back({1u, "pkg/open", 1u, false}); ///< slot 1 is a builtin
+
+    auto result = roundtrip({mod}, reg, /*hash=*/42, /*debug=*/true, /*num_builtins=*/3);
+    BOOST_REQUIRE(!result.has_value());
+    BOOST_CHECK(result.error() == SerializerError::InvalidBytecode);
 }
 
 BOOST_AUTO_TEST_CASE(freshness_reports_missing_extension_env_hash_for_v5_when_nonzero_required) {

@@ -151,6 +151,7 @@ constexpr uint64_t kMinSpan         = 5 * 4;          ///< file_id + 2x(line, co
 constexpr uint64_t kMinDepHash      = kMinStr + 8;
 constexpr uint64_t kMinImportBind   = 4 + 2 * kMinStr;
 constexpr uint64_t kMinExportBind   = kMinStr + 4;
+constexpr uint64_t kMinExtensionBind = 4 + kMinStr + 4 + 1;
 constexpr uint64_t kMinModuleLegacy = kMinStr + 4 + 4 + 1 + 4;
 constexpr uint64_t kMinModuleV5     = kMinModuleLegacy + 5 * 4;
 constexpr uint64_t kMinFunction     = kMinStr + 4 + 1 + 4 + 4 * 4; ///< header + 4 empty tables
@@ -215,6 +216,7 @@ BytecodeSerializer::check_freshness(const EtacFile& file, const FreshnessContext
         && file.format_version != FORMAT_VERSION_V4
         && file.format_version != FORMAT_VERSION_V5
         && file.format_version != FORMAT_VERSION_V6
+        && file.format_version != FORMAT_VERSION_V7
         && file.format_version != FORMAT_VERSION) {
         return FreshnessResult{
             .status = FreshnessStatus::UnsupportedFormat,
@@ -246,7 +248,8 @@ BytecodeSerializer::check_freshness(const EtacFile& file, const FreshnessContext
         };
     }
 
-    if (context.expected_extension_env_hash.has_value()) {
+    /// v8+ name the extension primitives they use; the loader links those.
+    if (context.expected_extension_env_hash.has_value() && file.format_version < FORMAT_VERSION) {
         if (!file.has_extension_env_hash) {
             if (*context.expected_extension_env_hash != 0) {
                 return FreshnessResult{
@@ -632,6 +635,14 @@ bool BytecodeSerializer::serialize(
             write_str(os, ex.name);
             write_u32(os, ex.slot);
         }
+
+        write_u32(os, static_cast<uint32_t>(mod.extension_bindings.size()));
+        for (const auto& ext : mod.extension_bindings) {
+            write_u32(os, ext.slot);
+            write_str(os, ext.name);
+            write_u32(os, ext.arity);
+            write_u8(os, ext.has_rest ? 1 : 0);
+        }
     }
 
     /// Function table
@@ -707,6 +718,7 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
         && version != FORMAT_VERSION_V4
         && version != FORMAT_VERSION_V5
         && version != FORMAT_VERSION_V6
+        && version != FORMAT_VERSION_V7
         && version != FORMAT_VERSION) {
         return std::unexpected(SerializerError::VersionMismatch);
     }
@@ -840,6 +852,28 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
                 if (!read_str(is, ex.name)) return std::unexpected(SerializerError::Truncated);
                 if (!read_u32(is, ex.slot)) return std::unexpected(SerializerError::Truncated);
                 if (ex.slot >= mod.total_globals) return std::unexpected(SerializerError::InvalidBytecode);
+            }
+
+            if (version >= FORMAT_VERSION) {
+                uint32_t extension_binding_count = 0;
+                if (!read_u32(is, extension_binding_count)) return std::unexpected(SerializerError::Truncated);
+                if (!count_fits(is, extension_binding_count, kMinExtensionBind)) {
+                    return std::unexpected(SerializerError::Truncated);
+                }
+                mod.extension_bindings.resize(extension_binding_count);
+                for (uint32_t i = 0; i < extension_binding_count; ++i) {
+                    auto& ext = mod.extension_bindings[i];
+                    uint8_t has_rest = 0;
+                    if (!read_u32(is, ext.slot)) return std::unexpected(SerializerError::Truncated);
+                    if (!read_str(is, ext.name)) return std::unexpected(SerializerError::Truncated);
+                    if (!read_u32(is, ext.arity)) return std::unexpected(SerializerError::Truncated);
+                    if (!read_u8(is, has_rest)) return std::unexpected(SerializerError::Truncated);
+                    ext.has_rest = has_rest != 0;
+                    /// Extension slots follow the builtins and precede the module's own globals.
+                    if (ext.slot < file_builtins || ext.slot >= mod.total_globals || ext.name.empty()) {
+                        return std::unexpected(SerializerError::InvalidBytecode);
+                    }
+                }
             }
         }
     }

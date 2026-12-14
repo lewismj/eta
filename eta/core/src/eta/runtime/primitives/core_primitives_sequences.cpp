@@ -574,6 +574,13 @@ void PrimReg::register_sequences_higher_order_bridge() {
         auto* rb = heap.try_get_as<ObjectKind::Regex, types::Regex>(ops::payload(b));
         if (ra && rb) return ra->pattern == rb->pattern && ra->flags == rb->flags;
 
+        /// Each pid the runtime hands out (self, spawn, a message's sender,
+        /// an EXIT's source) is a new heap object, so two pids for the same
+        /// actor are equal when they name the same node, actor and incarnation.
+        auto* pa = heap.try_get_as<ObjectKind::Pid, types::Pid>(ops::payload(a));
+        auto* pb = heap.try_get_as<ObjectKind::Pid, types::Pid>(ops::payload(b));
+        if (pa && pb) return *pa == *pb;
+
         return false;
     };
 

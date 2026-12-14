@@ -176,6 +176,10 @@ public:
         return extensions_.fingerprint();
     }
 
+    const eta::runtime::ExtensionEnvironment& extension_environment() const noexcept override {
+        return extensions_;
+    }
+
     bool run_etac_file(const fs::path& path) {
         return etac_loader_.run_etac_file(path);
     }
@@ -184,6 +188,36 @@ public:
         builtins_.register_builtin(
             "fixture.dummy",
             0u,
+            false,
+            [](eta::runtime::types::PrimitiveArgs) {
+                return std::expected<
+                    eta::runtime::nanbox::LispVal,
+                    eta::runtime::error::RuntimeError>(eta::runtime::nanbox::Nil);
+            });
+        primitive_installer_.invalidate();
+    }
+
+    /// A zero-argument extension primitive (as a native package registers)
+    /// that returns @p value.
+    void add_extension(const std::string& name, std::int64_t value) {
+        const auto encoded = *eta::runtime::nanbox::ops::encode<std::int64_t>(value);
+        extensions_.register_extension(
+            name,
+            0u,
+            false,
+            [encoded](eta::runtime::types::PrimitiveArgs) {
+                return std::expected<
+                    eta::runtime::nanbox::LispVal,
+                    eta::runtime::error::RuntimeError>(encoded);
+            });
+        primitive_installer_.invalidate();
+    }
+
+    /// An extension primitive named @p name that takes @p arity arguments.
+    void add_extension_with_arity(const std::string& name, std::uint32_t arity) {
+        extensions_.register_extension(
+            name,
+            arity,
             false,
             [](eta::runtime::types::PrimitiveArgs) {
                 return std::expected<
@@ -275,6 +309,16 @@ public:
                 out_ex.name = ex.name;
                 out_ex.slot = ex.slot;
                 entry.export_bindings.push_back(std::move(out_ex));
+            }
+
+            entry.extension_bindings.reserve(module.extension_bindings.size());
+            for (const auto& ext : module.extension_bindings) {
+                eta::runtime::vm::ModuleEntry::ExtensionBinding out_ext;
+                out_ext.slot = ext.slot;
+                out_ext.name = ext.name;
+                out_ext.arity = ext.arity;
+                out_ext.has_rest = ext.has_rest;
+                entry.extension_bindings.push_back(std::move(out_ext));
             }
 
             module_entries.push_back(std::move(entry));
@@ -417,6 +461,135 @@ BOOST_AUTO_TEST_CASE(run_etac_file_stale_without_source_reports_error) {
 
     const auto diagnostics = runner_fixture.diagnostics_text();
     BOOST_TEST(diagnostics.find("stale .etac detected") != std::string::npos);
+    BOOST_TEST(diagnostics.find("no sibling source found for fallback") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(run_etac_file_links_extension_primitives_by_name) {
+    TempDir temp;
+    const auto source_file = temp.write_file(
+        "etac/loader/ext.eta",
+        "(module etac.loader.ext\n"
+        "  (export from-a from-b)\n"
+        "  (define from-a (fixture.a))\n"
+        "  (define from-b (fixture.b)))\n");
+    const auto etac_file = source_file.parent_path() / "ext.etac";
+
+    /// Compiled where the packages registered a, then b.
+    EtacLoaderFixture compiler_fixture;
+    compiler_fixture.add_extension("fixture.a", 1);
+    compiler_fixture.add_extension("fixture.b", 2);
+    std::string compile_error;
+    BOOST_REQUIRE_MESSAGE(
+        compiler_fixture.compile_source_to_etac(source_file, etac_file, &compile_error),
+        compile_error);
+
+    /// Run where another package comes first and b precedes a: every slot moves.
+    EtacLoaderFixture runner_fixture;
+    runner_fixture.add_extension("fixture.x", 99);
+    runner_fixture.add_extension("fixture.b", 2);
+    runner_fixture.add_extension("fixture.a", 1);
+    BOOST_REQUIRE_MESSAGE(
+        runner_fixture.run_etac_file(etac_file),
+        runner_fixture.diagnostics_text());
+
+    /// Loaded from bytecode, not recompiled from source.
+    BOOST_TEST(runner_fixture.diagnostics_text().find("stale .etac") == std::string::npos);
+
+    const auto from_a = runner_fixture.runtime_export_slot("etac.loader.ext", "from-a");
+    const auto from_b = runner_fixture.runtime_export_slot("etac.loader.ext", "from-b");
+    BOOST_REQUIRE(from_a.has_value());
+    BOOST_REQUIRE(from_b.has_value());
+    const auto a = eta::runtime::nanbox::ops::decode<int64_t>(runner_fixture.vm().globals()[*from_a]);
+    const auto b = eta::runtime::nanbox::ops::decode<int64_t>(runner_fixture.vm().globals()[*from_b]);
+    BOOST_REQUIRE(a.has_value());
+    BOOST_REQUIRE(b.has_value());
+    BOOST_TEST(*a == 1);
+    BOOST_TEST(*b == 2);
+}
+
+BOOST_AUTO_TEST_CASE(run_etac_file_without_extensions_ignores_the_programs_extensions) {
+    TempDir temp;
+    const auto source_file = temp.write_file(
+        "etac/loader/plain.eta",
+        "(module etac.loader.plain\n"
+        "  (export answer)\n"
+        "  (define answer 5))\n");
+    const auto etac_file = source_file.parent_path() / "plain.etac";
+
+    /// Compiled with no packages, as the stdlib is.
+    EtacLoaderFixture compiler_fixture;
+    std::string compile_error;
+    BOOST_REQUIRE_MESSAGE(
+        compiler_fixture.compile_source_to_etac(source_file, etac_file, &compile_error),
+        compile_error);
+
+    /// Run by a program with a package's primitives registered.
+    EtacLoaderFixture runner_fixture;
+    runner_fixture.add_extension("fixture.a", 1);
+    BOOST_REQUIRE_MESSAGE(
+        runner_fixture.run_etac_file(etac_file),
+        runner_fixture.diagnostics_text());
+    BOOST_TEST(runner_fixture.diagnostics_text().find("stale .etac") == std::string::npos);
+
+    const auto answer_slot = runner_fixture.runtime_export_slot("etac.loader.plain", "answer");
+    BOOST_REQUIRE(answer_slot.has_value());
+    const auto decoded =
+        eta::runtime::nanbox::ops::decode<int64_t>(runner_fixture.vm().globals()[*answer_slot]);
+    BOOST_REQUIRE(decoded.has_value());
+    BOOST_TEST(*decoded == 5);
+}
+
+BOOST_AUTO_TEST_CASE(run_etac_file_missing_extension_falls_back_to_source) {
+    TempDir temp;
+    const auto source_file = temp.write_file(
+        "etac/loader/needs.eta",
+        "(module etac.loader.needs\n"
+        "  (export answer)\n"
+        "  (define answer 3)\n"
+        "  (define (later) (fixture.a)))\n");
+    const auto etac_file = source_file.parent_path() / "needs.etac";
+
+    EtacLoaderFixture compiler_fixture;
+    compiler_fixture.add_extension("fixture.a", 1);
+    std::string compile_error;
+    BOOST_REQUIRE_MESSAGE(
+        compiler_fixture.compile_source_to_etac(source_file, etac_file, &compile_error),
+        compile_error);
+
+    /// The program has no package that registers fixture.a.
+    EtacLoaderFixture runner_fixture;
+    (void)runner_fixture.run_etac_file(etac_file);
+    const auto diagnostics = runner_fixture.diagnostics_text();
+    BOOST_TEST(diagnostics.find("uses native primitives this program does not have (fixture.a)")
+               != std::string::npos);
+    BOOST_TEST(diagnostics.find("falling back to source") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(run_etac_file_extension_with_other_arity_is_not_linked) {
+    TempDir temp;
+    const auto source_file = temp.write_file(
+        "etac/loader/arity.eta",
+        "(module etac.loader.arity\n"
+        "  (export answer)\n"
+        "  (define answer (fixture.a)))\n");
+    const auto etac_file = source_file.parent_path() / "arity.etac";
+
+    EtacLoaderFixture compiler_fixture;
+    compiler_fixture.add_extension("fixture.a", 1);
+    std::string compile_error;
+    BOOST_REQUIRE_MESSAGE(
+        compiler_fixture.compile_source_to_etac(source_file, etac_file, &compile_error),
+        compile_error);
+    std::error_code ec;
+    fs::remove(source_file, ec);
+    BOOST_REQUIRE(!ec);
+
+    /// Same name, different shape: a different package version.
+    EtacLoaderFixture runner_fixture;
+    runner_fixture.add_extension_with_arity("fixture.a", 2);
+    BOOST_TEST(!runner_fixture.run_etac_file(etac_file));
+    const auto diagnostics = runner_fixture.diagnostics_text();
+    BOOST_TEST(diagnostics.find("(fixture.a)") != std::string::npos);
     BOOST_TEST(diagnostics.find("no sibling source found for fallback") != std::string::npos);
 }
 

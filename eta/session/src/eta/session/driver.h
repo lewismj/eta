@@ -337,6 +337,7 @@ public:
      * Returns 0 when no extension primitives are registered.
      */
     [[nodiscard]] std::uint64_t extension_env_hash() const noexcept override;
+    [[nodiscard]] const runtime::ExtensionEnvironment& extension_environment() const noexcept override;
 
     /**
      * @brief Register one extension primitive before analyzing source modules.
@@ -348,7 +349,8 @@ public:
         std::string name,
         uint32_t arity,
         bool has_rest,
-        runtime::types::PrimitiveFunc func) override;
+        runtime::types::PrimitiveFunc func,
+        bool blocking = false) override;
 
     /// Number of registered extension primitives.
     [[nodiscard]] std::size_t extension_primitive_count() const noexcept;

@@ -144,6 +144,10 @@ struct TempDir {
             out_ex.slot = ex.slot;
             entry.export_bindings.push_back(std::move(out_ex));
         }
+        for (const auto& ext : module.extension_bindings) {
+            entry.extension_bindings.push_back(eta::runtime::vm::ModuleEntry::ExtensionBinding{
+                ext.slot, ext.name, ext.arity, ext.has_rest});
+        }
         module_entries.push_back(std::move(entry));
     }
     if (module_entries.empty()) {
@@ -480,7 +484,7 @@ BOOST_AUTO_TEST_CASE(run_etac_file_stale_source_hash_falls_back_to_source) {
     BOOST_TEST(decode_fixnum(value) == 99);
 }
 
-BOOST_AUTO_TEST_CASE(run_etac_file_stale_extension_hash_falls_back_to_source) {
+BOOST_AUTO_TEST_CASE(run_etac_file_is_not_stale_when_the_program_has_other_extensions) {
     TempDir temp;
     const auto main_source = temp.create_file("stale_ext/main.eta", R"eta(
 (module stale.ext.main
@@ -509,8 +513,9 @@ BOOST_AUTO_TEST_CASE(run_etac_file_stale_extension_hash_falls_back_to_source) {
     const bool ok = runner.run_etac_file(etac_file);
     BOOST_REQUIRE_MESSAGE(ok, diagnostics_to_string(runner));
     const auto stale_diagnostics = diagnostics_to_string(runner);
-    BOOST_TEST(stale_diagnostics.find("stale .etac detected") != std::string::npos);
-    BOOST_TEST(stale_diagnostics.find("extension environment hash mismatch") != std::string::npos);
+    /// From .etac format 8 a module names the extension primitives it uses,
+    /// so extensions it does not use never make it stale.
+    BOOST_TEST(stale_diagnostics.find("stale .etac detected") == std::string::npos);
 
     eta::runtime::nanbox::LispVal value{eta::runtime::nanbox::Nil};
     const bool read_ok = runner.run_source(R"eta(

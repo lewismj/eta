@@ -688,16 +688,6 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%ui-stop",         0, false);
     r("%ui-client-count", 0, false);
     r("%ui-window",       4, false);
-
-    /**
-     * Sidecars installed with Eta that load on first call: the primitives
-     * their eta.toml declares in [native].primitives, generated at configure
-     * time (eta/CMakeLists.txt). Placeholders until the session binds them
-     * (all_primitives.h, NativeSidecarManager).
-     */
-#define ETA_BUNDLED_LAZY_PRIMITIVE(package, name, arity, rest) r(name, arity, rest);
-#include "eta/runtime/generated/bundled_lazy_primitives.inc"
-#undef ETA_BUNDLED_LAZY_PRIMITIVE
 }
 
 } // namespace detail

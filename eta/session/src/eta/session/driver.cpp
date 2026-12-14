@@ -602,17 +602,22 @@ std::uint64_t Driver::extension_env_hash() const noexcept {
     return extensions_.fingerprint();
 }
 
+const runtime::ExtensionEnvironment& Driver::extension_environment() const noexcept {
+    return extensions_;
+}
+
 void Driver::register_extension_primitive(std::string name,
                                           uint32_t arity,
                                           bool has_rest,
-                                          runtime::types::PrimitiveFunc func) {
+                                          runtime::types::PrimitiveFunc func,
+                                          bool blocking) {
     if (!compilation_.can_register_extension_primitives()) {
         std::cerr
             << "register_extension_primitive must be called before module execution\n";
         std::abort();
     }
     extensions_.register_extension(
-        std::move(name), arity, has_rest, std::move(func));
+        std::move(name), arity, has_rest, std::move(func), blocking);
     primitive_installer_.invalidate();
 }
 
@@ -1027,7 +1032,8 @@ std::expected<void, std::string> Driver::bind_sidecars_for_child(SpawnedActorSta
                 return std::unexpected(runtime::error::RuntimeError{std::move(error)});
             };
         }
-        state.child_extensions->register_extension(spec.name, spec.arity, spec.has_rest, std::move(func));
+        state.child_extensions->register_extension(
+            spec.name, spec.arity, spec.has_rest, std::move(func), spec.blocking);
     }
     return {};
 }

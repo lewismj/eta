@@ -47,10 +47,12 @@ public:
         [[nodiscard]] virtual bool has_builtin_primitive(std::string_view name) const = 0;
         virtual void overwrite_builtin_primitive(std::string_view name,
                                                  runtime::types::PrimitiveFunc func) = 0;
+        /// @p blocking: the package's eta.toml names it in `[native].blocking`.
         virtual void register_extension_primitive(std::string name,
                                                   uint32_t arity,
                                                   bool has_rest,
-                                                  runtime::types::PrimitiveFunc func) = 0;
+                                                  runtime::types::PrimitiveFunc func,
+                                                  bool blocking) = 0;
         [[nodiscard]] virtual bool can_register_extension_primitives() const noexcept = 0;
         virtual void invalidate_primitive_installer() = 0;
         virtual void emit_sidecar_error(std::string message) = 0;
@@ -64,6 +66,8 @@ public:
         uint32_t arity{0};
         bool has_rest{false};
         runtime::types::PrimitiveFunc func;
+        /// Named in the package's `[native].blocking` (lazy packages only).
+        bool blocking{false};
     };
 
     explicit NativeSidecarManager(Host& host)

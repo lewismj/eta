@@ -103,6 +103,7 @@ std::expected<std::optional<Mailbox::Message>, error::RuntimeError> Mailbox::pop
         : std::optional<std::chrono::steady_clock::time_point>{};
 
     std::unique_lock lock(mutex_);
+    std::size_t scanned = 0; /// messages at the front already rejected
     for (;;) {
         if (queue_.empty()) {
             if (closed_) return std::optional<Message>{};
@@ -125,17 +126,31 @@ std::expected<std::optional<Mailbox::Message>, error::RuntimeError> Mailbox::pop
             continue;
         }
 
-        const auto scan_size = queue_.size();
-        for (std::size_t index = 0; index < scan_size; ++index) {
-            auto candidate = queue_[index];
+        /**
+         * The lock is released while the matcher runs (it is Eta code), so
+         * messages may arrive during the scan: look at those too, and wait
+         * only for messages after the last one seen. Waiting for the queue
+         * to change from its size after the scan would miss a message that
+         * arrived during it until the next one came, or the timeout passed.
+         */
+        if (scanned > queue_.size()) scanned = 0; /// messages were removed
+        while (scanned < queue_.size()) {
+            auto candidate = queue_[scanned];
             lock.unlock();
             auto decision = matcher(candidate);
             lock.lock();
 
             if (!decision.has_value()) return std::unexpected(decision.error());
-            if (!*decision) continue;
+            if (scanned >= queue_.size()) {
+                scanned = 0; /// the queue shrank under us: start again
+                continue;
+            }
+            if (!*decision) {
+                ++scanned;
+                continue;
+            }
 
-            auto it = queue_.begin() + static_cast<std::ptrdiff_t>(index);
+            auto it = queue_.begin() + static_cast<std::ptrdiff_t>(scanned);
             auto matched = std::move(*it);
             queue_.erase(it);
             return matched;
@@ -144,9 +159,8 @@ std::expected<std::optional<Mailbox::Message>, error::RuntimeError> Mailbox::pop
         if (closed_) return std::optional<Message>{};
 
         if (!timeout.has_value()) {
-            const auto size_before_wait = queue_.size();
-            ready_.wait(lock, [this, size_before_wait] {
-                return closed_ || queue_.size() != size_before_wait;
+            ready_.wait(lock, [this, &scanned] {
+                return closed_ || queue_.size() != scanned;
             });
             continue;
         }
@@ -155,9 +169,8 @@ std::expected<std::optional<Mailbox::Message>, error::RuntimeError> Mailbox::pop
             return std::optional<Message>{};
         }
 
-        const auto size_before_wait = queue_.size();
-        const bool woke = ready_.wait_until(lock, *deadline, [this, size_before_wait] {
-            return closed_ || queue_.size() != size_before_wait;
+        const bool woke = ready_.wait_until(lock, *deadline, [this, &scanned] {
+            return closed_ || queue_.size() != scanned;
         });
         if (!woke) return std::optional<Message>{};
     }

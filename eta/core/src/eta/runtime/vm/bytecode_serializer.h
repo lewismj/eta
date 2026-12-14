@@ -66,8 +66,22 @@ struct ModuleEntry {
         std::uint32_t slot{0};                ///< defining global slot in artifact layout
     };
 
+    /**
+     * An extension primitive (a native package's) that this module's code
+     * loads, by name. Extension slots follow the builtins in the order the
+     * running program registered its packages, so the loader maps each one
+     * to that program's slot for the name (format v8 and later).
+     */
+    struct ExtensionBinding {
+        std::uint32_t slot{0};                ///< extension slot in artifact layout
+        std::string name;                     ///< primitive name
+        std::uint32_t arity{0};
+        bool has_rest{false};
+    };
+
     std::vector<ImportBinding> import_bindings; ///< import-binding relocation metadata
     std::vector<ExportBinding> export_bindings; ///< export-slot relocation metadata
+    std::vector<ExtensionBinding> extension_bindings; ///< extension-primitive relocation (v8+)
 };
 
 /**
@@ -231,7 +245,10 @@ public:
     static constexpr uint16_t FORMAT_VERSION_V4 = 4;
     static constexpr uint16_t FORMAT_VERSION_V5 = 5;
     static constexpr uint16_t FORMAT_VERSION_V6 = 6; ///< v6 extension-environment metadata
-    static constexpr uint16_t FORMAT_VERSION = 7;   ///< v7 NumCmp opcode (layout unchanged from v6)
+    static constexpr uint16_t FORMAT_VERSION_V7 = 7; ///< v7 NumCmp opcode (layout unchanged from v6)
+    /// v8 per-module extension bindings: extension primitives are linked by
+    /// name, so the extension-environment hash is no longer checked.
+    static constexpr uint16_t FORMAT_VERSION = 8;
     static constexpr uint16_t FLAG_HAS_DEBUG = 0x0001;
     static constexpr uint16_t FLAG_HAS_PACKAGE_META = 0x0002;
     static constexpr uint16_t FLAG_HAS_DEPHASH = 0x0004;

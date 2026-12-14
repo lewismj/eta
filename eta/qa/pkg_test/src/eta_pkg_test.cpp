@@ -390,6 +390,42 @@ BOOST_AUTO_TEST_CASE(manifest_parses_declared_native_primitives_over_several_lin
     BOOST_TEST(reparsed->native->primitives.size() == 3u);
 }
 
+BOOST_AUTO_TEST_CASE(manifest_marks_primitives_named_in_native_blocking) {
+    const auto parsed = eta::package::parse_manifest(native_manifest_with(R"toml(primitives = [
+  "lazy/train!/2",
+  "lazy/predict/1+",
+]
+blocking = [
+  "lazy/train!",
+]
+)toml"));
+    BOOST_REQUIRE_MESSAGE(parsed.has_value(), (parsed ? std::string{} : parsed.error().message));
+    BOOST_REQUIRE(parsed->native.has_value());
+    const auto& primitives = parsed->native->primitives;
+    BOOST_REQUIRE_EQUAL(primitives.size(), 2u);
+    BOOST_TEST(primitives[0].blocking);
+    BOOST_TEST(!primitives[1].blocking);
+
+    /// Written back, and read again the same.
+    const auto written = eta::package::write_manifest(*parsed);
+    BOOST_TEST(written.find("blocking = [\n  \"lazy/train!\",\n]") != std::string::npos);
+    const auto reparsed = eta::package::parse_manifest(written);
+    BOOST_REQUIRE(reparsed);
+    BOOST_REQUIRE(reparsed->native.has_value());
+    BOOST_TEST(reparsed->native->primitives[0].blocking);
+    BOOST_TEST(!reparsed->native->primitives[1].blocking);
+}
+
+BOOST_AUTO_TEST_CASE(manifest_rejects_native_blocking_of_undeclared_primitives) {
+    for (const char* bad : {"primitives = [\"lazy/a/1\"]\nblocking = [\"lazy/b\"]",
+                            "blocking = [\"lazy/a\"]",
+                            "primitives = [\"lazy/a/1\"]\nblocking = [\"lazy/a\", \"lazy/a\"]",
+                            "primitives = [\"lazy/a/1\"]\nblocking = [\"lazy/a/1\"]"}) {
+        const auto parsed = eta::package::parse_manifest(native_manifest_with(bad));
+        BOOST_TEST(!parsed.has_value(), "accepted: " << bad);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(manifest_without_declared_primitives_has_none) {
     const auto parsed = eta::package::parse_manifest(native_manifest_with(""));
     BOOST_REQUIRE(parsed);

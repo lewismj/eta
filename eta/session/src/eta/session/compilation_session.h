@@ -72,6 +72,15 @@ public:
             uint32_t slot{0};
         };
 
+        /// An extension primitive the module's code loads (see
+        /// runtime::vm::ModuleEntry::ExtensionBinding).
+        struct ExtensionBinding {
+            uint32_t slot{0};
+            std::string name;
+            uint32_t arity{0};
+            bool has_rest{false};
+        };
+
         std::string name;
         uint32_t init_func_index{0};
         uint32_t total_globals{0};
@@ -81,6 +90,7 @@ public:
         std::vector<uint32_t> owned_global_slots;
         std::vector<ImportBinding> import_bindings;
         std::vector<ExportBinding> export_bindings;
+        std::vector<ExtensionBinding> extension_bindings;
     };
 
     struct CompileResult {

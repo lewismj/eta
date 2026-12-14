@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -656,6 +657,36 @@ bool CompilationSession::run_source_impl(Host& host,
                    const CompileModuleEntry::ExportBinding& rhs) {
                     return lhs.name < rhs.name;
                 });
+
+            /**
+             * Extension primitives (native packages') the module's code
+             * loads, by name: their slots depend on which packages the
+             * program that runs the .etac registers, and in what order.
+             */
+            const uint32_t builtin_slot_count =
+                static_cast<uint32_t>(host.builtins().specs().size());
+            const auto& extension_specs = host.extensions().specs();
+            std::set<uint32_t> extension_slots;
+            for (uint32_t f = module_func_begin; f < module_func_end; ++f) {
+                const auto* func = host.registry().get(f);
+                if (func == nullptr) continue;
+                for (const auto& instr : func->code) {
+                    if (instr.opcode != runtime::vm::OpCode::LoadGlobal
+                        && instr.opcode != runtime::vm::OpCode::StoreGlobal) {
+                        continue;
+                    }
+                    if (instr.arg >= builtin_slot_count && instr.arg < primitive_slot_limit) {
+                        extension_slots.insert(instr.arg);
+                    }
+                }
+            }
+            for (const auto slot : extension_slots) {
+                const auto index = static_cast<std::size_t>(slot - builtin_slot_count);
+                if (index >= extension_specs.size()) continue;
+                const auto& spec = extension_specs[index];
+                cme.extension_bindings.push_back(CompileModuleEntry::ExtensionBinding{
+                    slot, spec.name, spec.arity, spec.has_rest});
+            }
 
             out_cr->modules.push_back(std::move(cme));
         }

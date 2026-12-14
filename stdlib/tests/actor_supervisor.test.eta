@@ -209,13 +209,15 @@
                      (w (pid-of msgs 'w))
                      (ref-sup (monitor sup))
                      (ref-w (monitor w)))
-                (assert-true (pid? sup))
-                (assert-true (pid? w))
-                (assert-true (exit owner 'boom))
+                (assert-true (pid? sup) "the owner did not report its supervisor")
+                (assert-true (pid? w) "the supervisor's worker did not report")
+                (assert-true (exit owner 'boom) "exit to the owner failed")
                 (let ((d (await-down ref-sup 3000)))
-                  (assert-true (pair? d))
+                  (assert-true (pair? d) "the supervisor did not stop when its parent exited")
                   (assert-equal 'boom (down-reason d)))
-                (assert-true (pair? (await-down ref-w 3000))))))
+                (assert-true
+                  (pair? (await-down ref-w 3000))
+                  "the supervisor's worker did not stop when its parent exited"))))
           (make-test
             "supervisor-tree describes the nested tree"
             (lambda ()

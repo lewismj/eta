@@ -4,6 +4,46 @@
 
 ---
 
+## Unreleased (0.4.0)
+
+### Breaking
+
+- Package primitives are no longer builtins. `eta-duckdb` and
+  `eta-lightgbm` declare theirs in `[native].primitives`, and Eta's build
+  used to reserve builtin slots for them. Every package's primitives are
+  now extensions, so the builtin table shrank: `.etac` files compiled by an
+  earlier Eta are stale and recompiled from source.
+- `.etac` format 8. Each module names the extension (package) primitives
+  it uses, and the loader links them by name. A `.etac` therefore no longer
+  depends on which other packages the running program has, or their order.
+  The extension-environment hash is not checked for format 8; format 3 to 7
+  files are still read and checked as before.
+
+### Added
+
+- `[native].blocking` in a package's `eta.toml` names its primitives that
+  may hold a thread for a long time; called from an actor, they run on a
+  dirty scheduler thread. `eta-lightgbm` uses it for `lgbm/train!`,
+  `lgbm/predict-batch` and `lgbm/predict-contrib`, which Eta's core used to
+  name.
+
+### Fixed
+
+- `equal?` compares pids by value. Each pid the runtime returns is a new
+  object, so two copies of the same actor's pid used to compare unequal; a
+  nested supervisor therefore never recognised its parent's exit and kept
+  its children running when the tree was killed.
+- `std.test`: a failing test (an assertion or any runtime error) is
+  reported as `not ok` with its message, and the tests after it still run.
+  It used to abort the file, which `eta-test` showed as a LOAD ERROR.
+- Selective receive (`receive-match`) on a thread of its own (the main
+  program, a test, a thread-per-actor actor) missed a message that arrived
+  while it was checking the queue, and slept until its timeout with the
+  message unread. The more unmatched messages were queued, the more often
+  this happened.
+
+---
+
 ## 0.3.2 (2026-12-05)
 
 ### Fixed

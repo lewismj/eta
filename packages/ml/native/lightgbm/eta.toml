@@ -29,11 +29,18 @@ primitives = [
   "lgbm/feature-importance/1",
   "lgbm/current-iteration/1",
 ]
+# Long native calls that never call back into Eta: called from an actor, they
+# run on a dirty scheduler thread so the actors queued behind it keep running.
+blocking = [
+  "lgbm/train!",
+  "lgbm/predict-batch",
+  "lgbm/predict-contrib",
+]
 
 [[native.targets]]
 triple = "x86_64-pc-windows-msvc"
 artifact = "libs/amd64/eta_lightgbm.dll"
-sha256 = "b6233ed6b014b8218473a682c80cdc74dcf8fd540bd0caf6e9d6ae0c5538bf13"
+sha256 = "4b2ae8ef307e9d994b3ed9f8f4084d3dd0ec86dc6ea2fedbc3d346e6bdde8195"
 
 [[native.targets]]
 triple = "x86_64-unknown-linux-gnu"

@@ -35,6 +35,10 @@ struct BuiltinSpec {
     uint32_t arity;
     bool has_rest;
     SharedPrimitiveFunc func;
+    /// Runs on a dirty scheduler thread when an actor calls it. For an
+    /// extension primitive this comes from its package's `[native].blocking`;
+    /// core builtins use builtin_is_blocking (builtin_catalog.cpp).
+    bool blocking{false};
 };
 
 /**
