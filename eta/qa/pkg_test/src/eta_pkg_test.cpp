@@ -392,7 +392,9 @@ BOOST_AUTO_TEST_CASE(manifest_parses_declared_native_primitives_over_several_lin
     BOOST_TEST(reparsed->native->primitives.size() == 3u);
 }
 
-BOOST_AUTO_TEST_CASE(manifest_marks_primitives_named_in_native_blocking) {
+/// `[native].blocking` came with 0.4.0 and has no effect now. Manifests that
+/// carry it (eta-lightgbm 0.2.0) must still load, and survive a rewrite.
+BOOST_AUTO_TEST_CASE(manifest_keeps_obsolete_native_blocking) {
     const auto parsed = eta::package::parse_manifest(native_manifest_with(R"toml(primitives = [
   "lazy/train!/2",
   "lazy/predict/1+",
@@ -403,10 +405,9 @@ blocking = [
 )toml"));
     BOOST_REQUIRE_MESSAGE(parsed.has_value(), (parsed ? std::string{} : parsed.error().message));
     BOOST_REQUIRE(parsed->native.has_value());
-    const auto& primitives = parsed->native->primitives;
-    BOOST_REQUIRE_EQUAL(primitives.size(), 2u);
-    BOOST_TEST(primitives[0].blocking);
-    BOOST_TEST(!primitives[1].blocking);
+    BOOST_REQUIRE_EQUAL(parsed->native->primitives.size(), 2u);
+    BOOST_REQUIRE_EQUAL(parsed->native->blocking.size(), 1u);
+    BOOST_TEST(parsed->native->blocking[0] == "lazy/train!");
 
     /// Written back, and read again the same.
     const auto written = eta::package::write_manifest(*parsed);
@@ -414,8 +415,8 @@ blocking = [
     const auto reparsed = eta::package::parse_manifest(written);
     BOOST_REQUIRE(reparsed);
     BOOST_REQUIRE(reparsed->native.has_value());
-    BOOST_TEST(reparsed->native->primitives[0].blocking);
-    BOOST_TEST(!reparsed->native->primitives[1].blocking);
+    BOOST_TEST(reparsed->native->primitives.size() == 2u);
+    BOOST_TEST((reparsed->native->blocking == parsed->native->blocking));
 }
 
 BOOST_AUTO_TEST_CASE(manifest_rejects_native_blocking_of_undeclared_primitives) {

@@ -251,28 +251,21 @@ Two packages that declare the same primitive stop the program at startup,
 naming both. So does a declared name that is already a builtin or an
 eagerly loaded sidecar's.
 
-### Blocking primitives
+### Long-running primitives
 
-A primitive that may hold its thread for a long time (training a model, a
-large batch prediction) and never calls back into Eta can be named in
-`blocking`:
+A primitive may hold its thread for a long time (training a model, a large
+batch prediction) without being marked. Every call runs on the calling
+actor's own scheduler thread. If one call holds that thread past the stall
+threshold while other actors are waiting, the scheduler gives the thread's
+place to a new thread, so the waiting actors keep running (see the
+`ETA_ACTOR_STALL_THRESHOLD_MS` setting in
+[message passing](reference/message-passing.md)). A sidecar can rely on a
+call starting and finishing on the same thread.
 
-```toml
-[native]
-# ...
-primitives = [
-  "lgbm/train!/2",
-  "lgbm/predict/1+",
-]
-blocking = [
-  "lgbm/train!",
-]
-```
-
-When an actor that the pool scheduler runs calls it, the call runs on a
-dirty scheduler thread while the actor is parked, so the actors queued
-behind it keep running. Each name must be one of `primitives` (written
-without its arity), and appears once.
+Eta 0.4.0 instead had a `blocking` list in `[native]`, naming the primitives
+to run on separate "dirty" threads. Manifests that still have it load as
+before (each name must be one of `primitives`, written without its arity,
+and appear once), but the list has no effect.
 
 Each runtime binds the library on its own first call: a spawned actor that
 calls DuckDB loads (or, if another runtime already loaded it, binds) it for

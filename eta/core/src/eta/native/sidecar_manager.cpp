@@ -768,8 +768,7 @@ bool NativeSidecarManager::sync_sidecar_extensions_into_environment() {
                     symbol.name,
                     symbol.arity,
                     symbol.has_rest,
-                    std::move(primitive),
-                    /*blocking=*/false);
+                    std::move(primitive));
             }
         }
     }
@@ -981,8 +980,7 @@ bool NativeSidecarManager::register_lazy_primitives() {
             std::move(primitive.name),
             primitive.arity,
             primitive.has_rest,
-            std::move(primitive.func),
-            primitive.blocking);
+            std::move(primitive.func));
     }
     host_.invalidate_primitive_installer();
     return true;
@@ -1028,7 +1026,6 @@ NativeSidecarManager::make_lazy_primitives_locked(void* runtime_context) {
                 primitives[slot].arity,
                 primitives[slot].has_rest,
                 make_lazy_stub(cell, slot),
-                primitives[slot].blocking,
             });
         }
     }

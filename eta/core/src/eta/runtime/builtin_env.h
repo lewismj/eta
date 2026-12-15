@@ -35,10 +35,6 @@ struct BuiltinSpec {
     uint32_t arity;
     bool has_rest;
     SharedPrimitiveFunc func;
-    /// Runs on a dirty scheduler thread when an actor calls it. For an
-    /// extension primitive this comes from its package's `[native].blocking`;
-    /// core builtins use builtin_is_blocking (builtin_catalog.cpp).
-    bool blocking{false};
 };
 
 /**
@@ -152,7 +148,6 @@ public:
             auto* prim_obj = heap.try_get_as<ObjectKind::Primitive, Primitive>(ops::payload(*prim));
             if (prim_obj) {
                 prim_obj->debug_name = spec.name;
-                prim_obj->is_blocking = builtin_is_blocking(spec.name);
             }
             globals[i] = *prim;
         }

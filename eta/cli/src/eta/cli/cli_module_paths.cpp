@@ -189,12 +189,16 @@ std::vector<fs::path> module_entries_from_graph(const ResolvedProjectState& stat
     return entries;
 }
 
+/**
+ * The tool beside this executable comes first, so an installed eta runs its
+ * own install's tools. `configured` is the build tree's copy: there each tool
+ * has its own folder. It must not come first, because the path is also
+ * compiled into released binaries.
+ */
 [[nodiscard]] fs::path find_tool_path(const char* argv0,
                                       std::string_view tool_name,
                                       std::optional<fs::path> configured) {
     std::vector<fs::path> candidates;
-    if (configured.has_value()) candidates.push_back(*configured);
-
     const auto self = resolve_self_path(argv0);
     if (!self.empty()) {
 #ifdef _WIN32
@@ -203,6 +207,7 @@ std::vector<fs::path> module_entries_from_graph(const ResolvedProjectState& stat
         candidates.push_back(self.parent_path() / std::string(tool_name));
 #endif
     }
+    if (configured.has_value()) candidates.push_back(*configured);
 
     std::error_code ec;
     for (const auto& candidate : candidates) {

@@ -349,8 +349,7 @@ public:
         std::string name,
         uint32_t arity,
         bool has_rest,
-        runtime::types::PrimitiveFunc func,
-        bool blocking = false) override;
+        runtime::types::PrimitiveFunc func) override;
 
     /// Number of registered extension primitives.
     [[nodiscard]] std::size_t extension_primitive_count() const noexcept;

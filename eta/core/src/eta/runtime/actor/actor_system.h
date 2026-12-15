@@ -88,11 +88,14 @@ public:
         SchedulerMode mode{SchedulerMode::ThreadPerActor};
         std::uint64_t runnable_queue_depth{0};
         std::uint64_t scheduler_wakeups{0};
-        std::uint64_t dirty_queue_depth{0};
         std::uint64_t enqueued{0};
         std::uint64_t dequeued{0};
         std::uint64_t steals{0};
         std::uint64_t global_queue_depth{0};
+        /// Scheduler slots handed to a new thread because a call stalled them.
+        std::uint64_t stall_handoffs{0};
+        /// Threads handed off and still inside their long call.
+        std::uint64_t stalled_threads{0};
     };
 
     ActorSystem();
@@ -290,11 +293,8 @@ public:
     [[nodiscard]] SchedulerMode scheduler_mode() const;
     [[nodiscard]] SchedulerStats scheduler_stats() const;
     /**
-     * @brief Enqueue one blocking task on the dirty scheduler queue.
-     */
-    [[nodiscard]] bool enqueue_dirty_task(std::function<void()> task);
-    /**
-     * @brief Mark one actor runnable due to an external completion event.
+     * @brief Mark one actor runnable due to an external event (a receive
+     * deadline passing).
      */
     void notify_external_runnable(const types::Pid& pid);
 

@@ -960,16 +960,19 @@ void ActorSystem::set_scheduler_mode(SchedulerMode mode) {
     if (mode == SchedulerMode::ThreadPerActor) return;
 
     /**
-     * Dirty schedulers run blocking builtins (sleeps, joins, LightGBM
-     * training, CLP(R) optimisation) off the normal schedulers. As in
-     * Erlang, default to one per normal scheduler; they sleep when idle.
-     * ETA_ACTOR_DIRTY_SCHEDULERS=0 turns them off (blocking calls then run
-     * inline on the actor's scheduler thread).
+     * Every call an actor makes runs on its own scheduler thread. When one
+     * call holds a scheduler for longer than the stall threshold while
+     * other actors are queued, the scheduler hands that slot to a new
+     * thread (see Scheduler). ETA_ACTOR_STALL_THRESHOLD_MS=0 turns that
+     * off; ETA_ACTOR_MAX_STALLED_THREADS caps the threads stalled at once.
      */
-    const auto dirty_worker_count = parse_count_env_allow_zero(
-        "ETA_ACTOR_DIRTY_SCHEDULERS",
-        default_scheduler_worker_count());
-    const auto dirty_queue_limit = parse_size_t_env("ETA_ACTOR_DIRTY_QUEUE_LIMIT", 0u);
+    Scheduler::Options scheduler_options;
+    scheduler_options.stall_threshold = std::chrono::milliseconds(parse_count_env_allow_zero(
+        "ETA_ACTOR_STALL_THRESHOLD_MS",
+        static_cast<std::size_t>(scheduler_options.stall_threshold.count())));
+    scheduler_options.max_stalled_threads = parse_size_t_env(
+        "ETA_ACTOR_MAX_STALLED_THREADS",
+        scheduler_options.max_stalled_threads);
 
     Scheduler::DispatchFn dispatch{};
     if (mode == SchedulerMode::Pool) {
@@ -985,8 +988,7 @@ void ActorSystem::set_scheduler_mode(SchedulerMode mode) {
     scheduler_ = std::make_unique<Scheduler>(
         default_scheduler_worker_count(),
         std::move(dispatch),
-        dirty_worker_count,
-        dirty_queue_limit);
+        scheduler_options);
     scheduler_->start();
 }
 
@@ -1004,19 +1006,13 @@ ActorSystem::SchedulerStats ActorSystem::scheduler_stats() const {
     const auto snapshot = scheduler_->stats_snapshot();
     stats.runnable_queue_depth = snapshot.runnable_queue_depth;
     stats.scheduler_wakeups = snapshot.scheduler_wakeups;
-    stats.dirty_queue_depth = snapshot.dirty_queue_depth;
     stats.enqueued = snapshot.enqueued;
     stats.dequeued = snapshot.dequeued;
     stats.steals = snapshot.steals;
     stats.global_queue_depth = snapshot.global_queue_depth;
+    stats.stall_handoffs = snapshot.stall_handoffs;
+    stats.stalled_threads = snapshot.stalled_threads;
     return stats;
-}
-
-bool ActorSystem::enqueue_dirty_task(std::function<void()> task) {
-    std::lock_guard lock(mutex_);
-    if (scheduler_mode_ != SchedulerMode::Pool) return false;
-    if (!scheduler_) return false;
-    return scheduler_->enqueue_dirty(std::move(task));
 }
 
 void ActorSystem::notify_external_runnable(const types::Pid& pid) {

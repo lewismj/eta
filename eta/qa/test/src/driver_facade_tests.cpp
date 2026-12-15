@@ -212,7 +212,6 @@ BOOST_AUTO_TEST_CASE(driver_installs_builtin_primitives_once) {
         return std::size_t{0};
     };
     const auto car_slot = slot_of("car");
-    const auto join_slot = slot_of("thread-join");
 
     std::string out;
     BOOST_REQUIRE(driver.eval_string("(+ 1 2)", out));
@@ -225,17 +224,13 @@ BOOST_AUTO_TEST_CASE(driver_installs_builtin_primitives_once) {
     }
     BOOST_TEST(driver.vm().globals()[car_slot] == car_first);
 
-    /// Installed through the Driver, blocking builtins keep their flag for dirty dispatch
+    /// Installed through the Driver, each builtin carries its name for the profiler
     using eta::runtime::memory::heap::ObjectKind;
     namespace ops = eta::runtime::nanbox::ops;
     const auto* car_prim = driver.heap().try_get_as<ObjectKind::Primitive, eta::runtime::types::Primitive>(
         ops::payload(driver.vm().globals()[car_slot]));
-    const auto* join_prim = driver.heap().try_get_as<ObjectKind::Primitive, eta::runtime::types::Primitive>(
-        ops::payload(driver.vm().globals()[join_slot]));
     BOOST_REQUIRE(car_prim != nullptr);
-    BOOST_REQUIRE(join_prim != nullptr);
-    BOOST_TEST(!car_prim->is_blocking);
-    BOOST_TEST(join_prim->is_blocking);
+    BOOST_TEST(car_prim->debug_name == "car");
 }
 
 BOOST_AUTO_TEST_CASE(driver_bootstrap_builtin_slots_match_catalog_order) {

@@ -48,11 +48,13 @@ Scheduler runtime controls:
 - Default scheduler mode is `pool`.
 - `ETA_ACTOR_SCHEDULER=thread-per-actor|pool|pool-shadow`
 - `ETA_ACTOR_REDUCTION_BUDGET=<int>` (default `2000`)
-- `ETA_ACTOR_DIRTY_SCHEDULERS=<int>` (default: one per scheduler; `0` turns
-  them off). Blocking builtins called from a scheduled actor (sleeps, process
-  and thread joins, `lgbm/train!`, `lgbm/predict-batch`, `lgbm/predict-contrib`,
-  CLP(R) LP/QP optimisation) run on a dirty scheduler while the actor is parked,
-  so they do not stall other actors. Torch calls run inline.
+- `ETA_ACTOR_STALL_THRESHOLD_MS=<int>` (default `10`; `0` turns handoff off).
+  Every call runs on the actor's own scheduler thread. When one call (a
+  sleep, a join, model training, any native call) holds that thread longer
+  than this while other actors wait, the scheduler hands its place to a new
+  thread, so the others keep running. Nothing needs to be marked as long.
+- `ETA_ACTOR_MAX_STALLED_THREADS=<int>` (default `256`): the most threads
+  handed off and still inside their call at once.
 
 `case` is a language keyword in Eta, so the clause constructor is named
 `match-case`.

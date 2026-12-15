@@ -216,7 +216,7 @@ foreach ($c in $dllChecks) {
 }
 
 # ── 4. MSVC redistributable runtime ─────────────────────────────────────────
-$msvcDlls = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+$msvcDlls = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll')
 $missingMsvc = @()
 foreach ($d in $msvcDlls) {
     if (-not (Test-Path (Join-Path $binDir $d))) { $missingMsvc += $d }

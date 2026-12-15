@@ -715,10 +715,6 @@ void sort_native_targets(ManifestNative& native) {
             });
         }
     }
-    for (auto& primitive : native.primitives) {
-        primitive.blocking = blocking_names.contains(primitive.name);
-    }
-
     sort_native_targets(native);
     return {};
 }

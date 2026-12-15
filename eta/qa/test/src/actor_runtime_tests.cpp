@@ -655,6 +655,95 @@ BOOST_AUTO_TEST_CASE(actor_budget_exhausted_before_builtin_callback_does_not_fai
     BOOST_TEST(harness.as_int(result) == 12000);
 }
 
+/**
+ * Regression (0.4.0): calls named "blocking" ran on a separate dirty thread
+ * while their actor was parked. With several actors making such calls and
+ * messages arriving, workers failed with "Callee is not a function" and
+ * invalid native objects (seen with LightGBM training in a std.actor.pool).
+ * Every native call now runs on the calling actor's own thread. CLP(R)
+ * optimisation was one of the core builtins sent to dirty threads: eight
+ * actors each solve many small LPs, allocating a result each time, while
+ * the main actor keeps sending them messages they never read.
+ */
+BOOST_AUTO_TEST_CASE(actor_native_calls_stay_correct_with_many_actors_and_messages) {
+    ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.native.inline
+  (import std.actor std.logic std.clpr)
+
+  (defun solve-floor (k)
+    (let ((m (trail-mark)))
+      (let ((x (logic-var)))
+        (clp:r>= x k)
+        (let ((r (%clp-r-minimize x)))
+          (unwind-trail m)
+          (if (pair? r) (car r) -1000)))))
+
+  (defun worker (parent n)
+    (let loop ((i 0) (bad 0))
+      (if (= i n)
+          (send parent bad)
+          (let ((v (solve-floor i)))
+            (loop (+ i 1)
+                  (if (and (> v (- i 0.000001)) (< v (+ i 0.000001))) bad (+ bad 1)))))))
+
+  (defun spawn-workers (parent count acc)
+    (if (= count 0)
+        acc
+        (spawn-workers parent (- count 1)
+                       (cons (spawn (lambda () (worker parent 150))) acc))))
+
+  (defun pester (pids rounds)
+    (if (> rounds 0)
+        (begin
+          (for-each (lambda (p) (send p 'noise)) pids)
+          (pester pids (- rounds 1)))
+        #t))
+
+  (defun collect (count total)
+    (if (= count 0)
+        total
+        (let ((r (receive-after 30000)))
+          (if (eq? r #f) -1 (collect (- count 1) (+ total r))))))
+
+  (define me (self))
+  (define pids (spawn-workers me 8 '()))
+  (pester pids 50)
+  ;; -1: a worker never replied (it failed); otherwise the count of wrong answers.
+  (define result (collect 8 0)))
+)eta");
+
+    BOOST_TEST(harness.as_int(result) == 0);
+}
+
+/**
+ * A long native call holds its scheduler thread, and nothing marks it as
+ * long. With one scheduler, an actor that sleeps would stall every other
+ * actor; the scheduler hands its slot to a new thread instead, so a second
+ * actor answers while the first is still asleep.
+ */
+BOOST_AUTO_TEST_CASE(actor_long_native_call_does_not_hold_up_other_actors) {
+    ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+    ScopedEnvVar schedulers("ETA_ACTOR_SCHEDULERS", "1");
+    ScopedEnvVar stall_threshold("ETA_ACTOR_STALL_THRESHOLD_MS", "10");
+
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.stall.handoff
+  (import std.actor std.time)
+  (define me (self))
+  (spawn (lambda () (time:sleep-ms 1500) (send me 'sleeper)))
+  ;; Give the sleeper time to take the only scheduler thread.
+  (time:sleep-ms 100)
+  (spawn (lambda () (send me 'quick)))
+  (define result (if (eq? (receive-after 1000) 'quick) 1 0)))
+)eta");
+
+    BOOST_TEST(harness.as_int(result) == 1);
+}
+
 BOOST_AUTO_TEST_CASE(actor_spawned_closure_blackjack_like_round_kernel_runs_across_schedulers) {
     constexpr std::array<std::string_view, 3> kSchedulerModes{
         "thread-per-actor",

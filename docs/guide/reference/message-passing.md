@@ -253,7 +253,8 @@ The actor scheduler defaults to the pool scheduler. Runtime controls:
 | --- | --- |
 | `ETA_ACTOR_SCHEDULER=thread-per-actor|pool|pool-shadow` | Select scheduler mode. |
 | `ETA_ACTOR_REDUCTION_BUDGET=<int>` | Reduction budget before yielding; default `2000`. |
-| `ETA_ACTOR_DIRTY_SCHEDULERS=<int>` | Dirty scheduler count for blocking native work; default: one per scheduler. `0` runs blocking calls inline on the actor's scheduler. |
+| `ETA_ACTOR_STALL_THRESHOLD_MS=<int>` | How long one call (a sleep, model training, any native call) may hold a scheduler thread while other actors wait, before the scheduler hands its place to a new thread; default `10`. `0` turns handoff off: waiting actors then wait for the call. |
+| `ETA_ACTOR_MAX_STALLED_THREADS=<int>` | Most threads that may be handed off and still inside their call at once; default `256`. Past it, waiting actors wait for a call to return. |
 
 ## Where `std.net` fits
 

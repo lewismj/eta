@@ -80,7 +80,7 @@ To install into a custom prefix:
 > To make stdlib modules resolve in terminals, VS Code, and debugging
 > sessions, set `ETA_MODULE_PATH` to the bundle's `stdlib` folder (the
 > installer does this). On Windows, for example:
-> `C:\tmp\eta-v0.4.0-win-x64\stdlib`. Packages such as DuckDB, LightGBM
+> `C:\tmp\eta-v<version>-win-x64\stdlib`. Packages such as DuckDB, LightGBM
 > and HTTP are not in the bundle: add them to a project as dependencies from
 > [eta-packages](https://github.com/lewismj/eta-packages).
 

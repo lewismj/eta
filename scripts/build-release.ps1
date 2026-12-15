@@ -272,6 +272,19 @@ function Copy-VsRuntimeDllsToBin {
             Copy-Item -Force $Dll.FullName (Join-Path $BinDir $Dll.Name)
         }
         Write-Host "  Copied $($Dlls.Count) MSVC runtime DLL(s) from '$($CrtDir.FullName)'"
+
+        # The OpenMP runtime. Nothing in Eta needs it, but the LightGBM
+        # package's sidecar does, and finds it beside etai.exe.
+        $OpenMpDll = Get-ChildItem -Path $X64Dir -Directory -Filter "Microsoft.VC*.OpenMP" -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName "vcomp140.dll" } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+        if ($OpenMpDll) {
+            Copy-Item -Force $OpenMpDll (Join-Path $BinDir "vcomp140.dll")
+            Write-Host "  Copied vcomp140.dll from '$(Split-Path $OpenMpDll)'"
+        } else {
+            Write-Host "  [WARN] vcomp140.dll not found under '$X64Dir'." -ForegroundColor Yellow
+        }
         return
     }
 

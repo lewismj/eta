@@ -33,14 +33,12 @@ public:
      * @param arity Minimum required argument count.
      * @param has_rest True when variadic arguments are accepted.
      * @param func Primitive implementation.
-     * @param blocking Runs on a dirty scheduler thread when an actor calls it.
      */
     void register_extension(std::string name,
                             uint32_t arity,
                             bool has_rest,
-                            SharedPrimitiveFunc func,
-                            bool blocking = false) {
-        specs_.push_back(ExtensionSpec{std::move(name), arity, has_rest, std::move(func), blocking});
+                            SharedPrimitiveFunc func) {
+        specs_.push_back(ExtensionSpec{std::move(name), arity, has_rest, std::move(func)});
     }
 
     /**
@@ -68,7 +66,6 @@ public:
             auto* prim_obj = heap.try_get_as<ObjectKind::Primitive, Primitive>(ops::payload(*prim));
             if (prim_obj) {
                 prim_obj->debug_name = spec.name;
-                prim_obj->is_blocking = spec.blocking || builtin_is_blocking(spec.name);
             }
             const std::size_t slot = start_slot + i;
             if (globals.size() <= slot) globals.resize(slot + 1, Nil);

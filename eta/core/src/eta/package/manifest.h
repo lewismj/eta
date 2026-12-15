@@ -65,9 +65,6 @@ struct ManifestNativePrimitive {
     std::string name;
     std::uint32_t arity{0};
     bool has_rest{false};
-    /// Named in `[native].blocking`: a long native call that an actor runs on
-    /// a dirty scheduler thread (see VM dirty dispatch).
-    bool blocking{false};
 };
 
 /**
@@ -81,8 +78,10 @@ struct ManifestNative {
     std::vector<ManifestNativeTarget> targets;
     /// Declared primitives; empty when the package does not declare them.
     std::vector<ManifestNativePrimitive> primitives;
-    /// `[native].blocking`: names of declared primitives that may hold a
-    /// thread for a long time. Validation sets `blocking` on each of them.
+    /// `[native].blocking`, from manifests written for Eta 0.4.0. It has no
+    /// effect: the scheduler hands off any call that holds a thread too long
+    /// (see actor::Scheduler). Still parsed, checked against `primitives`
+    /// and written back, so those manifests keep loading unchanged.
     std::vector<std::string> blocking;
 };
 

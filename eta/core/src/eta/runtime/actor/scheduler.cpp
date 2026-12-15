@@ -1,19 +1,30 @@
 #include "eta/runtime/actor/scheduler.h"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
 namespace eta::runtime::actor {
 
-Scheduler::Scheduler(
-    std::size_t worker_count,
-    DispatchFn dispatch,
-    std::size_t dirty_worker_count,
-    std::size_t dirty_queue_limit)
+namespace {
+
+/// Steady-clock time in nanoseconds; never zero, which marks an idle slot.
+[[nodiscard]] std::int64_t now_ns() noexcept {
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return ns > 0 ? static_cast<std::int64_t>(ns) : 1;
+}
+
+} // namespace
+
+Scheduler::Scheduler(std::size_t worker_count, DispatchFn dispatch)
+    : Scheduler(worker_count, std::move(dispatch), Options{}) {}
+
+Scheduler::Scheduler(std::size_t worker_count, DispatchFn dispatch, Options options)
     : run_queues_(worker_count == 0 ? 1u : worker_count),
+      slots_(worker_count == 0 ? 1u : worker_count),
       dispatch_(std::move(dispatch)),
-      dirty_worker_count_(dirty_worker_count),
-      dirty_queue_limit_(dirty_queue_limit) {}
+      options_(options) {}
 
 Scheduler::~Scheduler() {
     shutdown();
@@ -23,39 +34,46 @@ void Scheduler::start() {
     if (running_.exchange(true, std::memory_order_acq_rel)) return;
 
     stopping_.store(false, std::memory_order_release);
-    workers_.reserve(run_queues_.size());
-    for (std::size_t worker_index = 0; worker_index < run_queues_.size(); ++worker_index) {
-        workers_.emplace_back([this, worker_index] {
-            worker_loop(worker_index);
-        });
+    for (std::size_t worker_index = 0; worker_index < slots_.size(); ++worker_index) {
+        std::lock_guard slot_lock(slots_[worker_index].mutex);
+        spawn_worker_unsafe(worker_index, slots_[worker_index].owner);
     }
 
-    dirty_workers_.reserve(dirty_worker_count_);
-    for (std::size_t index = 0; index < dirty_worker_count_; ++index) {
-        dirty_workers_.emplace_back([this] {
-            dirty_worker_loop();
-        });
+    if (options_.stall_threshold.count() > 0) {
+        monitor_ = std::thread([this] { monitor_loop(); });
     }
 }
 
 void Scheduler::shutdown() {
     stopping_.store(true, std::memory_order_release);
+    {
+        std::lock_guard lock(monitor_mutex_);
+    }
+    monitor_cv_.notify_all();
     wait_cv_.notify_all();
-    dirty_cv_.notify_all();
 
-    for (auto& worker : workers_) {
-        if (!worker.joinable()) continue;
-        if (worker.get_id() == std::this_thread::get_id()) continue;
-        worker.join();
+    if (monitor_.joinable()) {
+        if (monitor_.get_id() == std::this_thread::get_id()) {
+            monitor_.detach();
+        } else {
+            monitor_.join();
+        }
     }
-    workers_.clear();
 
-    for (auto& worker : dirty_workers_) {
-        if (!worker.joinable()) continue;
-        if (worker.get_id() == std::this_thread::get_id()) continue;
-        worker.join();
+    /// The monitor has stopped, so no thread is added after this swap.
+    std::vector<WorkerThread> threads;
+    {
+        std::lock_guard lock(threads_mutex_);
+        threads.swap(threads_);
     }
-    dirty_workers_.clear();
+    for (auto& worker : threads) {
+        if (!worker.thread.joinable()) continue;
+        if (worker.thread.get_id() == std::this_thread::get_id()) {
+            worker.thread.detach();
+            continue;
+        }
+        worker.thread.join();
+    }
 
     running_.store(false, std::memory_order_release);
 }
@@ -88,23 +106,6 @@ bool Scheduler::enqueue_for_worker(std::size_t worker_index, Runnable pid) {
     return true;
 }
 
-bool Scheduler::enqueue_dirty(DirtyTask task) {
-    if (stopping_.load(std::memory_order_acquire)) return false;
-    if (!task) return false;
-    if (dirty_worker_count_ == 0) return false;
-
-    {
-        std::lock_guard lock(dirty_mutex_);
-        if (dirty_queue_limit_ > 0 && dirty_queue_.size() >= dirty_queue_limit_) {
-            return false;
-        }
-        dirty_queue_.push_back(std::move(task));
-    }
-    dirty_queue_depth_.fetch_add(1, std::memory_order_relaxed);
-    dirty_cv_.notify_one();
-    return true;
-}
-
 std::optional<Scheduler::Runnable> Scheduler::try_dequeue_for_worker(std::size_t worker_index) {
     if (worker_index >= run_queues_.size()) return std::nullopt;
     return try_dequeue_internal(worker_index, true);
@@ -127,18 +128,19 @@ std::size_t Scheduler::worker_count() const noexcept {
     return run_queues_.size();
 }
 
-std::size_t Scheduler::dirty_worker_count() const noexcept {
-    return dirty_worker_count_;
+const Scheduler::Options& Scheduler::options() const noexcept {
+    return options_;
 }
 
 Scheduler::StatsSnapshot Scheduler::stats_snapshot() const {
     StatsSnapshot snapshot;
     snapshot.runnable_queue_depth = runnable_queue_depth_.load(std::memory_order_relaxed);
     snapshot.scheduler_wakeups = scheduler_wakeups_.load(std::memory_order_relaxed);
-    snapshot.dirty_queue_depth = dirty_queue_depth_.load(std::memory_order_relaxed);
     snapshot.enqueued = enqueued_.load(std::memory_order_relaxed);
     snapshot.dequeued = dequeued_.load(std::memory_order_relaxed);
     snapshot.steals = steals_.load(std::memory_order_relaxed);
+    snapshot.stall_handoffs = stall_handoffs_.load(std::memory_order_relaxed);
+    snapshot.stalled_threads = stalled_threads_.load(std::memory_order_relaxed);
     {
         std::lock_guard lock(global_queue_.mutex);
         snapshot.global_queue_depth =
@@ -192,12 +194,41 @@ std::optional<Scheduler::Runnable> Scheduler::try_dequeue_internal(
     return std::nullopt;
 }
 
-void Scheduler::worker_loop(std::size_t worker_index) {
+/// Caller holds slots_[worker_index].mutex. Throws if the thread cannot start.
+void Scheduler::spawn_worker_unsafe(std::size_t worker_index, std::uint64_t owner) {
+    auto finished = std::make_shared<std::atomic<bool>>(false);
+    std::thread thread([this, worker_index, owner, finished] {
+        worker_loop(worker_index, owner, finished);
+    });
+    std::lock_guard lock(threads_mutex_);
+    threads_.push_back(WorkerThread{std::move(thread), std::move(finished)});
+}
+
+void Scheduler::worker_loop(std::size_t worker_index,
+                            std::uint64_t owner,
+                            std::shared_ptr<std::atomic<bool>> finished) {
+    auto& slot = slots_[worker_index];
     for (;;) {
         auto runnable = try_dequeue_internal(worker_index, true);
         if (runnable.has_value()) {
+            {
+                /// Only the slot's owner gets here: a replaced thread exits below.
+                std::lock_guard lock(slot.mutex);
+                slot.busy_since_ns = now_ns();
+            }
             if (dispatch_) {
                 dispatch_(*runnable, worker_index);
+            }
+            bool replaced = false;
+            {
+                std::lock_guard lock(slot.mutex);
+                replaced = slot.owner != owner;
+                if (!replaced) slot.busy_since_ns = 0;
+            }
+            if (replaced) {
+                /// The slot went to a new thread while this one was in a long call.
+                stalled_threads_.fetch_sub(1, std::memory_order_acq_rel);
+                break;
             }
             continue;
         }
@@ -211,35 +242,76 @@ void Scheduler::worker_loop(std::size_t worker_index) {
         });
         scheduler_wakeups_.fetch_add(1, std::memory_order_relaxed);
     }
+    finished->store(true, std::memory_order_release);
 }
 
-void Scheduler::dirty_worker_loop() {
+void Scheduler::monitor_loop() {
+    const auto tick = std::max<std::chrono::milliseconds>(
+        std::chrono::milliseconds(1), options_.stall_threshold / 2);
+    std::unique_lock lock(monitor_mutex_);
     for (;;) {
-        DirtyTask task;
-        {
-            std::unique_lock lock(dirty_mutex_);
-            dirty_cv_.wait(lock, [this] {
-                return stopping_.load(std::memory_order_acquire) || !dirty_queue_.empty();
-            });
+        monitor_cv_.wait_for(lock, tick, [this] {
+            return stopping_.load(std::memory_order_acquire);
+        });
+        if (stopping_.load(std::memory_order_acquire)) break;
+        lock.unlock();
+        join_finished_threads();
+        hand_off_stalled_slots();
+        lock.lock();
+    }
+}
 
-            if (dirty_queue_.empty()) {
-                if (stopping_.load(std::memory_order_acquire)) break;
-                continue;
-            }
+void Scheduler::hand_off_stalled_slots() {
+    /// One new thread per queued actor at most: more would only sit idle.
+    auto waiting = runnable_queue_depth_.load(std::memory_order_relaxed);
+    if (waiting == 0) return;
 
-            task = std::move(dirty_queue_.front());
-            dirty_queue_.pop_front();
-            dirty_queue_depth_.fetch_sub(1, std::memory_order_relaxed);
+    const auto now = now_ns();
+    const auto threshold_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        options_.stall_threshold).count();
+
+    for (auto& slot : slots_) {
+        if (waiting == 0) return;
+        if (stopping_.load(std::memory_order_acquire)) return;
+        if (stalled_threads_.load(std::memory_order_acquire) >= options_.max_stalled_threads) {
+            return;
         }
 
-        if (!task) continue;
+        std::lock_guard lock(slot.mutex);
+        if (slot.busy_since_ns == 0) continue;
+        if (now - slot.busy_since_ns < threshold_ns) continue;
+
+        const auto worker_index = static_cast<std::size_t>(&slot - slots_.data());
+        const auto new_owner = slot.owner + 1;
         try {
-            task();
+            spawn_worker_unsafe(worker_index, new_owner);
         } catch (...) {
-            /**
-             * Keep scheduler workers alive even if a dirty task throws.
-             */
+            /// No thread to spare: leave the slot with its stalled thread.
+            return;
         }
+        /// The new thread blocks on this lock before its first dispatch.
+        slot.owner = new_owner;
+        slot.busy_since_ns = 0;
+        stalled_threads_.fetch_add(1, std::memory_order_acq_rel);
+        stall_handoffs_.fetch_add(1, std::memory_order_relaxed);
+        --waiting;
+    }
+}
+
+void Scheduler::join_finished_threads() {
+    std::vector<std::thread> done;
+    {
+        std::lock_guard lock(threads_mutex_);
+        auto it = std::partition(threads_.begin(), threads_.end(), [](const WorkerThread& worker) {
+            return !worker.finished->load(std::memory_order_acquire);
+        });
+        for (auto finished = it; finished != threads_.end(); ++finished) {
+            done.push_back(std::move(finished->thread));
+        }
+        threads_.erase(it, threads_.end());
+    }
+    for (auto& thread : done) {
+        if (thread.joinable()) thread.join();
     }
 }
 

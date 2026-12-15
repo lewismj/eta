@@ -267,13 +267,14 @@ The order matters because each release pins the one before it.
   - Each sidecar is a single file. DuckDB is linked statically with its built-in extensions, and curl is built without zlib on Windows.
   - A new project that depends on the three tags builds and runs a DuckDB query.
 - LightGBM still needs `vcomp140.dll`, which comes with the Visual C++ runtime. The Eta bundle should ship it: a core fix for 0.4.1.
+- LightGBM in pool workers (the workbench's walk-forward folds) fails at random on 0.4.0: the dirty-thread handoff of `[native].blocking` calls corrupts the worker. Fixed for 0.4.1 by removing the handoff: every call runs on its actor's thread, and the scheduler hands a stalled thread's place to a new one (no marking needed). The workbench waits for 0.4.1 before step 7 is committed.
 - Linux comes later, because Linux CI has failed since 2026-12-04:
   - `eta_core_test` and `eta_stdlib_tests` crash (SEGFAULT);
   - `eta_formatter_cli` fails;
   - `eta_ui_visual_tests` has no Linux screenshot baselines.
 - Then, in this order:
   - core `v0.4.1` with the Linux bundle and SDK;
-  - packages `0.2.1` with the Linux sidecars.
+  - packages `0.2.1` with the Linux sidecars, and without `[native].blocking` in eta-lightgbm (0.4.1 ignores it).
 - Until then, eta-packages' CI fails, because it runs on Ubuntu and downloads the Linux release.
 
 **Effort:** 1 day, plus build time.

@@ -1,9 +1,13 @@
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <map>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 
 #include "eta/runtime/actor/actor_system.h"
@@ -134,154 +138,298 @@ BOOST_AUTO_TEST_CASE(actor_run_state_transitions_and_shadow_scheduler_metrics_ar
     const auto stats_after = system.scheduler_stats();
     BOOST_TEST(stats_after.enqueued >= stats_before.enqueued + 1u);
     BOOST_TEST(stats_after.dequeued >= stats_before.dequeued + 1u);
-    BOOST_TEST(stats_after.dirty_queue_depth == 0u);
+    BOOST_TEST(stats_after.stall_handoffs == 0u);
 }
 
-BOOST_AUTO_TEST_CASE(scheduler_worker_stays_responsive_while_dirty_task_is_blocked) {
-    using eta::runtime::actor::Scheduler;
-    using eta::runtime::types::Pid;
+namespace {
 
-    std::atomic<bool> dirty_enqueue_succeeded{true};
-    std::atomic<bool> dirty_started_notified{false};
-    std::atomic<bool> first_dispatched_notified{false};
-    std::atomic<bool> second_dispatched_notified{false};
-    std::atomic<bool> dirty_finished{false};
-    std::atomic<bool> second_dispatched_before_dirty_finished{false};
+/**
+ * A dispatch stands in for an actor slice. A "long" one blocks on a gate the
+ * test opens, like a native call (LightGBM training, a sleep) that holds its
+ * scheduler thread. Records which pids ran, on which threads, and how many
+ * are running at once.
+ */
+class DispatchRecorder {
+public:
+    using Pid = eta::runtime::types::Pid;
 
-    std::promise<void> first_dispatched_promise;
-    auto first_dispatched = first_dispatched_promise.get_future();
-    std::promise<void> second_dispatched_promise;
-    auto second_dispatched = second_dispatched_promise.get_future();
-    std::promise<void> dirty_started_promise;
-    auto dirty_started = dirty_started_promise.get_future();
-    std::promise<void> release_dirty_promise;
-    auto release_dirty = release_dirty_promise.get_future().share();
+    explicit DispatchRecorder(std::set<std::uint64_t> long_ids)
+        : long_ids_(std::move(long_ids)), gate_(gate_promise_.get_future().share()) {}
 
-    Scheduler* scheduler_ptr = nullptr;
-    Scheduler::DispatchFn dispatch =
-        [&dirty_enqueue_succeeded,
-         &dirty_started_notified,
-         &first_dispatched_notified,
-         &second_dispatched_notified,
-         &dirty_finished,
-         &second_dispatched_before_dirty_finished,
-         &first_dispatched_promise,
-         &second_dispatched_promise,
-         &dirty_started_promise,
-         &release_dirty,
-         &scheduler_ptr](const Pid& pid, std::size_t) mutable {
-            if (pid.actor_id == 1) {
-                const bool queued = scheduler_ptr != nullptr
-                    && scheduler_ptr->enqueue_dirty(
-                        [&dirty_started_notified,
-                         &dirty_started_promise,
-                         &release_dirty,
-                         &dirty_finished]() mutable {
-                            if (!dirty_started_notified.exchange(
-                                    true,
-                                    std::memory_order_acq_rel)) {
-                                dirty_started_promise.set_value();
-                            }
-                            release_dirty.wait();
-                            dirty_finished.store(true, std::memory_order_release);
-                        });
-                if (!queued) {
-                    dirty_enqueue_succeeded.store(false, std::memory_order_release);
-                }
-                if (!first_dispatched_notified.exchange(true, std::memory_order_acq_rel)) {
-                    first_dispatched_promise.set_value();
-                }
-                return;
-            }
+    void operator()(const Pid& pid, std::size_t /*worker_index*/) {
+        {
+            std::lock_guard lock(mutex_);
+            ++runs_[pid.actor_id];
+            threads_[pid.actor_id] = std::this_thread::get_id();
+            ++running_;
+            max_running_ = std::max(max_running_, running_);
+        }
+        if (long_ids_.contains(pid.actor_id)) {
+            started_long_.fetch_add(1, std::memory_order_acq_rel);
+            gate_.wait();
+        }
+        std::lock_guard lock(mutex_);
+        --running_;
+        ++finished_;
+    }
 
-            if (pid.actor_id == 2) {
-                second_dispatched_before_dirty_finished.store(
-                    !dirty_finished.load(std::memory_order_acquire),
-                    std::memory_order_release);
-                if (!second_dispatched_notified.exchange(true, std::memory_order_acq_rel)) {
-                    second_dispatched_promise.set_value();
-                }
-            }
-        };
+    void open_gate() { gate_promise_.set_value(); }
 
-    Scheduler scheduler(
-        /*worker_count=*/1,
-        std::move(dispatch),
-        /*dirty_worker_count=*/1,
-        /*dirty_queue_limit=*/0);
-    scheduler_ptr = &scheduler;
-    scheduler.start();
+    [[nodiscard]] int started_long() const { return started_long_.load(std::memory_order_acquire); }
 
-    const Pid first{.node_id = 1, .actor_id = 1, .incarnation = 1};
-    const Pid second{.node_id = 1, .actor_id = 2, .incarnation = 1};
+    [[nodiscard]] int runs(std::uint64_t id) const {
+        std::lock_guard lock(mutex_);
+        const auto it = runs_.find(id);
+        return it == runs_.end() ? 0 : it->second;
+    }
 
-    BOOST_REQUIRE(scheduler.enqueue(first));
-    BOOST_REQUIRE(
-        first_dispatched.wait_for(std::chrono::milliseconds(1000))
-        == std::future_status::ready);
-    BOOST_REQUIRE(
-        dirty_started.wait_for(std::chrono::milliseconds(1000))
-        == std::future_status::ready);
+    [[nodiscard]] std::thread::id thread_of(std::uint64_t id) const {
+        std::lock_guard lock(mutex_);
+        return threads_.at(id);
+    }
 
-    BOOST_REQUIRE(scheduler.enqueue(second));
-    BOOST_REQUIRE(
-        second_dispatched.wait_for(std::chrono::milliseconds(1000))
-        == std::future_status::ready);
+    [[nodiscard]] int finished() const {
+        std::lock_guard lock(mutex_);
+        return finished_;
+    }
 
-    BOOST_TEST(dirty_enqueue_succeeded.load(std::memory_order_acquire));
-    BOOST_TEST(second_dispatched_before_dirty_finished.load(std::memory_order_acquire));
+    [[nodiscard]] int max_running() const {
+        std::lock_guard lock(mutex_);
+        return max_running_;
+    }
 
-    release_dirty_promise.set_value();
-    BOOST_REQUIRE(wait_until([&dirty_finished]() {
-        return dirty_finished.load(std::memory_order_acquire);
-    }));
+private:
+    std::set<std::uint64_t> long_ids_;
+    std::promise<void> gate_promise_;
+    std::shared_future<void> gate_;
+    std::atomic<int> started_long_{0};
+    mutable std::mutex mutex_;
+    std::map<std::uint64_t, int> runs_;
+    std::map<std::uint64_t, std::thread::id> threads_;
+    int running_{0};
+    int max_running_{0};
+    int finished_{0};
+};
 
-    scheduler.shutdown();
+[[nodiscard]] eta::runtime::types::Pid test_pid(std::uint64_t id) {
+    return eta::runtime::types::Pid{.node_id = 1, .actor_id = id, .incarnation = 1};
 }
 
-BOOST_AUTO_TEST_CASE(scheduler_dirty_queue_backpressure_and_shutdown_behavior) {
+[[nodiscard]] eta::runtime::actor::Scheduler::Options stall_options(
+    std::chrono::milliseconds threshold,
+    std::size_t max_stalled_threads = 256) {
+    eta::runtime::actor::Scheduler::Options options;
+    options.stall_threshold = threshold;
+    options.max_stalled_threads = max_stalled_threads;
+    return options;
+}
+
+} // namespace
+
+/// The bug this replaces: nothing has to mark the long call. The queued actor
+/// runs while the long one is still inside its call on its own thread.
+BOOST_AUTO_TEST_CASE(scheduler_hands_off_a_stalled_slot_so_queued_actors_run) {
     using eta::runtime::actor::Scheduler;
 
+    DispatchRecorder recorder({1});
     Scheduler scheduler(
         /*worker_count=*/1,
-        Scheduler::DispatchFn{},
-        /*dirty_worker_count=*/1,
-        /*dirty_queue_limit=*/1);
+        [&recorder](const Scheduler::Runnable& pid, std::size_t worker) { recorder(pid, worker); },
+        stall_options(std::chrono::milliseconds(10)));
     scheduler.start();
 
-    std::atomic<int> executed{0};
-    std::promise<void> first_started_promise;
-    auto first_started = first_started_promise.get_future();
-    std::promise<void> release_first_promise;
-    auto release_first = release_first_promise.get_future().share();
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(1)));
+    BOOST_REQUIRE(wait_until([&] { return recorder.started_long() == 1; }));
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(2)));
 
-    BOOST_REQUIRE(scheduler.enqueue_dirty([&executed, &first_started_promise, release_first]() mutable {
-        first_started_promise.set_value();
-        release_first.wait();
-        executed.fetch_add(1, std::memory_order_relaxed);
-    }));
-
-    BOOST_REQUIRE(
-        first_started.wait_for(std::chrono::milliseconds(1000))
-        == std::future_status::ready);
-
-    BOOST_REQUIRE(scheduler.enqueue_dirty([&executed]() {
-        executed.fetch_add(1, std::memory_order_relaxed);
-    }));
-    BOOST_TEST(!scheduler.enqueue_dirty([&executed]() {
-        executed.fetch_add(1, std::memory_order_relaxed);
-    }));
-
-    release_first_promise.set_value();
-    BOOST_REQUIRE(wait_until([&executed]() {
-        return executed.load(std::memory_order_relaxed) == 2;
-    }));
-
-    scheduler.shutdown();
+    /// Pid 2 runs although the only slot's thread is still inside pid 1.
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 1; }));
+    BOOST_TEST(recorder.runs(2) == 1);
+    BOOST_TEST(recorder.thread_of(1) != recorder.thread_of(2));
 
     auto stats = scheduler.stats_snapshot();
-    BOOST_TEST(stats.dirty_queue_depth == 0u);
-    BOOST_TEST(!scheduler.enqueue_dirty([] {}));
+    BOOST_TEST(stats.stall_handoffs == 1u);
+    BOOST_TEST(stats.stalled_threads == 1u);
+
+    /// The long call finishes on the thread it started on; that thread
+    /// then retires instead of taking more work.
+    recorder.open_gate();
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 2; }));
+    BOOST_REQUIRE(wait_until([&] { return scheduler.stats_snapshot().stalled_threads == 0u; }));
+
+    /// The slot still has exactly one thread serving it: later work runs once each.
+    for (std::uint64_t id = 10; id < 30; ++id) {
+        BOOST_REQUIRE(scheduler.enqueue(test_pid(id)));
+    }
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 22; }));
+    for (std::uint64_t id = 10; id < 30; ++id) {
+        BOOST_TEST(recorder.runs(id) == 1);
+    }
+    BOOST_TEST(recorder.max_running() <= 2);
+
+    scheduler.shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(scheduler_does_not_hand_off_when_nothing_is_queued) {
+    using eta::runtime::actor::Scheduler;
+
+    DispatchRecorder recorder({1});
+    Scheduler scheduler(
+        /*worker_count=*/1,
+        [&recorder](const Scheduler::Runnable& pid, std::size_t worker) { recorder(pid, worker); },
+        stall_options(std::chrono::milliseconds(5)));
+    scheduler.start();
+
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(1)));
+    BOOST_REQUIRE(wait_until([&] { return recorder.started_long() == 1; }));
+    /// Many thresholds pass with nothing waiting: no thread is started.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    BOOST_TEST(scheduler.stats_snapshot().stall_handoffs == 0u);
+
+    recorder.open_gate();
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 1; }));
+    scheduler.shutdown();
+    BOOST_TEST(scheduler.stats_snapshot().stall_handoffs == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(scheduler_hands_off_only_after_the_threshold) {
+    using eta::runtime::actor::Scheduler;
+
+    DispatchRecorder recorder({1});
+    Scheduler scheduler(
+        /*worker_count=*/1,
+        [&recorder](const Scheduler::Runnable& pid, std::size_t worker) { recorder(pid, worker); },
+        stall_options(std::chrono::milliseconds(400)));
+    scheduler.start();
+
+    const auto began = std::chrono::steady_clock::now();
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(1)));
+    BOOST_REQUIRE(wait_until([&] { return recorder.started_long() == 1; }));
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(2)));
+
+    BOOST_REQUIRE(wait_until([&] { return recorder.runs(2) == 1; }, std::chrono::milliseconds(3000)));
+    BOOST_TEST((std::chrono::steady_clock::now() - began >= std::chrono::milliseconds(400)));
+    BOOST_TEST(scheduler.stats_snapshot().stall_handoffs == 1u);
+
+    recorder.open_gate();
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 2; }));
+    scheduler.shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(scheduler_with_zero_threshold_never_hands_off) {
+    using eta::runtime::actor::Scheduler;
+
+    DispatchRecorder recorder({1});
+    Scheduler scheduler(
+        /*worker_count=*/1,
+        [&recorder](const Scheduler::Runnable& pid, std::size_t worker) { recorder(pid, worker); },
+        stall_options(std::chrono::milliseconds(0)));
+    scheduler.start();
+
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(1)));
+    BOOST_REQUIRE(wait_until([&] { return recorder.started_long() == 1; }));
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(2)));
+
+    /// Pid 2 waits behind the long call: the off switch keeps 0.3.5 behaviour.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    BOOST_TEST(recorder.runs(2) == 0);
+    BOOST_TEST(scheduler.stats_snapshot().stall_handoffs == 0u);
+
+    recorder.open_gate();
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 2; }));
+    BOOST_TEST(recorder.thread_of(1) == recorder.thread_of(2));
+    scheduler.shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(scheduler_caps_the_number_of_stalled_threads) {
+    using eta::runtime::actor::Scheduler;
+
+    DispatchRecorder recorder({1, 2});
+    Scheduler scheduler(
+        /*worker_count=*/1,
+        [&recorder](const Scheduler::Runnable& pid, std::size_t worker) { recorder(pid, worker); },
+        stall_options(std::chrono::milliseconds(10), /*max_stalled_threads=*/1));
+    scheduler.start();
+
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(1)));
+    BOOST_REQUIRE(wait_until([&] { return recorder.started_long() == 1; }));
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(2)));
+    /// One handoff: pid 2 starts on the new thread and is long too.
+    BOOST_REQUIRE(wait_until([&] { return recorder.started_long() == 2; }));
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(3)));
+
+    /// The cap is reached: pid 3 waits, though the slot is stalled again.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    BOOST_TEST(recorder.runs(3) == 0);
+    auto stats = scheduler.stats_snapshot();
+    BOOST_TEST(stats.stall_handoffs == 1u);
+    BOOST_TEST(stats.stalled_threads == 1u);
+
+    recorder.open_gate();
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 3; }));
+    BOOST_TEST(recorder.runs(3) == 1);
+    scheduler.shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(scheduler_hands_off_each_stalled_slot_for_queued_work) {
+    using eta::runtime::actor::Scheduler;
+
+    /// Four slots all stuck in long calls, eight short actors queued.
+    DispatchRecorder recorder({1, 2, 3, 4});
+    Scheduler scheduler(
+        /*worker_count=*/4,
+        [&recorder](const Scheduler::Runnable& pid, std::size_t worker) { recorder(pid, worker); },
+        stall_options(std::chrono::milliseconds(10)));
+    scheduler.start();
+
+    for (std::uint64_t id = 1; id <= 4; ++id) {
+        BOOST_REQUIRE(scheduler.enqueue(test_pid(id)));
+    }
+    BOOST_REQUIRE(wait_until([&] { return recorder.started_long() == 4; }));
+    for (std::uint64_t id = 100; id < 108; ++id) {
+        BOOST_REQUIRE(scheduler.enqueue(test_pid(id)));
+    }
+
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 8; }));
+    for (std::uint64_t id = 100; id < 108; ++id) {
+        BOOST_TEST(recorder.runs(id) == 1);
+    }
+    auto stats = scheduler.stats_snapshot();
+    BOOST_TEST(stats.stall_handoffs >= 1u);
+    BOOST_TEST(stats.stall_handoffs <= 4u);
+    BOOST_TEST(stats.stalled_threads == stats.stall_handoffs);
+
+    recorder.open_gate();
+    BOOST_REQUIRE(wait_until([&] { return recorder.finished() == 12; }));
+    BOOST_REQUIRE(wait_until([&] { return scheduler.stats_snapshot().stalled_threads == 0u; }));
+    scheduler.shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(scheduler_shutdown_waits_for_a_stalled_thread) {
+    using eta::runtime::actor::Scheduler;
+
+    DispatchRecorder recorder({1});
+    Scheduler scheduler(
+        /*worker_count=*/1,
+        [&recorder](const Scheduler::Runnable& pid, std::size_t worker) { recorder(pid, worker); },
+        stall_options(std::chrono::milliseconds(10)));
+    scheduler.start();
+
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(1)));
+    BOOST_REQUIRE(wait_until([&] { return recorder.started_long() == 1; }));
+    BOOST_REQUIRE(scheduler.enqueue(test_pid(2)));
+    BOOST_REQUIRE(wait_until([&] { return recorder.runs(2) == 1; }));
+
+    std::thread opener([&recorder] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        recorder.open_gate();
+    });
+    scheduler.shutdown();
+    /// Shutdown joined every thread, the stalled one included.
+    BOOST_TEST(recorder.finished() == 2);
+    BOOST_TEST(scheduler.stats_snapshot().stalled_threads == 0u);
+    BOOST_TEST(!scheduler.enqueue(test_pid(3)));
+    opener.join();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

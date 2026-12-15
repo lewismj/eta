@@ -4,6 +4,37 @@
 
 ---
 
+## 0.4.1 (2026-12-15)
+
+### Fixed
+
+- Actors in a pool that called LightGBM (`lgbm/train!` and then
+  `lgbm/eval`) failed at random, with "Callee is not a function" or
+  "invalid booster or dataset", and the worker was unusable afterwards. In
+  0.4.0, calls named "blocking" ran on a separate dirty thread while their
+  actor was parked, and that handoff corrupted the actor. Every call now
+  runs on the calling actor's own thread.
+- An installed `eta` runs the `etai`, `etac`, `eta_test` and `eta_prof`
+  beside it. In 0.4.0, on the machine that built the release, it ran the
+  ones in the build folder instead.
+- The Windows bundle includes `vcomp140.dll`, which the LightGBM package
+  needs, so the Visual C++ runtime need not be installed separately.
+
+### Changed
+
+- No call needs to be marked as long-running. When one call holds a
+  scheduler thread for longer than `ETA_ACTOR_STALL_THRESHOLD_MS` (default
+  10) while other actors wait, the scheduler hands its place to a new
+  thread; the long call finishes where it started. This covers every native
+  call, marked or not, and replaces the dirty schedulers:
+  `ETA_ACTOR_DIRTY_SCHEDULERS` and `ETA_ACTOR_DIRTY_QUEUE_LIMIT` are gone,
+  and `ETA_ACTOR_MAX_STALLED_THREADS` (default 256) caps the threads handed
+  off at once.
+- `[native].blocking` in a package's `eta.toml` has no effect. Manifests
+  that have it still load.
+
+---
+
 ## 0.4.0 (2026-12-15)
 
 ### Breaking

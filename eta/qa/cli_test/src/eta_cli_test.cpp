@@ -1075,6 +1075,32 @@ BOOST_AUTO_TEST_CASE(run_without_manifest_degrades_to_etai) {
     BOOST_TEST(result.output.find("eta-run-ok") != std::string::npos);
 }
 
+/// Regression (0.4.0): an installed eta ran the etai in the build tree it was
+/// compiled in, when that still existed, and not the one beside it. Here the
+/// "etai" beside eta is a copy of eta itself, which rejects the script path
+/// as a command; the build tree's real etai would run the script.
+BOOST_AUTO_TEST_CASE(run_prefers_the_etai_beside_eta) {
+    TempDir temp;
+    temp.write_file("standalone.eta", R"eta(
+(module eta.run.sibling
+  (begin
+    (display "build-tree-etai-ran")
+    (newline)))
+)eta");
+
+    const fs::path bin = temp.path / "bin";
+    const auto extension = kEtaCliPath.extension().string();
+    const fs::path eta = bin / ("eta" + extension);
+    fs::create_directories(bin);
+    fs::copy_file(kEtaCliPath, eta);
+    fs::copy_file(kEtaCliPath, bin / ("etai" + extension));
+
+    const auto result = run_process(eta, temp.path, {"run", "standalone.eta"});
+    BOOST_TEST(result.exit_code != 0);
+    BOOST_TEST(result.output.find("unknown command") != std::string::npos, result.output);
+    BOOST_TEST(result.output.find("build-tree-etai-ran") == std::string::npos, result.output);
+}
+
 BOOST_AUTO_TEST_CASE(prof_run_defaults_to_sampling_speedscope_output) {
     TempDir temp;
     temp.write_file("sampled.eta", R"eta(

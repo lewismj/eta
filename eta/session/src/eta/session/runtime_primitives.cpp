@@ -36,8 +36,6 @@ std::expected<void, runtime::error::RuntimeError> RuntimePrimitiveInstaller::ins
             runtime::types::Primitive>(runtime::nanbox::ops::payload(*prim));
         if (prim_obj) {
             prim_obj->debug_name = spec.name;
-            /// VM::dispatch_callee reads this to route blocking builtins to the dirty-task pool
-            prim_obj->is_blocking = runtime::builtin_is_blocking(spec.name);
         }
         globals[i] = *prim;
     }
