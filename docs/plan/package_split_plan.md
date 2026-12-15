@@ -147,6 +147,7 @@ What was done:
 - `util::legacy_bundled_stdlib_native_root()` and `util::is_eta_runtime_root()` were added for the old location.
 - The module-path sidecar scan skips `stdlib/native`, which is now inside a module-path folder. The stdlib sidecars now load as bundled sidecars even when module-path sidecars loaded too; before, they were skipped in that case, which only worked because the scan used to find them under `packages/`.
 - The ui sidecar's `find_web_root` looks in both places.
+- `ModulePathResolver` also skips `stdlib/native` when it checks a module-path folder for packages. Otherwise `--path stdlib` turned into the five native packages and dropped `stdlib` itself (`unknown module in import: std.core` when building the stdlib .etac). This was found in the first build after the move.
 - The bundle checks, `build-release.ps1`, `docker/actor.dockerfile` and the `build_packages` scripts were updated.
 - The site's packages pages (`site/src/pages/packages`) still list stdlib packages by the `packages/stdlib` prefix. They are left for step 5, when `packages/` goes.
 
@@ -162,6 +163,19 @@ What was done:
 **Effort:** 1 day.
 
 ### Step 4: Create eta-packages (new repo)
+
+**Status (2026-12-15): written, not yet built or tested.** Changed from the text below:
+
+- **The packages build against an installed Eta release and its SDK, not core's source.** Core can't be built slim: `etai`/`etac` link libtorch, and configuring core fetches libtorch and Xeus and needs npm. So core gains an **Eta SDK**, a separate install component (`cmake/EtaSdk.cmake`, `cmake/EtaConfig.cmake.in`; `cmake --install <build> --component eta_sdk`):
+  - it holds `eta_core` (static), csv-parser, every core header, and `EtaConfig.cmake` (`Eta::core`, `ETA_EXECUTABLE`, `ETAI_EXECUTABLE`, `ETA_STDLIB_DIR`, `ETA_HOST_TRIPLE`);
+  - `EtaConfigVersion.cmake` accepts the same major.minor only;
+  - `build-release.ps1`/`.sh` package it as `eta-sdk-<version>-<platform>`, with the bundle's top folder name, so it unpacks into the bundle; `install.ps1`/`.sh` copy `include/`; `upload-release.cmd` uploads it.
+- eta-packages uses `find_package(Eta ${ETA_REQUIRED_VERSION})`, with the version only in `cmake/EtaVersion.cmake`. There is no FetchContent of core and no `-DETA_SOURCE_DIR`; to develop against an unreleased core, install it (SDK included) and point `CMAKE_PREFIX_PATH` at that.
+- History came across with `git filter-branch` (filter-repo isn't installed): 50 commits. Built `.etac` files and `eta.lock` files in old commits were dropped. `docs/cookbook/ml.md` mixes Torch and LightGBM, so its LightGBM part was copied (`docs/lightgbm.md`) rather than carried with history. The package parts of `docs/guide/packages.md` stay in core: they describe core features (`eta.toml`, sidecars).
+- Packages are versioned 0.2.0, with `[compatibility] eta = ">=0.4.0, <0.5"` and a `url` on every target.
+- `scripts/release-package.cmake` (with `.ps1`/`.sh` wrappers) does the release steps on one platform; build folders are per triple (`build-release-<triple>`), so Windows and WSL can share a checkout.
+- CI (`.github/workflows/ci.yml`) downloads the Eta bundle and SDK for `ETA_RELEASE` (v0.4.0), so it can't pass until 0.4.0 is published.
+- **Done when** now needs core 0.4.0 (with its SDK) to be published first; until then, eta-packages is tested against a local SDK install.
 
 1. **Bring the history across.** Use `git filter-repo` on a *copy* of the eta repo, never in place. Keep `packages/db`, `packages/ml`, `packages/net` and `packages/example` (59 commits), then rename to:
 

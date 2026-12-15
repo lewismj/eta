@@ -39,6 +39,11 @@ if [ -n "$TARGET" ]; then
         mkdir -p "$TARGET/lib"
         cp -rf "$BUNDLE_DIR/lib/"*      "$TARGET/lib/"        2>/dev/null || true
     fi
+    # The Eta SDK (eta-sdk-<version> archive, unpacked into the bundle).
+    if [ -d "$BUNDLE_DIR/include" ]; then
+        mkdir -p "$TARGET/include"
+        cp -rf "$BUNDLE_DIR/include/"*  "$TARGET/include/"    2>/dev/null || true
+    fi
     if [ -d "$BUNDLE_DIR/editors" ]; then
         mkdir -p "$TARGET/editors"
         cp -rf "$BUNDLE_DIR/editors/"*  "$TARGET/editors/"    2>/dev/null || true

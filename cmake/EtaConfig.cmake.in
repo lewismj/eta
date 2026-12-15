@@ -1,0 +1,62 @@
+# EtaConfig.cmake: the Eta SDK, for building native sidecar packages.
+#
+#   find_package(Eta 0.4 REQUIRED)
+#   target_link_libraries(my_sidecar PRIVATE Eta::core)
+#
+# Defines:
+#   Eta::core            imported static library: eta_core, its headers and
+#                        link dependencies (csv-parser, Boost headers)
+#   ETA_EXECUTABLE       bin/eta of this install
+#   ETAI_EXECUTABLE      bin/etai of this install
+#   ETA_STDLIB_DIR       stdlib/ of this install
+#   ETA_HOST_TRIPLE      the target triple this SDK was built for, as
+#                        eta.toml's [[native.targets]] name it
+#
+# The SDK is installed into the same prefix as the Eta release it belongs
+# to (`cmake --install <build> --component eta_sdk`, or the eta-sdk archive
+# unpacked over the install). It is a Release build: build sidecars in
+# Release too, since MSVC cannot mix Debug and Release runtimes.
+
+include(CMakeFindDependencyMacro)
+
+get_filename_component(_eta_sdk_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+
+set(Eta_VERSION "@ETA_SDK_VERSION@")
+set(ETA_HOST_TRIPLE "@ETA_SDK_HOST_TRIPLE@")
+
+if(POLICY CMP0167)
+    cmake_policy(PUSH)
+    cmake_policy(SET CMP0167 OLD)
+endif()
+find_dependency(Boost 1.88)
+if(POLICY CMP0167)
+    cmake_policy(POP)
+endif()
+
+if(NOT TARGET Eta::core)
+    add_library(Eta::core STATIC IMPORTED)
+    set_target_properties(Eta::core PROPERTIES
+        IMPORTED_LOCATION "${_eta_sdk_prefix}/lib/@ETA_SDK_CORE_LIB@"
+        INTERFACE_INCLUDE_DIRECTORIES "${_eta_sdk_prefix}/include"
+        INTERFACE_COMPILE_DEFINITIONS "@ETA_SDK_COMPILE_DEFINITIONS@"
+        INTERFACE_LINK_LIBRARIES "${_eta_sdk_prefix}/lib/@ETA_SDK_CSV_LIB@;Boost::headers"
+    )
+endif()
+
+set(_eta_sdk_exe_suffix "@CMAKE_EXECUTABLE_SUFFIX@")
+set(ETA_EXECUTABLE "${_eta_sdk_prefix}/bin/eta${_eta_sdk_exe_suffix}")
+set(ETAI_EXECUTABLE "${_eta_sdk_prefix}/bin/etai${_eta_sdk_exe_suffix}")
+set(ETA_STDLIB_DIR "${_eta_sdk_prefix}/stdlib")
+
+foreach(_eta_sdk_required IN ITEMS ETA_EXECUTABLE ETAI_EXECUTABLE ETA_STDLIB_DIR)
+    if(NOT EXISTS "${${_eta_sdk_required}}")
+        set(Eta_FOUND FALSE)
+        set(Eta_NOT_FOUND_MESSAGE
+            "The Eta SDK in ${_eta_sdk_prefix} has no ${${_eta_sdk_required}}. "
+            "Install the SDK into the same folder as the Eta ${Eta_VERSION} release.")
+        return()
+    endif()
+endforeach()
+
+unset(_eta_sdk_required)
+unset(_eta_sdk_exe_suffix)

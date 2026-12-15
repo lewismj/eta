@@ -254,6 +254,19 @@ ARCHIVE_PATH="$(dirname "$PREFIX")/${BUNDLE_NAME}.tar.gz"
 echo "▸ [7/7] Creating archive ${BUNDLE_NAME}.tar.gz..."
 tar -czf "$ARCHIVE_PATH" -C "$(dirname "$PREFIX")" "$BUNDLE_NAME"
 
+# ── 7b. Eta SDK archive ──────────────────────────────────────────────
+# eta_core, its headers and EtaConfig.cmake, for building sidecar packages
+# (eta-packages). Its top folder has the bundle's name, so unpacking it where
+# the bundle was unpacked adds include/ and lib/ to the bundle, and
+# install.sh copies them with the rest.
+SDK_NAME="${BUNDLE_NAME/#eta-/eta-sdk-}"
+SDK_STAGE_ROOT="$(dirname "$PREFIX")/sdk-stage"
+SDK_ARCHIVE="$(dirname "$PREFIX")/${SDK_NAME}.tar.gz"
+echo "▸ Creating SDK archive ${SDK_NAME}.tar.gz..."
+rm -rf "${SDK_STAGE_ROOT}/${BUNDLE_NAME}"
+cmake --install "$BUILD_DIR" --component eta_sdk --prefix "${SDK_STAGE_ROOT}/${BUNDLE_NAME}"
+tar -czf "$SDK_ARCHIVE" -C "$SDK_STAGE_ROOT" "$BUNDLE_NAME"
+
 # ── Done ─────────────────────────────────────────────────────────────
 echo
 echo "════════════════════════════════════════════════════════════════"
@@ -261,6 +274,7 @@ echo "✓ Release bundle ready!"
 echo ""
 echo "  Directory : ${PREFIX}"
 echo "  Archive   : ${ARCHIVE_PATH}"
+echo "  SDK       : ${SDK_ARCHIVE}"
 echo ""
 echo "  To install on a target machine:"
 echo "    tar xzf $(basename "$ARCHIVE_PATH")"

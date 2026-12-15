@@ -16,7 +16,8 @@
     -ExecutionPolicy Bypass).
 
 .PARAMETER Prefix
-    Optional. Copy bin/, stdlib/, packages/, editors/ to this directory and
+    Optional. Copy bin/, stdlib/, packages/, editors/ (and the SDK's
+    include/ and lib/, if unpacked into the bundle) to this directory and
     configure PATH to point there instead of the bundle location.
 
 .EXAMPLE
@@ -53,6 +54,11 @@ if ($Prefix) {
     if (Test-Path "$BundleDir\lib") {
         New-Item -ItemType Directory -Force -Path "$Prefix\lib" | Out-Null
         Copy-Item -Recurse -Force "$BundleDir\lib\*" "$Prefix\lib\"
+    }
+    # The Eta SDK (eta-sdk-<version> archive, unpacked into the bundle).
+    if (Test-Path "$BundleDir\include") {
+        New-Item -ItemType Directory -Force -Path "$Prefix\include" | Out-Null
+        Copy-Item -Recurse -Force "$BundleDir\include\*" "$Prefix\include\"
     }
     if (Test-Path "$BundleDir\editors") {
         New-Item -ItemType Directory -Force -Path "$Prefix\editors" | Out-Null

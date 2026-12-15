@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(eta VERSION 0.3.5 LANGUAGES C CXX)
+project(eta VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 23)
@@ -49,6 +49,11 @@ endif()
 include(cmake/FetchXeus.cmake)
 
 add_subdirectory(eta)
+
+# The Eta SDK (eta_core, headers, EtaConfig.cmake) for building sidecar
+# packages, such as eta-packages, against an installed release. Its own
+# install component: `cmake --install <build> --component eta_sdk`.
+include(cmake/EtaSdk.cmake)
 
 # VS Code extension (needs Node.js and npm, like the std.ui front end).
 add_subdirectory(editors/vscode)

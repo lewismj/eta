@@ -258,6 +258,22 @@ private:
             cache_entry.has_mtime = has_mtime;
             cache_entry.mtime = observed_mtime;
 
+            /**
+             * The stdlib's own sidecar packages (stdlib/native) sit inside the
+             * stdlib folder. They hold no Eta modules and are loaded as bundled
+             * sidecars, so they must not turn `stdlib` into a package collection,
+             * which would drop the stdlib folder itself from the search path.
+             */
+            std::unordered_set<std::string> bundled_native_keys;
+            for (const auto& runtime_root : {collection_root, collection_root.parent_path()}) {
+                const auto native_root = util::bundled_stdlib_native_root(runtime_root);
+                std::error_code native_ec;
+                if (fs::is_directory(native_root, native_ec) && !native_ec) {
+                    bundled_native_keys.insert(
+                        util::canonical_path_key(util::canonicalize_path(native_root)));
+                }
+            }
+
             std::unordered_set<std::string> seen_package_roots;
             std::function<void(const fs::path&, std::size_t)> scan_dir;
             scan_dir = [&](const fs::path& raw_dir, std::size_t depth) {
@@ -265,6 +281,7 @@ private:
                 if (!fs::is_directory(raw_dir, dir_ec) || dir_ec) return;
 
                 const auto dir = util::canonicalize_path(raw_dir);
+                if (bundled_native_keys.contains(util::canonical_path_key(dir))) return;
                 const auto manifest_path = dir / "eta.toml";
                 dir_ec.clear();
                 if (fs::is_regular_file(manifest_path, dir_ec) && !dir_ec) {

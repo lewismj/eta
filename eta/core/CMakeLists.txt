@@ -163,7 +163,12 @@ if(GIT_FOUND)
         ERROR_QUIET
     )
     if(ETA_RUNTIME_GIT_DESCRIBE_RESULT EQUAL 0 AND NOT ETA_RUNTIME_GIT_DESCRIBE STREQUAL "")
-        set(ETA_RUNTIME_VERSION_STRING "${ETA_RUNTIME_GIT_DESCRIBE}")
+        # Only when the tag is this version (see eta/cli/CMakeLists.txt).
+        string(REGEX REPLACE "^v?([0-9]+\\.[0-9]+\\.[0-9]+).*" "\\1"
+               ETA_RUNTIME_GIT_TAG_VERSION "${ETA_RUNTIME_GIT_DESCRIBE}")
+        if(ETA_RUNTIME_GIT_TAG_VERSION VERSION_EQUAL CMAKE_PROJECT_VERSION)
+            set(ETA_RUNTIME_VERSION_STRING "${ETA_RUNTIME_GIT_DESCRIBE}")
+        endif()
     endif()
 endif()
 set_source_files_properties(src/eta/runtime/actor/node_transport.cpp src/eta/runtime/version.cpp
@@ -236,11 +241,8 @@ if (NOT MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE -Wswitch-enum)
 endif()
 
-# eta_core is an internal STATIC library consumed only by the in-tree
-# binaries (etai, etac, eta_repl, eta_lsp, eta_dap, ...).  It is *not*
-# part of the distributable release bundle, so we deliberately do not
-# emit any install() rules for it — that would otherwise create stray
-# include/ and lib/ directories under CMAKE_INSTALL_PREFIX.
+# eta_core is not part of the release bundle. It ships in the Eta SDK, a
+# separate install component (cmake/EtaSdk.cmake), for sidecar packages.
 
 
 # --- Fuzzing support (Clang/LLVM only, not Windows) ---

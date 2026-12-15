@@ -29,6 +29,11 @@
 
 ### Added
 
+- The Eta SDK, for building native sidecar packages against an installed
+  release: `eta_core`, its headers and `EtaConfig.cmake` (`find_package(Eta)`,
+  target `Eta::core`). It is a separate install component
+  (`cmake --install <build> --component eta_sdk`) and a separate release
+  asset, `eta-sdk-<version>-<platform>`, which unpacks into the Eta bundle.
 - Git dependencies take `tag` or `branch` as well as `rev`, and `subdir` to
   take a package from a folder of a repository. Tags and branches are
   resolved with `git ls-remote` and pinned in `eta.lock`; `eta update`

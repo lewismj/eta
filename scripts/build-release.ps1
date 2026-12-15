@@ -814,6 +814,21 @@ Write-Host "> [7/7] Creating archive $BundleName.zip..."
 if (Test-Path $ArchivePath) { Remove-Item $ArchivePath }
 Compress-Archive -Path $Prefix -DestinationPath $ArchivePath
 
+# -- 7b. Eta SDK archive -------------------------------------------------------
+# eta_core, its headers and EtaConfig.cmake, for building sidecar packages
+# (eta-packages). Its top folder has the bundle's name, so unpacking it where
+# the bundle was unpacked adds include\ and lib\ to the bundle, and
+# install.cmd copies them with the rest.
+$SdkName    = $BundleName -replace '^eta-', 'eta-sdk-'
+$SdkStage   = Join-Path (Join-Path (Split-Path -Parent $Prefix) "sdk-stage") $BundleName
+$SdkArchive = Join-Path (Split-Path -Parent $Prefix) "$SdkName.zip"
+Write-Host "> Creating SDK archive $SdkName.zip..."
+if (Test-Path $SdkStage) { Remove-Item -Recurse -Force $SdkStage }
+& cmake --install $BuildDir --config Release --component eta_sdk --prefix $SdkStage
+if ($LASTEXITCODE -ne 0) { throw "SDK install failed" }
+if (Test-Path $SdkArchive) { Remove-Item $SdkArchive }
+Compress-Archive -Path $SdkStage -DestinationPath $SdkArchive
+
 # -- Done ----------------------------------------------------------------------
 Write-Host ""
 Write-Host "================================================================" -ForegroundColor Green
@@ -821,6 +836,7 @@ Write-Host "[OK] Release bundle ready!" -ForegroundColor Green
 Write-Host ""
 Write-Host "  Directory : $Prefix"
 Write-Host "  Archive   : $ArchivePath"
+Write-Host "  SDK       : $SdkArchive"
 Write-Host ""
 Write-Host "  To install on a target machine:"
 Write-Host "    Expand-Archive $BundleName.zip -DestinationPath ."

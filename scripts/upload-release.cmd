@@ -17,6 +17,7 @@ setlocal enabledelayedexpansion
 ::
 ::   dist\eta-<tag>-win-x64.zip            scripts\build-release.cmd -Version <tag>
 ::   dist\eta-<tag>-linux-x86_64.tar.gz    scripts/build-release.sh --version <tag>  (Linux / WSL)
+::   dist\eta-sdk-<tag>-*                  the Eta SDK, built by the same scripts
 ::
 :: Re-running replaces assets of the same name (--clobber).
 ::
@@ -38,6 +39,8 @@ set "REPO=lewismj/eta"
 for %%i in ("%~dp0..") do set "REPO_ROOT=%%~fi"
 set "WIN_ZIP=%REPO_ROOT%\dist\eta-%TAG%-win-x64.zip"
 set "LINUX_TGZ=%REPO_ROOT%\dist\eta-%TAG%-linux-x86_64.tar.gz"
+set "WIN_SDK_ZIP=%REPO_ROOT%\dist\eta-sdk-%TAG%-win-x64.zip"
+set "LINUX_SDK_TGZ=%REPO_ROOT%\dist\eta-sdk-%TAG%-linux-x86_64.tar.gz"
 
 :: -- Collect the bundles that exist -------------------------------------------
 set "ASSETS="
@@ -51,6 +54,12 @@ if exist "%LINUX_TGZ%" (
     set "ASSETS=!ASSETS! "%LINUX_TGZ%""
     set /a COUNT+=1
     echo Found: %LINUX_TGZ%
+)
+for %%f in ("%WIN_SDK_ZIP%" "%LINUX_SDK_TGZ%") do (
+    if exist "%%~f" (
+        set "ASSETS=!ASSETS! "%%~f""
+        echo Found: %%~f
+    )
 )
 if "%COUNT%"=="0" (
     echo ERROR: No release bundle found for %TAG% in %REPO_ROOT%\dist

@@ -609,6 +609,29 @@ eta = ">=0.2"
     BOOST_TEST(*resolved == fs::weakly_canonical(duckdb_module));
 }
 
+BOOST_AUTO_TEST_CASE(stdlib_folder_with_bundled_native_packages_stays_a_module_folder) {
+    /// stdlib/native/<pkg>/eta.toml are the stdlib's sidecar packages; they
+    /// must not make `stdlib` a package collection that hides std/*.eta.
+    TempDir d;
+    fs::create_directories(d.path / "stdlib" / "std");
+    fs::create_directories(d.path / "stdlib" / "native" / "log");
+    d.create_file("stdlib/native/log/eta.toml", R"toml(
+[package]
+name = "eta-log"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+)toml");
+    const auto core_module = d.create_file("stdlib/std/core.eta", "(module std.core)\n");
+
+    auto r = ModulePathResolver::from_args_or_env_at((d.path / "stdlib").string(), d.path);
+    auto resolved = r.resolve("std.core");
+    BOOST_REQUIRE(resolved.has_value());
+    BOOST_TEST(*resolved == fs::weakly_canonical(core_module));
+}
+
 BOOST_AUTO_TEST_CASE(from_args_or_env_pkg_entries_keep_precedence_for_duplicate_modules) {
     TempDir d;
     fs::create_directories(d.path / "first" / "src" / "dup");

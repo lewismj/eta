@@ -292,6 +292,26 @@ url = "https://github.com/lewismj/eta-packages/releases/download/duckdb-v0.2.0/e
 - `eta vendor` copies packages, sidecars included, so the vendored folder
   works without the cache.
 
+### Building a native package: the Eta SDK
+
+A sidecar links Eta's runtime (`eta_core`) and includes its headers. Each
+release ships them as the Eta SDK, `eta-sdk-<version>-<platform>`: unpack it
+into the Eta install (it adds `include/` and `lib/`), then, in the package's
+CMake:
+
+```cmake
+find_package(Eta 0.4 REQUIRED)          # -DCMAKE_PREFIX_PATH=<eta install>
+add_library(my_sidecar MODULE src/my_extension.cpp)
+target_link_libraries(my_sidecar PRIVATE Eta::core)
+```
+
+`EtaConfig.cmake` also sets `ETA_EXECUTABLE`, `ETAI_EXECUTABLE`,
+`ETA_STDLIB_DIR` and `ETA_HOST_TRIPLE`, for a package's tests. The SDK only
+matches its own minor release (0.4.x), as a sidecar does at run time, and it
+is a Release build. To build the SDK from a source tree:
+`cmake --install build-release --component eta_sdk --prefix <eta install>`.
+[eta-packages](https://github.com/lewismj/eta-packages) builds this way.
+
 ## Runtime sidecar loading
 
 `etai`, `eta_repl`, and `etac` load sidecars before compile/run, except
