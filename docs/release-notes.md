@@ -8,6 +8,27 @@
 
 ### Breaking
 
+- DuckDB, LightGBM and HTTP are no longer part of Eta. They moved, with
+  their history, to [eta-packages](https://github.com/lewismj/eta-packages),
+  where each is released on its own tag with prebuilt sidecars. The release
+  bundle has no `packages/` folder, `db.duckdb`, `ml.lightgbm` and
+  `net.http` no longer import without a dependency, and their cookbook
+  examples (`cookbook/ml/lightgbm.eta`, `cookbook/net/`) and docs moved with
+  them. Add the packages a project uses to its `eta.toml`:
+
+  ```toml
+  [dependencies]
+  eta-duckdb   = { git = "https://github.com/lewismj/eta-packages", tag = "duckdb-v0.2.0",   subdir = "db/duckdb" }
+  eta-lightgbm = { git = "https://github.com/lewismj/eta-packages", tag = "lightgbm-v0.2.0", subdir = "ml/lightgbm" }
+  eta-http     = { git = "https://github.com/lewismj/eta-packages", tag = "http-v0.2.0",     subdir = "net/http" }
+  ```
+
+  `eta build` fetches them and their sidecars (it needs `git` and `curl`).
+  Installing over an older Eta leaves its `packages/` folder, with builds for
+  that older version, behind; the installers warn about it, and it should be
+  deleted. The Docker actor cluster example now takes the three packages
+  this way. `scripts/build_packages.*` and the bundle checkers'
+  `--source-packages-dir` option are gone.
 - Package primitives are no longer builtins. `eta-duckdb` and
   `eta-lightgbm` declare theirs in `[native].primitives`, and Eta's build
   used to reserve builtin slots for them. Every package's primitives are

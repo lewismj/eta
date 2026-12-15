@@ -214,6 +214,23 @@ What was done:
 
 ### Step 5: Remove the packages from core (core)
 
+**Status (2026-12-15): done. Built and tested: all CTest suites pass (Release), and the site builds with no broken links (`npm run verify`).** Beyond, or differing from, the text below:
+
+- Version: core is 0.4.0 (`project(eta VERSION 0.4.0)`). `eta --version` and the runtime use `git describe` only when its tag is this version, so an untagged 0.4.0 build reports 0.4.0, not `v0.3.5-…`.
+- Item 4 (a test sidecar): one already existed (`ETA_TEST_NATIVE_SIDECAR_PATH`), so no new fixture was needed. The test fixtures that were named after DuckDB now use neutral names (`acme.widgets`).
+- The `<install>/packages` lazy-package scan stays. It's generic, and ten lazy-loading tests use it. Eta now ships nothing there. `install.ps1`/`install.sh` warn about a `packages/` folder left by a pre-0.4 install, whose builds are for the old Eta.
+- `scripts/build_packages.*` are deleted. `check-{unix,windows}-bundle` lost `--source-packages-dir`/`--require-package-builds`. `build-release.*` lost the package copy, the package verification and the hash sync. `install.*` no longer copy `packages/` or put it on `ETA_MODULE_PATH`.
+- `release.yml` lost its package steps. `ci.yml` had none. Releases are built locally, and `build-release.{ps1,sh}` make the SDK.
+- The Docker actor cluster (`docker/cluster`) now takes eta-duckdb, eta-lightgbm and eta-http as git dependencies on their release tags. Its image installs `git` and `curl`, so it builds only once those tags exist (step 6), including Linux sidecars.
+- Docs and site:
+  - the packages guide has a "Where the packages live" section (three repos, a dependency snippet);
+  - the native-sidecars site page describes eta-packages and the SDK, and its truncated ending, there since 1731332b, is fixed;
+  - the site's packages pages read `stdlib/native` and list the eta-packages packages statically;
+  - `docs/stdlib/net-http.md` is removed (eta-packages has `docs/net-http.md`), and the LightGBM section of `docs/cookbook/ml.md` is removed;
+  - the release notes have a Breaking entry.
+- Follow-up: the core test `http_sidecar_keeps_each_runtime_on_its_own_heap` was removed, because it needs the built HTTP sidecar. Port it to eta-packages `net/http` as a test that loads the built `eta_http` library through `SidecarLoader`.
+- `docs/benchmarks/tooling_manifest.json` still lists the removed cookbook files. It is a frozen baseline record; regenerate it with the next baseline.
+
 1. **Delete** `packages/db`, `packages/ml`, `packages/net` and `packages/example`, then the empty `packages/`.
 2. **Top-level `CMakeLists.txt`.** Remove the `ETA_*_PACKAGE_DIR` variables, the `add_subdirectory` block, `eta_stage_native_packages` and the three groups of package install rules.
 3. **Release scripts.** In `scripts/build-release.{ps1,sh}`, stop copying `packages/` and drop `Sync-BundledNativePackageMetadata` for these packages. Delete `scripts/build_packages.{ps1,sh}`, or move them to eta-packages.

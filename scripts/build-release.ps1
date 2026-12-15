@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     Configures, builds (everything: there are no optional parts), runs
-    every test (ctest), and installs Eta binaries + stdlib + the native
-    sidecar packages + VS Code extension into a single self-contained
+    every test (ctest), and installs Eta binaries + stdlib (with its
+    sidecars) + VS Code extension into a single self-contained
     directory, then zips it. A failing test stops the release.
 
     The bundle directory is named  eta-<version>-<platform>  so that
@@ -278,173 +278,6 @@ function Copy-VsRuntimeDllsToBin {
     Write-Host "  [WARN] No Microsoft.VC*.CRT runtime directory found under '$RedistBase'; skipping runtime DLL copy." -ForegroundColor Yellow
 }
 
-function Get-HostTargetTriple {
-    if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") {
-        return "aarch64-pc-windows-msvc"
-    }
-    return "x86_64-pc-windows-msvc"
-}
-
-function Write-Utf8NoBomLines {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Path,
-        [Parameter(Mandatory = $true)]
-        [AllowEmptyString()]
-        [AllowEmptyCollection()]
-        [string[]]$Lines
-    )
-
-    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllLines($Path, $Lines, $Utf8NoBom)
-}
-
-function Sync-NativeManifestHashes {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$ManifestPath,
-        [Parameter(Mandatory = $true)]
-        [string]$HostTargetTriple
-    )
-
-    $PackageRoot = Split-Path -Parent $ManifestPath
-    $Lines = [System.IO.File]::ReadAllLines($ManifestPath)
-    $Updated = $false
-    $InTarget = $false
-    $CurrentTriple = ""
-    $ArtifactRelpath = $null
-
-    for ($i = 0; $i -lt $Lines.Length; $i++) {
-        $Line = $Lines[$i]
-
-        if ($Line -eq "[[native.targets]]") {
-            $InTarget = $true
-            $CurrentTriple = ""
-            $ArtifactRelpath = $null
-            continue
-        }
-
-        if ($Line -match '^\[.+\]$') {
-            $InTarget = $false
-            $CurrentTriple = ""
-            $ArtifactRelpath = $null
-            continue
-        }
-
-        if (-not $InTarget) { continue }
-
-        if ($Line -match '^triple = "([^"]+)"$') {
-            $CurrentTriple = $Matches[1]
-            continue
-        }
-
-        if ($Line -match '^artifact = "([^"]+)"$') {
-            $ArtifactRelpath = $Matches[1]
-            continue
-        }
-
-        if ($CurrentTriple -ne $HostTargetTriple) { continue }
-        if (-not $ArtifactRelpath) { continue }
-        if ($Line -notmatch '^sha256 = "[0-9a-fA-F]+"$') { continue }
-
-        $ArtifactPath = Join-Path $PackageRoot ($ArtifactRelpath -replace '/', '\')
-        if (-not (Test-Path $ArtifactPath -PathType Leaf)) {
-            Write-Host "  [WARN] Native package artifact missing for manifest sync: $ArtifactPath" -ForegroundColor Yellow
-            continue
-        }
-
-        $Hash = (Get-FileHash -LiteralPath $ArtifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $ExpectedLine = "sha256 = `"$Hash`""
-        if ($Lines[$i] -ne $ExpectedLine) {
-            $Lines[$i] = $ExpectedLine
-            $Updated = $true
-            Write-Host "  Refreshed manifest hash: $($ArtifactRelpath)"
-        }
-    }
-
-    if ($Updated) {
-        Write-Utf8NoBomLines -Path $ManifestPath -Lines $Lines
-    }
-}
-
-function Sync-NativeLockfileHashes {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$LockfilePath,
-        [Parameter(Mandatory = $true)]
-        [string]$HostTargetTriple
-    )
-
-    $PackageRoot = Split-Path -Parent $LockfilePath
-    $Lines = [System.IO.File]::ReadAllLines($LockfilePath)
-    $Updated = $false
-    $CurrentTriple = ""
-    $ArtifactRelpath = $null
-
-    for ($i = 0; $i -lt $Lines.Length; $i++) {
-        $Line = $Lines[$i]
-
-        if ($Line -eq "[[package]]") {
-            $CurrentTriple = ""
-            $ArtifactRelpath = $null
-            continue
-        }
-
-        if ($Line -match '^native_target_triple = "([^"]+)"$') {
-            $CurrentTriple = $Matches[1]
-            continue
-        }
-
-        if ($Line -match '^native_artifact_relpath = "([^"]+)"$') {
-            $ArtifactRelpath = $Matches[1]
-            continue
-        }
-
-        if ($CurrentTriple -ne $HostTargetTriple) { continue }
-        if (-not $ArtifactRelpath) { continue }
-        if ($Line -notmatch '^native_sha256 = "[0-9a-fA-F]+"$') { continue }
-
-        $ArtifactPath = Join-Path $PackageRoot ($ArtifactRelpath -replace '/', '\')
-        if (-not (Test-Path $ArtifactPath -PathType Leaf)) {
-            Write-Host "  [WARN] Native package artifact missing for lockfile sync: $ArtifactPath" -ForegroundColor Yellow
-            continue
-        }
-
-        $Hash = (Get-FileHash -LiteralPath $ArtifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $ExpectedLine = "native_sha256 = `"$Hash`""
-        if ($Lines[$i] -ne $ExpectedLine) {
-            $Lines[$i] = $ExpectedLine
-            $Updated = $true
-            Write-Host "  Refreshed lockfile hash: $($ArtifactRelpath)"
-        }
-    }
-
-    if ($Updated) {
-        Write-Utf8NoBomLines -Path $LockfilePath -Lines $Lines
-    }
-}
-
-function Sync-BundledNativePackageMetadata {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$PackagesRoot
-    )
-
-    if (-not (Test-Path $PackagesRoot -PathType Container)) { return }
-
-    $HostTargetTriple = Get-HostTargetTriple
-    Write-Host "  Refreshing bundled native package hashes for $HostTargetTriple..."
-
-    Get-ChildItem -Path $PackagesRoot -Recurse -File -Filter "eta.toml" | ForEach-Object {
-        Sync-NativeManifestHashes -ManifestPath $_.FullName -HostTargetTriple $HostTargetTriple
-
-        $LockfilePath = Join-Path $_.DirectoryName "eta.lock"
-        if (Test-Path $LockfilePath -PathType Leaf) {
-            Sync-NativeLockfileHashes -LockfilePath $LockfilePath -HostTargetTriple $HostTargetTriple
-        }
-    }
-}
-
 # ── Detect platform ──────────────────────────────────────────────────
 $Arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
 $PlatformTag = "win-$Arch"
@@ -531,8 +364,7 @@ Write-Host "> [2/7] Building (Release)..."
 if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
 
 # -- 3. Test: every test, no exclusions ---------------------------------------
-# The core QA suites, the stdlib tests, the sidecar packages' unit and Eta
-# smoke tests, the CLI and package tests, and the std.ui front-end unit and
+# The core QA suites, the stdlib tests, the CLI and package tests, and the std.ui front-end unit and
 # screenshot tests (the latter need Microsoft Edge, installed on Windows).
 Write-Host "> [3/7] Running every test (ctest)..."
 & ctest --test-dir $BuildDir -C Release --output-on-failure
@@ -542,24 +374,6 @@ if ($LASTEXITCODE -ne 0) { throw "Tests failed: not packaging this build" }
 Write-Host "> [4/7] Installing to $Prefix..."
 & cmake --install $BuildDir --config Release
 if ($LASTEXITCODE -ne 0) { throw "CMake install failed" }
-
-# Copy source package trees into the bundle so package manifests/modules are
-# available out of the box (not only stdlib-native metadata from install()).
-Write-Host "  Copying packages/ tree..."
-$PackagesSrc = Join-Path $ProjectRoot "packages"
-$PackagesDest = Join-Path $Prefix "packages"
-if (Test-Path $PackagesSrc) {
-    New-Item -ItemType Directory -Force -Path $PackagesDest | Out-Null
-    & robocopy $PackagesSrc $PackagesDest * `
-        /E /NFL /NDL /NJH /NJS /NP `
-        /XD __pycache__ .ipynb_checkpoints .git | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        throw "robocopy failed copying packages (exit $LASTEXITCODE)"
-    }
-    $global:LASTEXITCODE = 0
-}
-
-Sync-BundledNativePackageMetadata -PackagesRoot $PackagesDest
 
 # Verify required runtime binaries are present in the bundle.
 Write-Host "  Verifying runtime binaries..."
@@ -615,25 +429,6 @@ foreach ($artifact in $requiredSidecarArtifacts) {
     $path = Join-Path $Prefix $artifact
     if (-not (Test-Path $path)) {
         throw "Missing required native sidecar package artifact after install: $path"
-    }
-}
-
-# Verify the native sidecar packages (LightGBM, DuckDB, HTTP): each manifest
-# and its library for this host.
-Write-Host "  Verifying native sidecar packages..."
-$ArchDir = if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") { "arm64" } else { "amd64" }
-$requiredPackageFiles = @(
-    "packages\ml\native\lightgbm\eta.toml",
-    "packages\ml\native\lightgbm\libs\$ArchDir\eta_lightgbm.dll",
-    "packages\db\native\duckdb\eta.toml",
-    "packages\db\native\duckdb\libs\$ArchDir\eta_duckdb.dll",
-    "packages\net\native\http\eta.toml",
-    "packages\net\native\http\libs\$ArchDir\eta_http.dll"
-)
-foreach ($file in $requiredPackageFiles) {
-    $path = Join-Path $Prefix $file
-    if (-not (Test-Path $path)) {
-        throw "Missing required native sidecar package file after install: $path"
     }
 }
 
@@ -800,7 +595,7 @@ if (Test-Path $DemoSrc) {
 # copied next to them).  Drop any include/, lib/, share/ trees that
 # third-party dependencies may have installed despite EXCLUDE_FROM_ALL.
 Write-Host "  Pruning non-essential install directories..."
-$keepNames = @('bin','editors','stdlib','packages','cookbook','demo')
+$keepNames = @('bin','editors','stdlib','cookbook','demo')
 Get-ChildItem -LiteralPath $Prefix -Directory | Where-Object { $keepNames -notcontains $_.Name } | ForEach-Object {
     Write-Host "    - removing $($_.Name)\"
     Remove-Item -LiteralPath $_.FullName -Recurse -Force

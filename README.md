@@ -23,7 +23,7 @@
 Eta combines a Scheme-like VM with first-class reasoning and systems features:
 
 - **Symbolic, logic, and CLP programming** — unification, backtracking, and constraint solvers live in the standard runtime.
-- **Differentiable and ML workflows** — reverse-mode AAD plus optional libtorch, LightGBM, and Eigen integrations.
+- **Differentiable and ML workflows** — reverse-mode AAD plus libtorch and Eigen integrations.
 - **Causal inference** — DAG/ADMG utilities, do-calculus, identification, estimation, counterfactuals, and transportability.
 - **Erlang-style actors with supervision** — the concurrency layer that holds Eta apps together: supervisors with one-for-one, one-for-all and rest-for-one restart strategies and restart limits, `gen_server`-style behaviours, links, monitors and exit signals, over PID-addressed actors with VM-owned mailboxes, selective receive, process registration, and distributed node links over NNG.
 
@@ -96,6 +96,10 @@ eta add <pkg>                   # add a dependency
 eta tree                        # show the resolved dependency graph
 eta prof run / report / view    # profiling sub-commands
 ```
+
+Native packages such as DuckDB, LightGBM and an HTTP client live in
+[eta-packages](https://github.com/lewismj/eta-packages); add them to a
+project as git dependencies (see [Packages](docs/guide/packages.md)).
 
 The full release bundle also ships the lower-level tools for direct use or editor integration:
 

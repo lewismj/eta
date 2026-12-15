@@ -386,11 +386,6 @@ struct ActorPiRun {
         parts.push_back(stdlib_path.string());
     }
 
-    const auto packages = repo_root / "packages";
-    if (fs::exists(packages, ec) && fs::is_directory(packages, ec)) {
-        parts.push_back(packages.string());
-    }
-
     return join_module_path(std::move(parts));
 }
 

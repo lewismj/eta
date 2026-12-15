@@ -77,17 +77,19 @@ To install into a custom prefix:
 ```
 
 > [!TIP]
-> To ensure both stdlib modules and bundled packages resolve in terminals,
-> VS Code, and debugging sessions, set `ETA_MODULE_PATH` to include both roots.
-> On Windows, for example:
-> `C:\tmp\eta-v0.0.4-win-x64\stdlib;C:\tmp\eta-v0.0.4-win-x64\packages`
+> To make stdlib modules resolve in terminals, VS Code, and debugging
+> sessions, set `ETA_MODULE_PATH` to the bundle's `stdlib` folder (the
+> installer does this). On Windows, for example:
+> `C:\tmp\eta-v0.4.0-win-x64\stdlib`. Packages such as DuckDB, LightGBM
+> and HTTP are not in the bundle: add them to a project as dependencies from
+> [eta-packages](https://github.com/lewismj/eta-packages).
 
 > [!TIP]
 > VS Code setup from a release bundle:
 > 1. Keep `code` on your `PATH` before running the installer, or install manually with:
 >    `code --install-extension .\editors\eta-lang-<version>.vsix --force`
 > 2. Set `eta.lsp.serverPath` / `eta.dap.executablePath` to the bundle's `bin/`.
-> 3. Set `eta.modulePath` to include both `stdlib` and `packages`.
+> 3. Set `eta.modulePath` to the bundle's `stdlib` folder.
 
 > [!NOTE]
 > Always use `install.cmd` rather than calling `install.ps1`
@@ -320,7 +322,7 @@ export ETA_MODULE_PATH=./packages
 etai app.eta
 ```
 
-With this setup, imports like `(import db.duckdb)` resolve from package roots under `./packages` without adding each package `src/` path manually.
+With this setup, a module of any package under `./packages`, such as `(import acme.widgets)` from `./packages/acme/widgets/src/acme/widgets.eta`, resolves without adding each package `src/` path manually.
 
 ### Import Clause Variants
 

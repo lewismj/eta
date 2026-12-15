@@ -28,9 +28,7 @@ directory ahead of `src/`, so `cluster` loads as optimised `.etac`. The
 stdlib in the bundle is precompiled too. `eta run` always loads the entry
 file itself from source, so `launcher.eta` is just a one-line shim.
 
-In the image the workspace lives at `/opt/eta/docker/cluster`, the same
-place relative to `packages/` as `docker/cluster` in the repo, so its
-relative dependency on eta-http resolves in both (see Native sidecars).
+In the image the workspace lives at `/opt/eta/docker/cluster`.
 
 The image also hashes its code into `/opt/eta/docker/cluster/FINGERPRINT`
 and passes it in the node handshake, so nodes from different builds refuse
@@ -82,38 +80,36 @@ any change: every node must run the same code.
 
 ## Native sidecars
 
-The image carries every sidecar in the bundle, and each actor VM (so each
-pool worker) binds them again.
+The stdlib sidecars come with the bundle. DuckDB, LightGBM and HTTP come
+from [eta-packages](https://github.com/lewismj/eta-packages): the cluster
+package lists them as git dependencies, pinned to their release tags, and
+`eta build` in the image clones each one and downloads its prebuilt Linux
+sidecar (so the image installs `git` and `curl`). Each actor VM, so each
+pool worker, binds every sidecar again.
 
-| Sidecar | Module | Loads |
+| Sidecar | Module | Comes from |
 |---|---|---|
-| torch (libtorch CPU in `/opt/eta/lib`) | `std.torch` | at startup |
-| stats, log, nng, ui | `std.stats`, `std.log`, `std.net`, `std.ui` | at startup |
-| LightGBM | `ml.lightgbm` | on first call, no dependency needed |
-| DuckDB | `db.duckdb` | on first call, no dependency needed |
-| HTTP (libcurl) | `net.http` | at startup (listed as a dependency, see below) |
+| torch (libtorch CPU in `/opt/eta/lib`) | `std.torch` | the bundle |
+| stats, log, nng, ui | `std.stats`, `std.log`, `std.net`, `std.ui` | the bundle |
+| LightGBM | `ml.lightgbm` | eta-packages `lightgbm-v0.2.0` |
+| DuckDB | `db.duckdb` | eta-packages `duckdb-v0.2.0` |
+| HTTP (libcurl) | `net.http` | eta-packages `http-v0.2.0` |
 
-The build fails if any sidecar is missing from the bundle, or if any binary
-or `.so` has an unresolved shared library. It then runs
+```toml
+[dependencies]
+eta-duckdb = { git = "https://github.com/lewismj/eta-packages", tag = "duckdb-v0.2.0", subdir = "db/duckdb" }
+eta-lightgbm = { git = "https://github.com/lewismj/eta-packages", tag = "lightgbm-v0.2.0", subdir = "ml/lightgbm" }
+eta-http = { git = "https://github.com/lewismj/eta-packages", tag = "http-v0.2.0", subdir = "net/http" }
+```
+
+The build fails if any stdlib sidecar is missing from the bundle, or if any
+binary or `.so` in it has an unresolved shared library. It then runs
 `eta-node selftest`, which calls each sidecar on the main thread and in a
 spawned actor. Skip that step with `--build-arg ETA_SELFTEST=0`, and run it
 by hand with `docker run --rm eta-actor:dev selftest`.
 
-`eta-http` declares no lazy primitives, so `packages/cluster/eta.toml`
-lists it as a dependency, which makes `net.http` importable everywhere in
-the cluster code:
-
-```toml
-eta-http = { path = "../../../../packages/net/native/http" }
-```
-
-The path resolves to the repo's `packages/net/native/http` on your machine
-and to the bundle's `/opt/eta/packages/net/native/http` in the image. The
-bundle includes eta-http: every release build builds it.
-
-To run the workspace on Windows outside Docker, the repo copy needs its
-sidecar staged first (`scripts\build_packages.ps1`). Otherwise
-`packages/net/native/http/libs/amd64/` is empty and eta-http fails to load.
+To run the workspace outside Docker, run `eta build --workspace` in
+`docker/cluster` first; it fetches the same dependencies.
 
 ## Other machines
 

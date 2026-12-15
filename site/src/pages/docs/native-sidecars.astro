@@ -1,7 +1,7 @@
 ---
 import DocsLayout from "../../layouts/DocsLayout.astro";
 ---
-<DocsLayout title="Native Sidecars" sourceFile="packages/ml/native/lightgbm">
+<DocsLayout title="Native Sidecars" sourceFile="site/src/pages/docs/native-sidecars.astro">
 
   <h1>Native Sidecars</h1>
 
@@ -13,10 +13,18 @@ import DocsLayout from "../../layouts/DocsLayout.astro";
   </p>
 
   <p>
+    From Eta 0.4.0 the only sidecars in the Eta repository are the stdlib's own
+    (<code>stdlib/native</code>: log, stats, torch, nng, ui). Every other native package
+    lives in <a href="https://github.com/lewismj/eta-packages">eta-packages</a>, builds
+    against an installed Eta release plus the <strong>Eta SDK</strong>, and is released on
+    its own tag with prebuilt sidecars that <code>eta build</code> downloads.
+  </p>
+
+  <p>
     This page walks through building one end-to-end, using the
-    <a href="https://github.com/lewismj/eta/tree/main/packages/ml/native/lightgbm">
+    <a href="https://github.com/lewismj/eta-packages/tree/main/ml/lightgbm">
       <code>eta-lightgbm</code>
-    </a> package as a concrete example.
+    </a> package from eta-packages as a concrete example.
   </p>
 
   <hr />
@@ -37,9 +45,9 @@ import DocsLayout from "../../layouts/DocsLayout.astro";
 
   <h2 id="package-layout">Package layout</h2>
 
-  <p>A sidecar package lives entirely outside the core CMake tree. The LightGBM package lives at:</p>
+  <p>A sidecar package lives entirely outside Eta's own build. The LightGBM package is <code>ml/lightgbm/</code> in eta-packages:</p>
 
-  <pre><code>packages/ml/native/lightgbm/
+  <pre><code>ml/lightgbm/
   eta.toml                        # package manifest + native metadata
   CMakeLists.txt                  # standalone sidecar build
   cmake/
@@ -73,37 +81,35 @@ import DocsLayout from "../../layouts/DocsLayout.astro";
 
   <pre><code>[package]
 name    = "eta-lightgbm"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT"
 
 [compatibility]
-eta = "&gt;=0.6, &lt;0.8"
+eta = "&gt;=0.4.0, &lt;0.5"
 
 [native]
 kind  = "sidecar"
 abi   = "eta-native-v1"
 id    = "eta.lgbm.sidecar"
 entry = "eta_register_lgbm_extension_v1"
+# Optional: declared primitives make the sidecar load on first call.
+primitives = [
+  "lgbm/train!/2",
+  "lgbm/predict/1+",
+  # ...
+]
 
 [[native.targets]]
 triple   = "x86_64-pc-windows-msvc"
-artifact = "native/windows-x64/eta_lightgbm.dll"
-sha256   = "0000..."
+artifact = "libs/amd64/eta_lightgbm.dll"
+sha256   = "d624..."
+url      = "https://github.com/lewismj/eta-packages/releases/download/lightgbm-v0.2.0/eta_lightgbm-x86_64-pc-windows-msvc.dll"
 
 [[native.targets]]
 triple   = "x86_64-unknown-linux-gnu"
-artifact = "native/linux-x64/libeta_lightgbm.so"
-sha256   = "0000..."
-
-[[native.targets]]
-triple   = "x86_64-apple-darwin"
-artifact = "native/macos-x64/libeta_lightgbm.dylib"
-sha256   = "0000..."
-
-[[native.targets]]
-triple   = "aarch64-apple-darwin"
-artifact = "native/macos-arm64/libeta_lightgbm.dylib"
-sha256   = "0000..."</code></pre>
+artifact = "libs/amd64/libeta_lightgbm.so"
+sha256   = "6f4b..."
+url      = "https://github.com/lewismj/eta-packages/releases/download/lightgbm-v0.2.0/libeta_lightgbm-x86_64-unknown-linux-gnu.so"</code></pre>
 
   <p>Key fields:</p>
   <ul>
@@ -111,32 +117,32 @@ sha256   = "0000..."</code></pre>
     <li><code>abi = "eta-native-v1"</code> — the ABI version this sidecar targets.</li>
     <li><code>id</code> — a unique dotted identifier embedded in the artifact and checked at load time.</li>
     <li><code>entry</code> — the exported C symbol the runtime calls on first load.</li>
-    <li><code>sha256</code> — filled in after each platform build using <code>sha256sum</code> or <code>Get-FileHash</code>.</li>
+    <li><code>sha256</code> — written by the package build after each link (eta-packages' <code>release-package</code> script sets the released value).</li>
+    <li><code>url</code> — where <code>eta build</code> downloads the prebuilt sidecar when the package, fetched from git, does not contain it; checked against <code>sha256</code>.</li>
   </ul>
 
   <hr />
 
-  <h2 id="step-2-cmake">Step 2 — Standalone CMake build</h2>
+  <h2 id="step-2-cmake">Step 2 — CMake build against the Eta SDK</h2>
 
   <p>
-    The package has its own <code>CMakeLists.txt</code> that builds the sidecar as a MODULE
-    library and optionally fetches the upstream dependency via <code>FetchContent</code>:
+    A sidecar includes Eta's headers and links its runtime, <code>eta_core</code>. Each Eta
+    release ships them as the Eta SDK (<code>eta-sdk-&lt;version&gt;-&lt;platform&gt;</code>):
+    unpack it into the Eta install, then <code>find_package(Eta)</code> gives the
+    <code>Eta::core</code> target. The package builds its sidecar as a MODULE library:
   </p>
 
   <pre><code>cmake_minimum_required(VERSION 3.28)
 project(eta_lightgbm LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 
-# Point at Eta core headers — no CMake target dependency on core build system.
-get_filename_component(ETA_REPO_ROOT_DIR "$&#123;CMAKE_CURRENT_LIST_DIR&#125;/../../../.." ABSOLUTE)
-set(ETA_CORE_SRC_DIR "$&#123;ETA_REPO_ROOT_DIR&#125;/eta/core/src")
+# The Eta SDK: -DCMAKE_PREFIX_PATH=&lt;eta install&gt;. It only matches its own
+# minor release (0.4.x), as the sidecar does at run time.
+find_package(Eta 0.4 REQUIRED)
 
-option(ETA_LIGHTGBM_FETCH_UPSTREAM "Fetch pinned LightGBM upstream." OFF)
-
-if(ETA_LIGHTGBM_FETCH_UPSTREAM)
-    include(cmake/FetchLightGBM.cmake)
-    eta_lightgbm_fetch()
-endif()
+# LightGBM is built from pinned upstream sources and linked in statically.
+include(cmake/FetchLightGBM.cmake)
+eta_lightgbm_fetch()
 
 add_library(eta_lightgbm MODULE
     src/eta/lightgbm/lightgbm_extension.cpp
@@ -145,14 +151,19 @@ add_library(eta_lightgbm MODULE
 )
 target_compile_definitions(eta_lightgbm PRIVATE ETA_NATIVE_EXPORT_SYMBOLS=1)
 target_include_directories(eta_lightgbm PRIVATE
-    $&#123;ETA_CORE_SRC_DIR&#125;
     $&#123;ETA_LIGHTGBM_INCLUDE_DIR&#125;
     $&#123;CMAKE_CURRENT_SOURCE_DIR&#125;/src
 )
-target_link_libraries(eta_lightgbm PRIVATE $&#123;ETA_LIGHTGBM_LIBRARY_TARGET&#125;)</code></pre>
+target_link_libraries(eta_lightgbm PRIVATE Eta::core _lightgbm)</code></pre>
 
   <p>
-    The optional fetch helper (<code>cmake/FetchLightGBM.cmake</code>) pins a specific upstream
+    <code>EtaConfig.cmake</code> also sets <code>ETA_EXECUTABLE</code>, <code>ETAI_EXECUTABLE</code>,
+    <code>ETA_STDLIB_DIR</code> and <code>ETA_HOST_TRIPLE</code>, which the package's Eta smoke
+    tests use.
+  </p>
+
+  <p>
+    The fetch helper (<code>cmake/FetchLightGBM.cmake</code>) pins a specific upstream
     tag and sets <code>BUILD_CLI=OFF</code>, <code>BUILD_STATIC_LIB=ON</code>, etc., so the
     dependency is always reproducible:
   </p>
@@ -170,14 +181,13 @@ function(eta_lightgbm_fetch)
     set(ETA_LIGHTGBM_SOURCE_DIR "$&#123;lightgbm_SOURCE_DIR&#125;" PARENT_SCOPE)
 endfunction()</code></pre>
 
-  <p>To build on Windows (from the repo root):</p>
+  <p>To build on Windows, from the eta-packages folder, against an Eta install with the SDK:</p>
 
-  <pre><code>cmake -S packages/ml/native/lightgbm -B out/lightgbm-msvc `
-  -DETA_LIGHTGBM_FETCH_UPSTREAM=ON `
-  -DETA_ETAI_EXECUTABLE="C:/path/to/etai.exe" `
-  -DETA_STDLIB_DIR="C:/path/to/eta/stdlib"
-cmake --build out/lightgbm-msvc --config Release
-ctest --test-dir out/lightgbm-msvc --output-on-failure</code></pre>
+  <pre><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_PREFIX_PATH=C:/eta `
+  -DETA_PACKAGES_DUCKDB=OFF -DETA_PACKAGES_HTTP=OFF
+cmake --build build
+ctest --test-dir build --output-on-failure</code></pre>
 
   <hr />
 
@@ -335,3 +345,33 @@ BoosterModel* get_booster(LispVal v) &#123;
                (append (list row-count feature-count)
                        labels
                        (apply append features)))))
+
+    ;; booster-create, train!, predict, save, load, eval, num-trees and
+    ;; feature-importance wrap their lgbm/* primitives the same way.
+    ))</code></pre>
+
+  <p>
+    The full module is <a href="https://github.com/lewismj/eta-packages/blob/main/ml/lightgbm/src/ml/lightgbm.eta"><code>ml/lightgbm/src/ml/lightgbm.eta</code></a>.
+  </p>
+
+  <hr />
+
+  <h2 id="step-6-release">Step 6 — Publish and use it</h2>
+
+  <p>
+    eta-packages releases each package on its own tag (<code>lightgbm-v0.2.0</code>), with
+    one sidecar per platform attached to the GitHub release at the manifest's <code>url</code>s
+    (its <code>scripts/release-package</code> does the build, test and staging). A project
+    then depends on the tag:
+  </p>
+
+  <pre><code>[dependencies]
+eta-lightgbm = &#123; git = "https://github.com/lewismj/eta-packages", tag = "lightgbm-v0.2.0", subdir = "ml/lightgbm" &#125;</code></pre>
+
+  <p>
+    <code>eta build</code> clones the repository at that tag, pins the commit in
+    <code>eta.lock</code>, and downloads the sidecar for the host, checking its
+    <code>sha256</code>. See the <a href="../guide/packages/">packages guide</a>.
+  </p>
+
+</DocsLayout>

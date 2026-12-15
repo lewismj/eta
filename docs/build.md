@@ -122,6 +122,7 @@ eta-v0.0.2-<platform>/
       logic.eta  clp.eta  clpb.eta  clpr.eta  causal.eta
       db.eta  fact_table.eta  freeze.eta  net.eta  stats.eta
       supervisor.eta  torch.eta
+    native/                 # stdlib sidecars: log, stats, torch, nng, ui
   cookbook/
     hello.eta  basics.eta  functions.eta  higher-order.eta  ...
   editors/
@@ -154,31 +155,24 @@ export ETA_MODULE_PATH=./stdlib
 ./build/eta/tools/interpreter/etai cookbook/basics/hello.eta
 ```
 
-## Building Sidecar Packages
+## Building Native Packages
 
-The native sidecar packages (`eta-lightgbm`, `eta-duckdb`, `eta-http`) are
-part of the core build: every `cmake --build` builds them, with their unit
-and Eta smoke tests (run by `ctest`), and records each library's SHA-256 in
-its `eta.toml`. There are no switches to leave any of them out. To rebuild
-one after changing it:
-
-```powershell
-cmake --build build-release --target eta_lightgbm   # or eta_duckdb, eta_http
-```
-
-The package scripts compile the Eta sources of every non-stdlib package
-(`.etac`):
+Eta's own build includes only the stdlib sidecars (`stdlib/native`: log,
+stats, torch, nng, ui). The other native packages (DuckDB, LightGBM, HTTP)
+live in [eta-packages](https://github.com/lewismj/eta-packages) and build
+against an installed Eta release plus the **Eta SDK** (`eta_core`, its
+headers and `EtaConfig.cmake`):
 
 ```powershell
-.\scripts\build_packages.ps1
+cmake --install build-release --prefix C:\eta-dev
+cmake --install build-release --prefix C:\eta-dev --component eta_sdk
 ```
 
-```bash
-./scripts/build_packages.sh
-```
+A package then finds it with `find_package(Eta 0.4 REQUIRED)` and links
+`Eta::core`; see [Packages](guide/packages.md#building-a-native-package-the-eta-sdk).
 
 If your shell has an inherited `ETA_MODULE_PATH` from another install, clear it
-before package builds to avoid stale-module resolution:
+before building to avoid stale-module resolution:
 
 ```powershell
 Remove-Item Env:ETA_MODULE_PATH -ErrorAction SilentlyContinue
@@ -313,8 +307,9 @@ scripts\build-release.cmd -Version v0.1.6
 scripts\upload-release.cmd v0.1.6
 ```
 
-`build-release` writes `dist\eta-<tag>-win-x64.zip` (and, run on Linux or
-WSL, `scripts/build-release.sh` writes `dist/eta-<tag>-linux-x86_64.tar.gz`).
+`build-release` writes `dist\eta-<tag>-win-x64.zip` and the Eta SDK,
+`dist\eta-sdk-<tag>-win-x64.zip` (and, run on Linux or WSL,
+`scripts/build-release.sh` writes the `linux-x86_64.tar.gz` pair).
 `upload-release` then does the rest: it tags the current HEAD if the tag does
 not exist yet (the working tree must be clean, so the tag is what was built),
 pushes the tag, and uploads whichever of the two bundles exist, to the

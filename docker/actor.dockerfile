@@ -18,14 +18,15 @@ ARG ETA_SELFTEST=1
 
 # System libraries the binaries and sidecars link against: OpenMP (LightGBM,
 # torch), OpenSSL and zlib (libcurl in eta-http), libuuid, CA roots for HTTPS
-# (eta-http, DuckDB). libtorch itself ships in the bundle's lib/.
+# (eta-http, DuckDB). libtorch itself ships in the bundle's lib/. git and curl
+# are for `eta build`, which fetches the eta-packages dependencies.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates libgomp1 libssl3t64 libuuid1 zlib1g \
+      ca-certificates curl git libgomp1 libssl3t64 libuuid1 zlib1g \
  && rm -rf /var/lib/apt/lists/*
 
 # Eta runtime: bin/ (eta, etai, etac, ...), lib/ (libtorch), stdlib/
-# (precompiled .etac), packages/ (stdlib sidecars and LightGBM, DuckDB, HTTP).
+# (precompiled .etac, and the stdlib sidecars in stdlib/native/).
 COPY ${ETA_BUNDLE} /tmp/eta.tar.gz
 RUN mkdir -p /opt/eta \
  && tar -xzf /tmp/eta.tar.gz -C /opt/eta --strip-components=1 \
@@ -33,7 +34,7 @@ RUN mkdir -p /opt/eta \
 
 ENV PATH=/opt/eta/bin:$PATH \
     LD_LIBRARY_PATH=/opt/eta/lib \
-    ETA_MODULE_PATH=/opt/eta/stdlib:/opt/eta/packages
+    ETA_MODULE_PATH=/opt/eta/stdlib
 
 # Fail the build unless the bundle has every sidecar and every binary and
 # shared library resolves its dependencies (a missing system library shows
@@ -44,23 +45,18 @@ RUN set -e; cd /opt/eta; missing=""; \
       stdlib/native/nng/native/linux-x64/libeta_nng.so \
       stdlib/native/stats/native/linux-x64/libeta_stats.so \
       stdlib/native/torch/native/linux-x64/libeta_torch.so \
-      stdlib/native/ui/native/linux-x64/libeta_ui.so \
-      packages/ml/native/lightgbm/libs/amd64/libeta_lightgbm.so \
-      packages/db/native/duckdb/libs/amd64/libeta_duckdb.so \
-      packages/net/native/http/libs/amd64/libeta_http.so; \
+      stdlib/native/ui/native/linux-x64/libeta_ui.so; \
     do [ -f "$f" ] || missing="$missing\n  $f"; done; \
     if [ -n "$missing" ]; then \
-      printf "bundle is missing sidecars:$missing\nbuild it with ETA_INCLUDE_HTTP=1 ./scripts/build-release.sh\n" >&2; exit 1; \
+      printf "bundle is missing sidecars:$missing\n" >&2; exit 1; \
     fi; \
-    [ -f packages/net/native/http/eta.toml ] || { echo "bundle lacks packages/net/native/http/eta.toml" >&2; exit 1; }; \
-    unresolved="$(find bin lib packages -type f \( -path 'bin/*' -o -name '*.so' -o -name '*.so.*' \) \
+    unresolved="$(find bin lib stdlib -type f \( -path 'bin/*' -o -name '*.so' -o -name '*.so.*' \) \
       | while read -r f; do ldd "$f" 2>/dev/null | grep 'not found' | sed "s|^|$f: |"; done)"; \
     if [ -n "$unresolved" ]; then printf 'unresolved shared libraries:\n%s\n' "$unresolved" >&2; exit 1; fi; \
     eta --version
 
-# The actor code: an Eta workspace, placed at /opt/eta/docker/cluster so it
-# sits where it does in the repo relative to packages/. Its relative path
-# dependency on eta-http then resolves to the bundle's /opt/eta/packages.
+# The actor code: an Eta workspace. Its eta-packages dependencies (DuckDB,
+# LightGBM, HTTP) are fetched by `eta build` below.
 ENV ETA_APP=/opt/eta/docker/cluster
 
 RUN useradd --system --create-home --home-dir /home/eta --shell /usr/sbin/nologin eta \

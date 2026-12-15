@@ -581,19 +581,19 @@ BOOST_AUTO_TEST_CASE(from_args_or_env_without_explicit_paths_resolves_cwd_module
 
 BOOST_AUTO_TEST_CASE(from_args_or_env_auto_entry_expands_top_level_package_collection) {
     TempDir d;
-    fs::create_directories(d.path / "packages" / "db" / "native" / "duckdb" / "src" / "db");
+    fs::create_directories(d.path / "packages" / "acme" / "native" / "widgets" / "src" / "acme");
 
-    d.create_file("packages/db/native/duckdb/eta.toml", R"toml(
+    d.create_file("packages/acme/native/widgets/eta.toml", R"toml(
 [package]
-name = "duckdb"
+name = "widgets"
 version = "0.1.0"
 license = "MIT"
 
 [compatibility]
 eta = ">=0.2"
 )toml");
-    const auto duckdb_module =
-        d.create_file("packages/db/native/duckdb/src/db/duckdb.eta", "(module db.duckdb)\n");
+    const auto widgets_module =
+        d.create_file("packages/acme/native/widgets/src/acme/widgets.eta", "(module acme.widgets)\n");
 
     EnvVarGuard guard("ETA_MODULE_PATH");
     const auto env_value = (d.path / "packages").string();
@@ -604,9 +604,9 @@ eta = ">=0.2"
 #endif
 
     auto r = ModulePathResolver::from_args_or_env_at("", d.path);
-    auto resolved = r.resolve("db.duckdb");
+    auto resolved = r.resolve("acme.widgets");
     BOOST_REQUIRE(resolved.has_value());
-    BOOST_TEST(*resolved == fs::weakly_canonical(duckdb_module));
+    BOOST_TEST(*resolved == fs::weakly_canonical(widgets_module));
 }
 
 BOOST_AUTO_TEST_CASE(stdlib_folder_with_bundled_native_packages_stays_a_module_folder) {

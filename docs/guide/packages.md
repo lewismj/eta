@@ -14,21 +14,38 @@ eta vendor
 eta clean --all
 ```
 
-## Repository build helper
+## Where the packages live
 
-For repo-local package rebuilds (everything under `packages/`), use:
+From 0.4.0, Eta is split across three repositories:
 
-```console
-scripts/build_packages.ps1    # Windows (PowerShell)
-scripts/build_packages.sh     # Linux/macOS
+| Repository | What it holds |
+|---|---|
+| [eta](https://github.com/lewismj/eta) | The language, its tools, the stdlib (with its own sidecars: log, stats, torch, nng, ui), the cookbook, and the Eta SDK for building native packages. |
+| [eta-packages](https://github.com/lewismj/eta-packages) | Native packages, each released on its own tag with prebuilt sidecars: `eta-duckdb` (`db.duckdb`), `eta-lightgbm` (`ml.lightgbm`), `eta-http` (`net.http`). |
+| eta-workbench | Showcase applications (Causal Lab, Portfolio Lab), built on released Eta and released packages. |
+
+The Eta release bundle no longer contains DuckDB, LightGBM or HTTP. A
+project that uses them adds them as git dependencies, pinned to a release
+tag:
+
+```toml
+[dependencies]
+eta-duckdb   = { git = "https://github.com/lewismj/eta-packages", tag = "duckdb-v0.2.0",   subdir = "db/duckdb" }
+eta-lightgbm = { git = "https://github.com/lewismj/eta-packages", tag = "lightgbm-v0.2.0", subdir = "ml/lightgbm" }
+eta-http     = { git = "https://github.com/lewismj/eta-packages", tag = "http-v0.2.0",     subdir = "net/http" }
 ```
 
-These helpers:
+or, from the project folder:
 
-- run `eta build --manifest-path` for each non-stdlib package to produce `.etac`.
+```console
+eta add eta-duckdb --git https://github.com/lewismj/eta-packages --tag duckdb-v0.2.0 --subdir db/duckdb
+```
 
-The native sidecar packages themselves are built (and tested) by the main
-CMake build, which also updates their host `sha256` entries.
+`eta build` clones the repository at that tag (once, into the cache), pins
+the commit in `eta.lock`, and downloads the package's prebuilt sidecar for
+this machine (see [Prebuilt sidecars](#prebuilt-sidecars)). It needs `git`
+and `curl` on the `PATH`. `eta vendor` then copies everything into the
+project, so later builds work offline.
 
 ## Workspace selection flags
 
@@ -69,7 +86,7 @@ Every package states which Eta releases it works with:
 
 ```toml
 [compatibility]
-eta = ">=0.3, <0.4"
+eta = ">=0.4, <0.5"
 ```
 
 `eta run`, `test`, `build`, `bench` and the dependency commands refuse a
@@ -108,8 +125,8 @@ several packages:
 
 ```toml
 [dependencies]
-eta-duckdb = { git = "https://github.com/lewismj/eta-packages", tag = "duckdb-v0.2.0", subdir = "duckdb" }
-eta-http   = { git = "https://github.com/lewismj/eta-packages", branch = "main", subdir = "http" }
+eta-duckdb = { git = "https://github.com/lewismj/eta-packages", tag = "duckdb-v0.2.0", subdir = "db/duckdb" }
+eta-http   = { git = "https://github.com/lewismj/eta-packages", branch = "main", subdir = "net/http" }
 ```
 
 - A tag or branch is resolved to a commit with `git ls-remote` the first
@@ -210,11 +227,14 @@ copy of a package found wins:
 
 1. the project's locked dependencies (`eta.lock`);
 2. packages on the module path;
-3. the packages installed with Eta (`<install>/packages/**`). These are
-   available to every program, project or not, with no dependency declared;
-   `eta run` and `eta test` also put their `src/` folders on a project's
-   module path, after the project's own packages, so `(import db.duckdb)`
-   works anywhere.
+3. packages placed in the Eta install's `packages/` folder
+   (`<install>/packages/**`). These are available to every program, project
+   or not, with no dependency declared; `eta run` and `eta test` also put
+   their `src/` folders on a project's module path, after the project's own
+   packages. Eta itself ships nothing there from 0.4.0 (before 0.4.0 it
+   shipped DuckDB, LightGBM and HTTP there); a site install may add its own.
+   A `packages/` folder left by an older install holds builds for that older
+   Eta: delete it (the installers warn about it).
 
 A package's primitives are never builtins: wherever the package is found,
 they get extension slots, after the builtins, in the order the program finds

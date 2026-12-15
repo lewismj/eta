@@ -236,8 +236,8 @@ struct ModulePathSidecarFixture {
     ModulePathSidecarFixture fixture;
     fixture.packages_root = temp.path / "packages";
 
-    const auto package_root = fixture.packages_root / "db" / "native" / "duckdb";
-    fixture.package_start_dir = package_root / "src" / "db";
+    const auto package_root = fixture.packages_root / "acme" / "native" / "widgets";
+    fixture.package_start_dir = package_root / "src" / "acme";
     fs::create_directories(fixture.package_start_dir);
 
     const auto native_dir = package_root / "native";
@@ -257,7 +257,7 @@ struct ModulePathSidecarFixture {
             std::ios::out | std::ios::binary | std::ios::trunc);
         BOOST_REQUIRE(out.is_open());
         out << "[package]\n"
-            << "name = \"eta-duckdb\"\n"
+            << "name = \"acme-widgets\"\n"
             << "version = \"0.1.0\"\n"
             << "license = \"MIT\"\n\n"
             << "[compatibility]\n"
@@ -275,10 +275,10 @@ struct ModulePathSidecarFixture {
 
     {
         std::ofstream out(
-            fixture.package_start_dir / "duckdb.eta",
+            fixture.package_start_dir / "widgets.eta",
             std::ios::out | std::ios::binary | std::ios::trunc);
         BOOST_REQUIRE(out.is_open());
-        out << "(module db.duckdb)\n";
+        out << "(module acme.widgets)\n";
     }
 
     return fixture;

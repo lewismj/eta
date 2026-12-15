@@ -7,8 +7,8 @@ license = "Apache-2.0"
 eta = ">=0.4, <0.5"
 
 [dependencies]
-# eta-http is the one sidecar that is not loaded on demand, so it is listed
-# here. The path is relative so it resolves both in the repo (repo root
-# packages/) and in the image, where this workspace sits at
-# /opt/eta/docker/cluster next to the bundle's /opt/eta/packages/.
-eta-http = { path = "../../../../packages/net/native/http" }
+# The native packages come from eta-packages, pinned to their release tags.
+# `eta build` clones each at its tag and downloads its prebuilt sidecar.
+eta-duckdb = { git = "https://github.com/lewismj/eta-packages", tag = "duckdb-v0.2.0", subdir = "db/duckdb" }
+eta-lightgbm = { git = "https://github.com/lewismj/eta-packages", tag = "lightgbm-v0.2.0", subdir = "ml/lightgbm" }
+eta-http = { git = "https://github.com/lewismj/eta-packages", tag = "http-v0.2.0", subdir = "net/http" }

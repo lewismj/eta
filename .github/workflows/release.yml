@@ -77,9 +77,6 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      - name: Build package artifacts
-        run: bash scripts/build_packages.sh --eta-exe "${{ github.workspace }}/build/eta/cli/eta"
-
       - name: Build VS Code extension
         run: |
           cd editors/vscode
@@ -102,23 +99,11 @@ jobs:
         run: |
           PREFIX=${{ github.workspace }}/dist/${{ env.BUNDLE }}
 
-          # Copy package tree so all package manifests, sources, and .eta build
-          # outputs are bundled (including non-stdlib packages).
-          mkdir -p "$PREFIX/packages"
-          cp -a "${{ github.workspace }}/packages/." "$PREFIX/packages/"
-          find "$PREFIX/packages" -type d \( -name __pycache__ -o -name .ipynb_checkpoints -o -name .git \) -prune -exec rm -rf {} +
-
-          # Install binaries, stdlib, and native sidecar artifacts into the
-          # prefix AFTER the cp -a so that cmake --install always wins and the
-          # built .so/.dylib files are never accidentally clobbered by the
-          # source-tree copy (which lacks them on a fresh git checkout).
+          # Install binaries, stdlib and the stdlib sidecars into the prefix.
           cmake --install build
 
-          # Validate required binaries, package manifests, and package builds.
-          bash scripts/check-unix-bundle.sh \
-            --prefix "$PREFIX" \
-            --source-packages-dir "${{ github.workspace }}/packages" \
-            --require-package-builds
+          # Validate required binaries, stdlib artifacts and sidecar manifests.
+          bash scripts/check-unix-bundle.sh --prefix "$PREFIX"
 
           # Keep kernel logos next to eta_jupyter for runtime --install.
           mkdir -p "$PREFIX/bin/resources"
@@ -192,13 +177,6 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
-      - name: Build package artifacts
-        shell: pwsh
-        run: |
-          & "${{ github.workspace }}\scripts\build_packages.ps1" `
-              -EtaExecutable "${{ github.workspace }}\build\eta\cli\Release\eta.exe"
-          if ($LASTEXITCODE -ne 0) { throw "build_packages.ps1 failed (exit $LASTEXITCODE)" }
-
       - name: Install
         run: cmake --install build --config Release
 
@@ -256,28 +234,13 @@ jobs:
         run: |
           $prefix = "${{ github.workspace }}\dist\${{ env.BUNDLE }}"
 
-          # Copy package tree so all package manifests, sources, and .eta build
-          # outputs are bundled (including non-stdlib packages).
-          $packagesSrc = "${{ github.workspace }}\packages"
-          $packagesDest = Join-Path $prefix "packages"
-          if (Test-Path $packagesSrc) {
-            New-Item -ItemType Directory -Force -Path $packagesDest | Out-Null
-            & robocopy $packagesSrc $packagesDest * `
-                /E /NFL /NDL /NJH /NJS /NP `
-                /XD __pycache__ .ipynb_checkpoints .git | Out-Null
-            if ($LASTEXITCODE -ge 8) { throw "robocopy failed copying packages (exit $LASTEXITCODE)" }
-            $global:LASTEXITCODE = 0
-          }
-
-          # Validate required binaries + package builds + hydrate/verify runtime DLLs.
+          # Validate required binaries + hydrate/verify runtime DLLs.
           # Logic lives in scripts/check-windows-bundle.ps1 so it can be
           # reproduced 1:1 locally against an existing install prefix.
           & "${{ github.workspace }}\scripts\check-windows-bundle.ps1" `
               -Prefix  $prefix `
               -VcpkgDir "${{ env.VCPKG_DIR }}" `
-              -DepsDir  "${{ github.workspace }}\build\_deps" `
-              -SourcePackagesDir "${{ github.workspace }}\packages" `
-              -RequirePackageBuilds
+              -DepsDir  "${{ github.workspace }}\build\_deps"
           if ($LASTEXITCODE -ne 0) { throw "check-windows-bundle.ps1 failed (exit $LASTEXITCODE)" }
 
           $binDir = Join-Path $prefix "bin"

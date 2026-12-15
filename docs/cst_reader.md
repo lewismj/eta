@@ -6,7 +6,6 @@ items, tokens/trivia, structural nodes, recovery, diagnostic adapters and the
 S-expression bridge. It is not installed as a public SDK. No CST operation
 executes macros, loads modules or discovers native sidecars.
 
-The authoritative contract is [the lint/format plan](plan/lint_formatter_plan.md).
 Internal APIs are [parse.h](../eta/core/src/eta/cst/parse.h),
 [source.h](../eta/core/src/eta/cst/source.h),
 [bridge_sexpr.h](../eta/core/src/eta/cst/bridge_sexpr.h) and

@@ -13,7 +13,6 @@
 # When called with a <prefix>, files are copied:
 #   <prefix>/bin/         ← eta, etac, etai, eta_test, eta_repl, eta_lsp, eta_dap, eta_jupyter
 #   <prefix>/stdlib/      ← std/*.eta and std/*.etac
-#   <prefix>/packages/    ← native sidecar package metadata/artifacts
 #   <prefix>/editors/     ← VS Code extension (optional)
 # ──────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -29,12 +28,9 @@ fi
 # ── If a target prefix was given, copy files there first ──────────────
 if [ -n "$TARGET" ]; then
     echo "▸ Copying files to ${TARGET}..."
-    mkdir -p "$TARGET/bin" "$TARGET/stdlib" "$TARGET/packages"
+    mkdir -p "$TARGET/bin" "$TARGET/stdlib"
     cp -f "$BUNDLE_DIR/bin/"*           "$TARGET/bin/"        2>/dev/null || true
     cp -Rf "$BUNDLE_DIR/stdlib/."       "$TARGET/stdlib/"     2>/dev/null || true
-    if [ -d "$BUNDLE_DIR/packages" ]; then
-        cp -Rf "$BUNDLE_DIR/packages/." "$TARGET/packages/"   2>/dev/null || true
-    fi
     if [ -d "$BUNDLE_DIR/lib" ]; then
         mkdir -p "$TARGET/lib"
         cp -rf "$BUNDLE_DIR/lib/"*      "$TARGET/lib/"        2>/dev/null || true
@@ -49,26 +45,23 @@ if [ -n "$TARGET" ]; then
         cp -rf "$BUNDLE_DIR/editors/"*  "$TARGET/editors/"    2>/dev/null || true
     fi
     chmod +x "$TARGET/bin/"* 2>/dev/null || true
+    # Eta before 0.4.0 bundled DuckDB, LightGBM and HTTP here. Those builds
+    # are for the old version, and an install still loads what is in it.
+    if [ -d "$TARGET/packages" ]; then
+        echo "warning: $TARGET/packages is left from an Eta install before 0.4.0." >&2
+        echo "         Delete it, and add DuckDB, LightGBM or HTTP to your projects as" >&2
+        echo "         dependencies from https://github.com/lewismj/eta-packages." >&2
+    fi
     BIN_DIR="$(cd "$TARGET/bin" && pwd)"
     STDLIB_DIR="$(cd "$TARGET/stdlib" && pwd)"
-    PACKAGES_DIR="$(cd "$TARGET/packages" && pwd)"
     EDITORS_DIR="$TARGET/editors"
 else
     BIN_DIR="${BUNDLE_DIR}/bin"
     STDLIB_DIR="${BUNDLE_DIR}/stdlib"
-    if [ -d "${BUNDLE_DIR}/packages" ]; then
-        PACKAGES_DIR="${BUNDLE_DIR}/packages"
-    else
-        PACKAGES_DIR=""
-    fi
     EDITORS_DIR="${BUNDLE_DIR}/editors"
 fi
 
-if [ -n "$PACKAGES_DIR" ] && [ -d "$PACKAGES_DIR" ]; then
-    MODULE_PATH="${STDLIB_DIR}:${PACKAGES_DIR}"
-else
-    MODULE_PATH="${STDLIB_DIR}"
-fi
+MODULE_PATH="${STDLIB_DIR}"
 
 # Resolve the VS Code extension. The build-release script produces a
 # versioned filename like `eta-lang-0.3.0.vsix`; older bundles used the
@@ -89,9 +82,6 @@ echo "╚═══════════════════════�
 echo
 echo "  bin     : ${BIN_DIR}"
 echo "  stdlib  : ${STDLIB_DIR}"
-if [ -n "$PACKAGES_DIR" ] && [ -d "$PACKAGES_DIR" ]; then
-    echo "  packages: ${PACKAGES_DIR}"
-fi
 echo
 
 # ── 1. Detect shell config ───────────────────────────────────────────

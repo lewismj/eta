@@ -7,8 +7,8 @@
 ;;; binds the sidecars again (pool workers are actors). Prints one line per
 ;;; check and `selftest: ok` or `selftest: FAILED`.
 ;;;
-;;; eta-http is not loaded on demand; the cluster package lists it as a
-;;; dependency, which is what makes net.http importable here.
+;;; ml.lightgbm, db.duckdb and net.http come from eta-packages, which the
+;;; cluster package lists as git dependencies.
 
 (module cluster.selftest
   (import std.core

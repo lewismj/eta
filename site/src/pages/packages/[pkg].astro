@@ -6,7 +6,8 @@ import "../../styles/global.css";
 import fs from "node:fs";
 import path from "node:path";
 
-// ── Glob every README.md under packages/ at build time ───────────────────────
+// ── Glob every README.md under stdlib/native/ at build time ──────────────────
+// (the other native packages are in the eta-packages repository).
 // Path is relative from this file: site/src/pages/packages/ → ../../../../ → repo root
 export async function getStaticPaths() {
   // helpers defined inline so they are available in the compiled getStaticPaths bundle
@@ -41,9 +42,9 @@ export async function getStaticPaths() {
   }
 
   const repoRoot = path.resolve(process.cwd(), "..");
-  const packagesDir = path.join(repoRoot, "packages");
+  const packagesDir = path.join(repoRoot, "stdlib", "native");
 
-  const readmeGlobs = import.meta.glob("../../../../packages/**/README.md");
+  const readmeGlobs = import.meta.glob("../../../../stdlib/native/**/README.md");
 
   const paths = [];
   for (const tomlPath of findTomls(packagesDir)) {
@@ -62,7 +63,7 @@ export async function getStaticPaths() {
     if (!importer) continue;
 
     const relPath = path.relative(repoRoot, pkgDir).replace(/\\/g, "/");
-    const isStdlib = relPath.startsWith("packages/stdlib");
+    const isStdlib = true;
 
     paths.push({
       params: { pkg: meta.name },

@@ -97,8 +97,9 @@ Eta now separates actor semantics from transport mechanics:
 - `std.net` remains the explicit NNG socket layer for transport-level
   patterns such as REQ/REP, PUB/SUB, SURVEYOR/RESPONDENT, and legacy
   socket-mailbox compatibility helpers.
-- `net.http` (from the `eta-http` sidecar package) uses libcurl for HTTP/HTTPS
-  client requests to external services.
+- `net.http`, from the `eta-http` package in
+  [eta-packages](https://github.com/lewismj/eta-packages), uses libcurl for
+  HTTP/HTTPS client requests to external services.
 
 The runtime keeps these concerns separate: local actor code communicates via
 PIDs and mailboxes, distributed actor nodes use NNG as their transport bridge,

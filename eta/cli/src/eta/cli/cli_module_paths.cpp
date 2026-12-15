@@ -82,10 +82,11 @@ void add_stdlib_from_ancestors(fs::path start,
 }
 
 /**
- * The source folders of the packages installed with Eta whose sidecars load
- * on first call (they declare `[native].primitives`), such as eta-duckdb.
- * The runtime reserves their primitives in every program, so their modules
- * (`db.duckdb`) are importable from any project without a dependency. They
+ * The source folders of packages placed in the install's `packages/` folder
+ * whose sidecars load on first call (they declare `[native].primitives`).
+ * Eta itself ships none there; a site install may add some. The runtime
+ * reserves their primitives in every program, so their modules are
+ * importable from any project without a dependency. They
  * come after the project's own packages, so a project that depends on its
  * own copy gets that copy.
  */

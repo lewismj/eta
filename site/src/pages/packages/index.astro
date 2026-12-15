@@ -11,7 +11,9 @@ const base = (import.meta.env.BASE_URL ?? "/").replace(/\/?$/, "/");
 // process.cwd() is the site/ directory during `astro build` / `astro dev`.
 // The repo root is one level up.
 const repoRoot = path.resolve(process.cwd(), "..");
-const packagesDir = path.join(repoRoot, "packages");
+// The stdlib's own sidecars live in stdlib/native. Every other native
+// package is in the eta-packages repository (listed below, not scanned).
+const packagesDir = path.join(repoRoot, "stdlib", "native");
 
 // ── TOML helpers (handles only the simple key = "value" patterns we need) ──
 function tomlField(src, key) {
@@ -95,7 +97,7 @@ function findTomls(dir, depth = 0) {
 const allPackages = findTomls(packagesDir).map((tomlPath) => {
   const pkgDir  = path.dirname(tomlPath);
   const relPath = path.relative(repoRoot, pkgDir).replace(/\\/g, "/");
-  const isStdlib = relPath.startsWith("packages/stdlib");
+  const isStdlib = true;
 
   const meta = parseMeta(fs.readFileSync(tomlPath, "utf8"));
 
@@ -119,8 +121,23 @@ const allPackages = findTomls(packagesDir).map((tomlPath) => {
   };
 });
 
-const stdlibPkgs    = allPackages.filter((p) =>  p.isStdlib);
-const communityPkgs = allPackages.filter((p) => !p.isStdlib);
+const stdlibPkgs = allPackages;
+
+// Packages from github.com/lewismj/eta-packages: one repository, each
+// package released on its own tag with prebuilt sidecars.
+const etaPackagesRepo = "https://github.com/lewismj/eta-packages";
+const etaPackages = [
+  { name: "eta-duckdb",   module: "db.duckdb",   tag: "duckdb-v0.2.0",   subdir: "db/duckdb",
+    description: "DuckDB: embedded OLAP SQL, with a fluent query DSL (db.duckdb.query); results as Eta rows." },
+  { name: "eta-lightgbm", module: "ml.lightgbm", tag: "lightgbm-v0.2.0", subdir: "ml/lightgbm",
+    description: "LightGBM gradient boosting: datasets, training, prediction, feature importance, model files." },
+  { name: "eta-http",     module: "net.http",    tag: "http-v0.2.0",     subdir: "net/http",
+    description: "HTTP/HTTPS client over libcurl: sessions, requests, streaming downloads, JSON helpers." },
+].map((p) => ({
+  ...p,
+  href: `${etaPackagesRepo}/tree/main/${p.subdir}`,
+  dependency: `${p.name} = { git = "${etaPackagesRepo}", tag = "${p.tag}", subdir = "${p.subdir}" }`,
+}));
 ---
 
 <BaseLayout title="Packages" description="Eta packages and native sidecar registry.">
@@ -156,21 +173,27 @@ const communityPkgs = allPackages.filter((p) => !p.isStdlib);
     </div>
   </section>
 
-  <!-- Community / external packages -->
+  <!-- Packages from the eta-packages repository -->
   <section class="section pkg-section">
-    <p class="section-label">Available packages</p>
+    <p class="section-label">eta-packages</p>
+    <p class="pkg-row__body">
+      From Eta 0.4.0 these are no longer in the Eta bundle. They live in
+      <a href={etaPackagesRepo}>eta-packages</a>; add one to a project's
+      <code>eta.toml</code> as a git dependency, and <code>eta build</code>
+      fetches it and its prebuilt sidecar. See the
+      <a href={`${base}docs/guide/packages/`}>packages guide</a>.
+    </p>
     <div class="pkg-list">
-      {communityPkgs.map((pkg) => (
+      {etaPackages.map((pkg) => (
         <a class="pkg-row" href={pkg.href}>
           <div class="pkg-row__head">
             <span class="pkg-row__name">{pkg.name}</span>
-            <span class="pkg-row__version">v{pkg.version}</span>
-            {pkg.module && <span class="pkg-row__module">{pkg.module}</span>}
-            <span class="pkg-row__kind">{pkg.kind}</span>
+            <span class="pkg-row__version">{pkg.tag}</span>
+            <span class="pkg-row__module">{pkg.module}</span>
+            <span class="pkg-row__kind">Native sidecar</span>
           </div>
-          {(pkg.description || pkg.title) && (
-            <p class="pkg-row__body">{pkg.description || pkg.title}</p>
-          )}
+          <p class="pkg-row__body">{pkg.description}</p>
+          <pre><code>{pkg.dependency}</code></pre>
         </a>
       ))}
     </div>

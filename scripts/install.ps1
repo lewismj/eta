@@ -16,7 +16,7 @@
     -ExecutionPolicy Bypass).
 
 .PARAMETER Prefix
-    Optional. Copy bin/, stdlib/, packages/, editors/ (and the SDK's
+    Optional. Copy bin/, stdlib/, editors/ (and the SDK's
     include/ and lib/, if unpacked into the bundle) to this directory and
     configure PATH to point there instead of the bundle location.
 
@@ -42,15 +42,10 @@ if ($Prefix) {
     Write-Host "> Copying files to $Prefix..."
     New-Item -ItemType Directory -Force -Path "$Prefix\bin"    | Out-Null
     New-Item -ItemType Directory -Force -Path "$Prefix\stdlib" | Out-Null
-    New-Item -ItemType Directory -Force -Path "$Prefix\packages" | Out-Null
 
     Copy-Item -Recurse -Force "$BundleDir\bin\*"    "$Prefix\bin\"
     Get-ChildItem -LiteralPath (Join-Path $BundleDir "stdlib") -Force |
         Copy-Item -Recurse -Force -Destination (Join-Path $Prefix "stdlib")
-    if (Test-Path "$BundleDir\packages") {
-        Get-ChildItem -LiteralPath (Join-Path $BundleDir "packages") -Force |
-            Copy-Item -Recurse -Force -Destination (Join-Path $Prefix "packages")
-    }
     if (Test-Path "$BundleDir\lib") {
         New-Item -ItemType Directory -Force -Path "$Prefix\lib" | Out-Null
         Copy-Item -Recurse -Force "$BundleDir\lib\*" "$Prefix\lib\"
@@ -65,19 +60,21 @@ if ($Prefix) {
         Copy-Item -Recurse -Force "$BundleDir\editors\*" "$Prefix\editors\"
     }
 
+    # Eta before 0.4.0 bundled DuckDB, LightGBM and HTTP here. Those builds
+    # are for the old version, and an install still loads what is in it.
+    if (Test-Path "$Prefix\packages") {
+        Write-Warning ("$Prefix\packages is left from an Eta install before 0.4.0. " +
+            "Delete it, and add DuckDB, LightGBM or HTTP to your projects as " +
+            "dependencies from https://github.com/lewismj/eta-packages.")
+    }
+
     $BinDir      = (Resolve-Path "$Prefix\bin").Path
     $StdlibDir   = (Resolve-Path "$Prefix\stdlib").Path
-    $PackagesDir = (Resolve-Path "$Prefix\packages").Path
     $EditorsDir  = "$Prefix\editors"
 } else {
     $BinDir      = Join-Path $BundleDir "bin"
     $StdlibDir   = Join-Path $BundleDir "stdlib"
-    $PackagesDir = Join-Path $BundleDir "packages"
     $EditorsDir  = Join-Path $BundleDir "editors"
-}
-
-if (-not (Test-Path $PackagesDir)) {
-    $PackagesDir = $null
 }
 
 # Resolve the VS Code extension. The build-release script produces a
@@ -103,9 +100,6 @@ Write-Host "+==============================================================+"
 Write-Host ""
 Write-Host "  bin     : $BinDir"
 Write-Host "  stdlib  : $StdlibDir"
-if ($PackagesDir) {
-    Write-Host "  packages: $PackagesDir"
-}
 Write-Host ""
 
 # -- 1. Add bin/ to user PATH, removing any stale Eta entries -----------------
@@ -137,11 +131,7 @@ if ($NewPath -ne $UserPath) {
 }
 
 # -- 2. Set ETA_MODULE_PATH ---------------------------------------------------
-$ModuleRoots = @($StdlibDir)
-if ($PackagesDir) {
-    $ModuleRoots += $PackagesDir
-}
-$DesiredModulePath = $ModuleRoots -join ';'
+$DesiredModulePath = $StdlibDir
 
 $CurrentModPath = [Environment]::GetEnvironmentVariable("ETA_MODULE_PATH", "User")
 if ($CurrentModPath -ne $DesiredModulePath) {

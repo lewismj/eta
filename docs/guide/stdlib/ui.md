@@ -111,7 +111,7 @@ original row), `'title`, `'height`.
 ## Tables from data
 
 `(ui:data-table source . props)` renders data directly: a **fact table**, a
-list of **association-list rows** (what `duckdb:query` returns) or a list of
+list of **association-list rows** (what `duckdb:query` from the eta-duckdb package returns) or a list of
 **hash maps**. Columns and number formats are inferred (all integers: `"int"`,
 all numbers: `"num"`, otherwise text). Props: `'columns` (names to show, in
 order), `'labels` and `'formats` (alists from column name), `'key`,

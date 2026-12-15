@@ -114,34 +114,6 @@ cmake --install "$BUILD_DIR"
 echo "  Running bundle checker..."
 bash "${PROJECT_ROOT}/scripts/check-unix-bundle.sh" --prefix "$PREFIX"
 
-# Copy source package trees into the bundle so package manifests/modules are
-# available out of the box (not only stdlib-native metadata from install()).
-if [ -d "${PROJECT_ROOT}/packages" ]; then
-    echo "  Copying packages/ tree..."
-    mkdir -p "${PREFIX}/packages"
-    cp -a "${PROJECT_ROOT}/packages/." "${PREFIX}/packages/"
-    find "${PREFIX}/packages" -type d \( -name __pycache__ -o -name .ipynb_checkpoints -o -name .git \) -prune -exec rm -rf {} +
-fi
-
-# Verify the native sidecar packages (LightGBM, DuckDB, HTTP): each manifest
-# and its library for this host.
-echo "  Verifying native sidecar packages..."
-case "$(uname -s):$(uname -m)" in
-    Linux:aarch64|Linux:arm64)   arch_dir=arm64; lib_ext=so ;;
-    Darwin:arm64|Darwin:aarch64) arch_dir=arm64; lib_ext=dylib ;;
-    Darwin:x86_64)               arch_dir=amd64; lib_ext=dylib ;;
-    *)                           arch_dir=amd64; lib_ext=so ;;
-esac
-for pkg in ml/native/lightgbm:eta_lightgbm db/native/duckdb:eta_duckdb net/native/http:eta_http; do
-    dir="${pkg%%:*}"; lib="${pkg##*:}"
-    for f in "${PREFIX}/packages/${dir}/eta.toml" "${PREFIX}/packages/${dir}/libs/${arch_dir}/lib${lib}.${lib_ext}"; do
-        if [ ! -f "$f" ]; then
-            echo "error: missing required native sidecar package file after install: $f" >&2
-            exit 1
-        fi
-    done
-done
-
 # Keep Jupyter kernelspec logos next to eta_jupyter so `eta_jupyter --install`
 # can copy them on target machines (without source-tree paths).
 JUPYTER_RES_SRC="${PROJECT_ROOT}/eta/tools/jupyter/resources"
@@ -229,7 +201,7 @@ fi
 chmod +x "$PREFIX/bin/"* 2>/dev/null || true
 
 # ── 6b. Prune to minimal Linux/macOS layout ──────────────────────────
-# Keep only:  bin/  editors/  stdlib/  packages/  cookbook/  demo/  lib/  (lib/ holds libtorch .so's
+# Keep only:  bin/  editors/  stdlib/  cookbook/  demo/  lib/  (lib/ holds libtorch .so's
 # when torch is enabled — RPATH is set to $ORIGIN/../lib).  Within lib/
 # we further drop CMake config packages and pkgconfig files which are
 # build-time artifacts not needed at runtime.
@@ -237,7 +209,7 @@ echo "  Pruning non-essential install directories..."
 for d in "$PREFIX"/*/; do
     name="$(basename "$d")"
     case "$name" in
-        bin|editors|stdlib|packages|cookbook|demo|lib) ;;
+        bin|editors|stdlib|cookbook|demo|lib) ;;
         *) echo "    - removing ${name}/"; rm -rf "$d" ;;
     esac
 done

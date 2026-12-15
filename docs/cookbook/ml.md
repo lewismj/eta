@@ -4,15 +4,17 @@ title: "Cookbook — ML / Torch"
 
 # ML / Torch
 
-Machine learning examples using Eta's `std.torch` (libtorch) and `ml.lightgbm`
-packages.
+Machine learning examples using Eta's `std.torch` (libtorch), which is part
+of every Eta build.
 
-> libtorch and the `ml` package (LightGBM) are part of every Eta build.
+> Gradient boosting with LightGBM (`ml.lightgbm`) is the `eta-lightgbm`
+> package in [eta-packages](https://github.com/lewismj/eta-packages): add it
+> to a project as a git dependency. Its example and guide are in that repo
+> (`ml/lightgbm/examples/lightgbm.eta`, `docs/lightgbm.md`).
 
 **Run with:**
 ```bash
 etai cookbook/ml/torch.eta
-etai cookbook/ml/lightgbm.eta
 ```
 
 ---
@@ -20,7 +22,6 @@ etai cookbook/ml/lightgbm.eta
 ## Contents
 
 - [Tensor Computing & Neural Networks](#tensor-computing--neural-networks)
-- [LightGBM](#lightgbm)
 
 ---
 
@@ -140,51 +141,3 @@ that fits `y = 2x + 1` via gradient descent.
     (println (device-count))         ; number of CUDA devices
     (println (current-device))       ; active device index
 ```
-
----
-
-## LightGBM
-
-`cookbook/ml/lightgbm.eta` · [source](https://github.com/lewismj/eta/blob/main/cookbook/ml/lightgbm.eta)
-
-Gradient boosting with LightGBM via the `ml.lightgbm` package.
-Build a dataset, train a booster, predict, evaluate, and reload from disk.
-
-```scheme
-(module cookbook.ml.lightgbm
-  (import std.io ml.lightgbm)
-  (begin
-
-    ;; Build dataset from feature rows and labels
-    (define dataset
-      (dataset-from-list
-        '((1.0 2.0)
-          (1.5 1.2)
-          (2.1 0.9))
-        '(0.0 1.0 1.0)))
-
-    ;; Create and train a booster
-    (define booster (booster-create dataset))
-    (train! booster dataset)
-    (train! booster dataset)
-
-    ;; Inspect the model
-    (println (string-append "num-trees = "
-              (number->string (num-trees booster))))
-
-    ;; Predict on new data
-    (println (predict booster '(1.2 1.8)))
-
-    ;; Evaluate on training set
-    (println (eval booster dataset))
-
-    ;; Feature importance
-    (println (feature-importance booster))
-
-    ;; Persist and reload
-    (save   booster "model.lgb")
-    (define reloaded (load "model.lgb"))
-    (println (predict reloaded '(1.2 1.8)))
-  ))
-```
-
