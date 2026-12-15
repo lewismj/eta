@@ -1655,6 +1655,23 @@ void PrimReg::register_clp() {
      * installed in Eta-level `std.clp` via a `clp.prop` attribute hook.
      */
     {
+        /**
+         * Register a propagator. Its narrowing queues the propagators of the
+         * variables it narrowed; when it is called to post a constraint,
+         * they run before it returns.
+         */
+        auto register_propagator = [&env, rt](const char* name, std::uint32_t arity, auto body) {
+            env.register_builtin(name, arity, false,
+                [rt, body](Args args) -> std::expected<LispVal, RuntimeError> {
+                    auto result = body(args);
+                    auto* vm = rt.vm();
+                    if (!vm) return result;
+                    const bool ok = vm->settle_propagators(result && *result != False);
+                    if (!result) return result;
+                    return ok ? True : False;
+                });
+        };
+
         /// Helper: deref a LispVal through any binding chain.
         auto deref = [rt](LispVal v) -> LispVal {
             [[maybe_unused]] auto& heap = rt.heap();
@@ -1744,7 +1761,7 @@ void PrimReg::register_clp() {
             auto& store = vm->constraint_store();
             const auto* dom = store.get_domain(id);
             if (!dom) {
-                vm->trail_set_domain(id, clp::ZDomain{ new_lo, new_hi });
+                vm->narrow_domain(id, clp::ZDomain{ new_lo, new_hi });
                 return true;
             }
             if (auto* z = std::get_if<clp::ZDomain>(dom)) {
@@ -1752,7 +1769,7 @@ void PrimReg::register_clp() {
                 int64_t hi = std::min(z->hi, new_hi);
                 if (lo > hi) return false;
                 if (lo == z->lo && hi == z->hi) return true;  ///< no change
-                vm->trail_set_domain(id, clp::ZDomain{ lo, hi });
+                vm->narrow_domain(id, clp::ZDomain{ lo, hi });
                 return true;
             }
             /**
@@ -1767,7 +1784,7 @@ void PrimReg::register_clp() {
             clp::FDDomain nfd = fd.intersect_z(new_lo, new_hi);
             if (nfd.empty()) return false;
             if (nfd.size() == old_size) return true;  ///< no change
-            vm->trail_set_domain(id, std::move(nfd));
+            vm->narrow_domain(id, std::move(nfd));
             return true;
         };
 
@@ -1777,7 +1794,7 @@ void PrimReg::register_clp() {
          *   x.lo >= z.lo - y.hi   x.hi <= z.hi - y.lo
          *   y.lo >= z.lo - x.hi   y.hi <= z.hi - x.lo
          */
-        env.register_builtin("%clp-fd-plus!", 3, false,
+        register_propagator("%clp-fd-plus!", 3,
             [extract_bounds, narrow_var](Args args) -> std::expected<LispVal, RuntimeError> {
                 auto bx = extract_bounds(args[0]);
                 auto by = extract_bounds(args[1]);
@@ -1785,11 +1802,17 @@ void PrimReg::register_clp() {
                 if (!bx || !by || !bz)
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                         "%clp-fd-plus!: arguments must be integers or logic variables"}});
-                /**
-                 * succeed without narrowing (MVP: propagate only when all three
-                 * are finite).
-                 */
-                if (!bx->finite || !by->finite || !bz->finite) return True;
+                /// Two bounded operands determine the bounds of the third.
+                if (!bz->finite) {
+                    if (!bx->finite || !by->finite) return True;
+                    return narrow_var(bz->id, bx->lo + by->lo, bx->hi + by->hi) ? True : False;
+                }
+                if (!bx->finite) {
+                    if (!by->finite) return True;
+                    return narrow_var(bx->id, bz->lo - by->hi, bz->hi - by->lo) ? True : False;
+                }
+                if (!by->finite)
+                    return narrow_var(by->id, bz->lo - bx->hi, bz->hi - bx->lo) ? True : False;
                 /// Empty-domain short-circuit.
                 if (bx->lo > bx->hi || by->lo > by->hi || bz->lo > bz->hi) return False;
                 int64_t nz_lo = bx->lo + by->lo,  nz_hi = bx->hi + by->hi;
@@ -1806,7 +1829,7 @@ void PrimReg::register_clp() {
                 return True;
             });
 
-        env.register_builtin("%clp-fd-plus-offset!", 3, false,
+        register_propagator("%clp-fd-plus-offset!", 3,
             [rt, extract_bounds, narrow_var](Args args) -> std::expected<LispVal, RuntimeError> {
                 [[maybe_unused]] auto& heap = rt.heap();
                 auto by = extract_bounds(args[0]);
@@ -1819,7 +1842,11 @@ void PrimReg::register_clp() {
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                         "%clp-fd-plus-offset!: offset must be an integer"}});
                 const int64_t k = nk.int_val;
-                if (!bx->finite || !by->finite) return True;
+                if (!bx->finite && !by->finite) return True;
+                if (!by->finite)
+                    return narrow_var(by->id, bx->lo + k, bx->hi + k) ? True : False;
+                if (!bx->finite)
+                    return narrow_var(bx->id, by->lo - k, by->hi - k) ? True : False;
                 if (bx->lo > bx->hi || by->lo > by->hi) return False;
                 int64_t ny_lo = bx->lo + k, ny_hi = bx->hi + k;
                 int64_t nx_lo = by->lo - k, nx_hi = by->hi - k;
@@ -1831,19 +1858,20 @@ void PrimReg::register_clp() {
             });
 
         /// Bounds:
-        env.register_builtin("%clp-fd-abs!", 2, false,
+        register_propagator("%clp-fd-abs!", 2,
             [extract_bounds, narrow_var](Args args) -> std::expected<LispVal, RuntimeError> {
                 auto by = extract_bounds(args[0]);
                 auto bx = extract_bounds(args[1]);
                 if (!by || !bx)
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                         "%clp-fd-abs!: arguments must be integers or logic variables"}});
-                if (!bx->finite || !by->finite) return True;
-                if (bx->lo > bx->hi || by->lo > by->hi) return False;
+                if (!bx->finite) return True;
+                if (bx->lo > bx->hi || (by->finite && by->lo > by->hi)) return False;
                 int64_t ny_lo, ny_hi;
                 if (bx->lo >= 0) { ny_lo = bx->lo;  ny_hi = bx->hi; }
                 else if (bx->hi <= 0) { ny_lo = -bx->hi; ny_hi = -bx->lo; }
                 else { ny_lo = 0; ny_hi = std::max(-bx->lo, bx->hi); }
+                if (!by->finite) return narrow_var(by->id, ny_lo, ny_hi) ? True : False;
                 /// Forward: narrow y.
                 if (by->is_var && !narrow_var(by->id, ny_lo, ny_hi)) return False;
                 if (!by->is_var && (by->lo < ny_lo || by->hi > ny_hi)) return False;
@@ -1884,7 +1912,7 @@ void PrimReg::register_clp() {
             if ((r != 0) && ((r < 0) == (b < 0))) ++q;
             return q;
         };
-        env.register_builtin("%clp-fd-times!", 3, false,
+        register_propagator("%clp-fd-times!", 3,
             [extract_bounds, narrow_var, interval_mul, idiv_floor, idiv_ceil]
             (Args args) -> std::expected<LispVal, RuntimeError> {
                 auto bz = extract_bounds(args[0]);
@@ -1893,11 +1921,12 @@ void PrimReg::register_clp() {
                 if (!bz || !bx || !by)
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                         "%clp-fd-times!: arguments must be integers or logic variables"}});
-                if (!bx->finite || !by->finite || !bz->finite) return True;
-                if (bx->lo > bx->hi || by->lo > by->hi || bz->lo > bz->hi) return False;
+                if (!bx->finite || !by->finite) return True;
+                if (bx->lo > bx->hi || by->lo > by->hi || (bz->finite && bz->lo > bz->hi)) return False;
                 /// Forward: z = x * y
                 int64_t nz_lo, nz_hi;
                 interval_mul(bx->lo, bx->hi, by->lo, by->hi, nz_lo, nz_hi);
+                if (!bz->finite) return narrow_var(bz->id, nz_lo, nz_hi) ? True : False;
                 if (bz->is_var && !narrow_var(bz->id, nz_lo, nz_hi)) return False;
                 if (!bz->is_var && (bz->lo < nz_lo || bz->hi > nz_hi)) return False;
                 /// Backward x = z / y (only when y does not straddle 0)
@@ -1937,7 +1966,7 @@ void PrimReg::register_clp() {
             }
             return lst == Nil;
         };
-        env.register_builtin("%clp-fd-sum!", 2, false,
+        register_propagator("%clp-fd-sum!", 2,
             [extract_bounds, narrow_var, walk_list](Args args) -> std::expected<LispVal, RuntimeError> {
                 std::vector<LispVal> elems;
                 if (!walk_list(args[0], elems))
@@ -1958,10 +1987,10 @@ void PrimReg::register_clp() {
                 if (!bs_b)
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                         "%clp-fd-sum!: sum must be an integer or logic variable"}});
-                if (!bs_b->finite) return True;
-                if (bs_b->lo > bs_b->hi) return False;
+                if (bs_b->finite && bs_b->lo > bs_b->hi) return False;
                 int64_t tot_lo = 0, tot_hi = 0;
                 for (auto& b : bs) { tot_lo += b.lo; tot_hi += b.hi; }
+                if (!bs_b->finite) return narrow_var(bs_b->id, tot_lo, tot_hi) ? True : False;
                 /// Forward: narrow s
                 if (bs_b->is_var && !narrow_var(bs_b->id, tot_lo, tot_hi)) return False;
                 if (!bs_b->is_var && (bs_b->lo < tot_lo || bs_b->hi > tot_hi)) return False;
@@ -1982,7 +2011,7 @@ void PrimReg::register_clp() {
          * `cs` is a list of ground integer coefficients of the same length
          * the same subtractive back-propagation as fd_sum.
          */
-        env.register_builtin("%clp-fd-scalar-product!", 3, false,
+        register_propagator("%clp-fd-scalar-product!", 3,
             [rt, extract_bounds, narrow_var, walk_list](Args args) -> std::expected<LispVal, RuntimeError> {
                 [[maybe_unused]] auto& heap = rt.heap();
                 std::vector<LispVal> c_vals, x_vals;
@@ -2016,8 +2045,7 @@ void PrimReg::register_clp() {
                 if (!bs_s)
                     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
                         "%clp-fd-scalar-product!: sum must be an integer or logic variable"}});
-                if (!bs_s->finite) return True;
-                if (bs_s->lo > bs_s->hi) return False;
+                if (bs_s->finite && bs_s->lo > bs_s->hi) return False;
                 auto term_bounds = [&](std::size_t i, int64_t& t_lo, int64_t& t_hi) {
                     int64_t a = cs[i] * bs[i].lo, b = cs[i] * bs[i].hi;
                     t_lo = std::min(a, b); t_hi = std::max(a, b);
@@ -2030,6 +2058,7 @@ void PrimReg::register_clp() {
                     term.emplace_back(tl, th);
                     tot_lo += tl; tot_hi += th;
                 }
+                if (!bs_s->finite) return narrow_var(bs_s->id, tot_lo, tot_hi) ? True : False;
                 /// Forward narrow s.
                 if (bs_s->is_var && !narrow_var(bs_s->id, tot_lo, tot_hi)) return False;
                 if (!bs_s->is_var && (bs_s->lo < tot_lo || bs_s->hi > tot_hi)) return False;
@@ -2071,7 +2100,7 @@ void PrimReg::register_clp() {
          * with the union of the candidate xs[k]'s bounds, and prune `i`'s
          * domain to values `k` whose xs[k] is consistent with `v`.
          */
-        env.register_builtin("%clp-fd-element!", 3, false,
+        register_propagator("%clp-fd-element!", 3,
             [rt, extract_bounds, narrow_var, walk_list]
             (Args args) -> std::expected<LispVal, RuntimeError> {
                 [[maybe_unused]] auto& heap = rt.heap();
@@ -2144,7 +2173,11 @@ void PrimReg::register_clp() {
                          */
                         clp::FDDomain nd =
                             clp::FDDomain::from_sorted_unique(compatible_ks);
-                        vm->trail_set_domain(bi->id, std::move(nd));
+                        const auto* cur = vm->constraint_store().get_domain(bi->id);
+                        const auto* cur_fd = cur ? std::get_if<clp::FDDomain>(cur) : nullptr;
+                        /// A subset of the current set, so the same size means no change.
+                        if (!cur_fd || cur_fd->size() != nd.size())
+                            vm->narrow_domain(bi->id, std::move(nd));
                     }
                 }
                 return True;
@@ -2155,7 +2188,7 @@ void PrimReg::register_clp() {
          * cannot participate in a valuation satisfying all_different(vars).
          * Strictly stronger than the pairwise attribute-hook version.
          */
-        env.register_builtin("%clp-fd-all-different!", 1, false,
+        register_propagator("%clp-fd-all-different!", 1,
             [rt, deref, walk_list](Args args) -> std::expected<LispVal, RuntimeError> {
                 [[maybe_unused]] auto& heap = rt.heap();
                 [[maybe_unused]] auto* vm = rt.vm();
@@ -2219,22 +2252,22 @@ void PrimReg::register_clp() {
 
                 /**
                  * Narrow callback: the algorithm invokes this for each var
-                 * whose domain shrank.  We install the new domain via the
-                 * trailed constraint store (preserves ZDomain narrowing if
+                 * whose domain shrank.  An FD domain stays FD; a Z domain
+                 * stays Z while its values are contiguous.
                  */
                 auto narrow = [vm](uint64_t id, const std::vector<int64_t>& new_dom) -> bool {
                     if (new_dom.empty()) return false;
-                    /// If contiguous, collapse to a Z domain; else FD.
-                    bool contiguous = true;
-                    for (std::size_t i = 1; i < new_dom.size(); ++i) {
-                        if (new_dom[i] != new_dom[i - 1] + 1) { contiguous = false; break; }
+                    const auto* cur = vm->constraint_store().get_domain(id);
+                    bool contiguous = cur && std::holds_alternative<clp::ZDomain>(*cur);
+                    for (std::size_t i = 1; contiguous && i < new_dom.size(); ++i) {
+                        if (new_dom[i] != new_dom[i - 1] + 1) contiguous = false;
                     }
                     if (contiguous) {
-                        vm->trail_set_domain(id,
+                        vm->narrow_domain(id,
                             clp::ZDomain{ new_dom.front(), new_dom.back() });
                     } else {
                         clp::FDDomain fd = clp::FDDomain::from_sorted_unique(new_dom);
-                        vm->trail_set_domain(id, std::move(fd));
+                        vm->narrow_domain(id, std::move(fd));
                     }
                     return true;
                 };

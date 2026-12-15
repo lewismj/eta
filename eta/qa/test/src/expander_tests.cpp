@@ -212,6 +212,22 @@ BOOST_AUTO_TEST_CASE(define_reserved_keyword) {
     BOOST_CHECK(r.error().kind == ExpandError::Kind::ReservedKeyword);
 }
 
+/// The extra form was dropped without a word, so a test file with
+/// (define suite (make-group ...) (print-tap (run suite))) ran no tests.
+BOOST_AUTO_TEST_CASE(define_rejects_forms_after_the_value) {
+    for (const char* src : {"(define x 1 2)", "(define x 1 (f x) 3)", "(def x 1 2)"}) {
+        BOOST_TEST_CONTEXT(src) {
+            auto r = expand_one(src);
+            BOOST_REQUIRE(!r.has_value());
+            BOOST_CHECK(r.error().kind == ExpandError::Kind::InvalidSyntax);
+            BOOST_CHECK(r.error().message.find("expected one value") != std::string::npos);
+        }
+    }
+    /// A function body may have any number of forms.
+    BOOST_CHECK(expand_one("(define (f x) (g x) x)").has_value());
+    BOOST_CHECK(expand_one("(def (f x) (g x) x)").has_value());
+}
+
 BOOST_AUTO_TEST_CASE(define_too_few_args) {
     auto r = expand_one("(define x)");
     BOOST_REQUIRE(!r.has_value());

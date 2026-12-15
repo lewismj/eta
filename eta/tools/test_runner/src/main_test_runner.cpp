@@ -23,9 +23,11 @@
  *     that passing a stdlib-shaped directory does not try to run module
  *     sources as tests.
  *
- * Each *.test.eta file is expected to call (print-tap (run ...)) at top level.
- * eta-test captures that output, re-emits it aggregated, and reports a
- * combined summary.
+ * Each test file must report its results as TAP: (print-tap (run ...)) or
+ * (print-checks ...) at top level. eta-test captures that output, re-emits it
+ * aggregated, and reports a combined summary. A file that reports no
+ * results, or not as many as its plan says, is a failure: its tests did not
+ * all run.
  *
  * While it runs, each file is reported on stderr as it starts and as it
  * finishes (passed / failed counts and time), so a long suite is not
@@ -35,9 +37,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -59,6 +63,34 @@ struct TapSummary {
 };
 
 /**
+ * Why a file's TAP output can't be trusted, or an empty string when its plan
+ * ("1..N") matches its N results.
+ */
+static std::string incomplete_results(const std::string& tap_output)
+{
+    std::istringstream ss(tap_output);
+    std::string line;
+    std::optional<long> planned;
+    long reported = 0;
+    while (std::getline(ss, line)) {
+        if (line.rfind("1..", 0) == 0) {
+            char* end = nullptr;
+            const long count = std::strtol(line.c_str() + 3, &end, 10);
+            if (end != line.c_str() + 3) planned = planned.value_or(0) + count;
+        } else if (line.rfind("ok ", 0) == 0 || line.rfind("not ok ", 0) == 0) {
+            ++reported;
+        }
+    }
+    if (reported == 0) return "no test results: is (print-tap (run suite)) missing?";
+    if (!planned) return "no TAP plan";
+    if (*planned != reported) {
+        return "planned " + std::to_string(*planned) + " tests, reported "
+            + std::to_string(reported);
+    }
+    return {};
+}
+
+/**
  * Parse TAP 13 output from a single test file and return a summary.
  * Re-emits individual test lines to `out`, re-numbered from (base+1).
  */
@@ -71,13 +103,12 @@ static TapSummary parse_tap(const std::string& tap_output,
     TapSummary sum;
     std::istringstream ss(tap_output);
     std::string line;
-    bool seen_plan = false;
     int local_n = 0;
 
     while (std::getline(ss, line)) {
         if (line.empty()) continue;
         if (line.rfind("TAP version", 0) == 0) continue;
-        if (line.rfind("1..", 0) == 0) { seen_plan = true; continue; }
+        if (line.rfind("1..", 0) == 0) continue;
 
         if (line.rfind("ok ", 0) == 0) {
             ++sum.total; ++sum.passed; ++local_n;
@@ -98,11 +129,11 @@ static TapSummary parse_tap(const std::string& tap_output,
         }
     }
 
-    if (!seen_plan && sum.total == 0) {
-        ++sum.total; ++sum.passed;
+    if (const std::string problem = incomplete_results(tap_output); !problem.empty()) {
+        ++sum.total; ++sum.failed; ++local_n;
         if (format == "tap") {
-            out << "ok " << (base_test_num + 1)
-                << " - " << file_label << " (no TAP output)\n";
+            out << "not ok " << (base_test_num + local_n)
+                << " - " << file_label << " (" << problem << ")\n";
         }
     }
 
@@ -209,8 +240,8 @@ static std::vector<JUnitTestCase> parse_tap_for_junit(const std::string& tap_out
         }
     }
 
-    if (cases.empty())
-        cases.push_back({ file_label + " (no TAP output)", true, {} });
+    if (std::string problem = incomplete_results(tap_output); !problem.empty())
+        cases.push_back({ file_label, false, std::move(problem) });
     return cases;
 }
 
@@ -351,9 +382,14 @@ int main(int argc, char* argv[]) {
             using secs = std::chrono::duration<double>;
             const double took = secs(std::chrono::steady_clock::now() - file_begin).count();
             const double total = secs(std::chrono::steady_clock::now() - suite_begin).count();
+            const std::string problem = ok ? incomplete_results(file_results.back().tap_output)
+                                           : std::string{};
             if (!ok) {
                 std::fprintf(stderr, "[%3zu/%zu] %s: LOAD ERROR (%.1f s)\n", file_index, file_count,
                              test_file.filename().string().c_str(), took);
+            } else if (!problem.empty()) {
+                std::fprintf(stderr, "[%3zu/%zu] %s: FAILED, %s (%.1f s)\n", file_index, file_count,
+                             test_file.filename().string().c_str(), problem.c_str(), took);
             } else {
                 std::fprintf(stderr, "[%3zu/%zu] %s: %d passed%s%s (%.1f s; %.0f s so far)\n",
                              file_index, file_count, test_file.filename().string().c_str(), passed,
@@ -388,7 +424,7 @@ int main(int argc, char* argv[]) {
 
         /// Exit non-zero on any failure
         for (const auto& fr : file_results) {
-            if (!fr.file_ok) return 1;
+            if (!fr.file_ok || !incomplete_results(fr.tap_output).empty()) return 1;
             std::istringstream ss(fr.tap_output);
             std::string line;
             while (std::getline(ss, line)) {

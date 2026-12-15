@@ -215,6 +215,11 @@ std::string format_value(LispVal v, FormatMode mode, Heap& heap, InternTable& in
             return "#<closure>";
         }
 
+        /// Cell (internal; only reachable through heap inspection)
+        if (heap.try_get_as<ObjectKind::Cell, types::Cell>(id)) {
+            return "#<cell>";
+        }
+
         /// Primitive
         if (heap.try_get_as<ObjectKind::Primitive, types::Primitive>(id)) {
             return "#<primitive>";

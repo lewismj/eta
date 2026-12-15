@@ -18,6 +18,8 @@ Unit-testing framework with assertions and TAP/JUnit reporters.
 | Symbol | Description |
 | --- | --- |
 | `(run tests-or-group)` | Execute and return a summary record. |
+| `(check-equal name expected actual)` | Check now, and record the result for `print-checks`. |
+| `(print-checks name)` | TAP report of every `check-equal` so far. Call it last. |
 | `(summary x)` | Build a summary from raw results. |
 | `(summary-total s)` | Total test count. |
 | `(summary-passed s)` | Passed count. |

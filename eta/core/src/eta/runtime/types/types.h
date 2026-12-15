@@ -7,6 +7,7 @@
 #include "vector.h"
 #include "bytevector.h"
 #include "closure.h"
+#include "cell.h"
 #include "continuation.h"
 #include "multiple_values.h"
 #include "primitive.h"

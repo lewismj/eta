@@ -81,6 +81,10 @@ without aborting the suite.
 `eta_test` is the dedicated test driver. It discovers test files,
 loads them, and produces machine-readable output for IDE integration.
 
+Each file must report its results: end it with `(print-tap (run suite))`,
+or with `(print-checks "name")` if it uses `check-equal`. A file that
+reports none fails.
+
 ```bash
 eta_test path/to/tests           # run a directory tree
 eta_test --tap   …               # TAP output

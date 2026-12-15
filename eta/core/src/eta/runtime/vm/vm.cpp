@@ -72,6 +72,8 @@ constexpr std::string_view kNonLocalTransferSentinel = "__eta.non_local_transfer
         case OpCode::DerefLogicVar:
         case OpCode::UnwindTrail:
         case OpCode::CopyTerm:
+        case OpCode::MakeCell:
+        case OpCode::CellRef:
             return 1;
         case OpCode::Cons:
         case OpCode::Add:
@@ -82,6 +84,7 @@ constexpr std::string_view kNonLocalTransferSentinel = "__eta.non_local_transfer
         case OpCode::NumCmp:
         case OpCode::CallWithValues:
         case OpCode::PatchClosureUpval:
+        case OpCode::CellSet:
         case OpCode::Throw:
         case OpCode::Unify:
             return 2;
@@ -758,7 +761,9 @@ std::expected<DispatchResult, RuntimeError> VM::dispatch_callee(
 
         temp_roots_.pop_back();
         temp_roots_.pop_back();
-        return DispatchResult{DispatchAction::Continue, nullptr, 0};
+        /// Control is now where the continuation was captured (or in a wind thunk on
+        /// the way there), so a tail call must not go on to return from this frame.
+        return DispatchResult{DispatchAction::NonLocalTransfer, nullptr, 0};
     }
 
     if (prim) {
@@ -1036,6 +1041,28 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 (*closure)->upvals[instr.arg] = pop();
                 break;
             }
+            case OpCode::MakeCell: {
+                /// The value stays on the stack, and so rooted, while the cell is allocated.
+                auto cell = make_cell(heap_, stack_.back());
+                if (!cell) return std::unexpected(cell.error());
+                stack_.back() = *cell;
+                break;
+            }
+            case OpCode::CellRef: {
+                auto cell = get_as_or_error<ObjectKind::Cell, types::Cell>(stack_.back(), "CellRef: expected a cell");
+                if (!cell) return std::unexpected(cell.error());
+                stack_.back() = (*cell)->value;
+                break;
+            }
+            case OpCode::CellSet: {
+                if (sandbox_mode_) [[unlikely]]
+                    return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::SandboxViolation, "CellSet blocked: sandbox is read-only"}});
+                auto cell = get_as_or_error<ObjectKind::Cell, types::Cell>(stack_.back(), "CellSet: expected a cell");
+                if (!cell) return std::unexpected(cell.error());
+                pop();
+                (*cell)->value = pop();
+                break;
+            }
             case OpCode::LoadGlobal:
                 if (instr.arg < globals_.size()) {
                     LispVal global = globals_[instr.arg];
@@ -1265,7 +1292,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                     }
                 } else if (dispatch_res->action == DispatchAction::Continue) {
                     /**
-                     * TailCall to primitive or continuation - result already pushed.
+                     * TailCall to primitive - result already pushed.
                      * Now we MUST return that result from the current frame.
                      */
                     auto res = handle_return(pop());
@@ -1427,9 +1454,11 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 bool ok = unify(a, b);
                 if (!ok && last_unify_cycle_error_) {
                     last_unify_cycle_error_ = false;
-                    return std::unexpected(RuntimeError{VMError{
+                    auto handled = do_runtime_error(RuntimeError{VMError{
                         RuntimeErrorCode::UserError,
-                        "unify: occurs-check violation (cyclic term)"}});
+                        "unify: occurs-check violation (cyclic term)"}}, instr_span);
+                    if (!handled) return std::unexpected(handled.error());
+                    break;
                 }
                 push(ok ? True : False);
                 break;

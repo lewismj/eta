@@ -9,6 +9,10 @@
 ;;;         (make-test "truthy"  (lambda () (assert-true #t)))))))
 ;;;   (print-summary (summary results))
 ;;;
+;;; A file that tests as it goes, not as a suite of thunks:
+;;;   (check-equal "addition" 4 (+ 2 2))
+;;;   (print-checks "my checks")   ; last: emits TAP for every check above
+;;;
 ;;; TAP output:
 ;;;   (print-tap results)    ; emits TAP 13 to stdout
 ;;;
@@ -30,6 +34,9 @@
     make-group
     ;; Runner
     run
+    ;; Checks for a file that tests as it goes
+    check-equal
+    print-checks
     summary
     ;; Summary accessors
     summary-total
@@ -207,8 +214,7 @@
     ;; (%run-test (make-test "ok" (lambda () (assert-true #t))))
     (defun %run-test (t)
       (%progress (string-append (test-name t) " ..."))
-      (let* ((t0 (%time-monotonic-ms))
-             (outcome (catch (begin ((test-thunk t)) %test-passed))))
+      (let* ((t0 (%time-monotonic-ms)) (outcome (catch (begin ((test-thunk t)) %test-passed))))
         (if (eq? outcome %test-passed)
           (begin
             (%progress (string-append "ok (" (%seconds-since t0) " s)"))
@@ -387,6 +393,36 @@
           (display n)
           (newline)
           (%tap-print-all flat 1))))
+
+    ;;  Checks made as the file runs
+
+    ;; Results of the checks so far, latest first.
+    (define %checks '())
+
+    ;;@doc (check-equal name expected actual)
+    ;;@category Runner
+    ;;@module std.test
+    ;; Check now that `expected` and `actual` are `equal?`, and record the
+    ;; result for `print-checks`. A failed check does not stop the file.
+    ;;@example
+    ;; (check-equal "addition" 4 (+ 2 2))
+    (defun check-equal (name expected actual)
+      (set!
+        %checks
+        (cons (run (make-test name (lambda () (assert-equal expected actual)))) %checks)))
+
+    ;;@doc (print-checks name)
+    ;;@category Output
+    ;;@module std.test
+    ;; Emit TAP for every `check-equal` so far, as the group `name`, and
+    ;; start again from none. Call it last: without it, `eta_test` reports
+    ;; the file as failed.
+    ;;@example
+    ;; (print-checks "my checks")
+    (defun print-checks (name)
+      (let ((results (reverse %checks)))
+        (set! %checks '())
+        (print-tap (%make-group-result name (if (%all-pass? results) 'pass 'fail) results))))
 
     ;;  JUnit XML output 
     ;;

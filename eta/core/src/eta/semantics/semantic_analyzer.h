@@ -57,6 +57,7 @@ struct BindingInfo {
     std::uint16_t slot{0};                    ///< VM stack slot (for locals) or global ID
     eta::reader::parser::Span def_span{};     ///< site of define/param/let
     std::optional<eta::reader::linker::ImportOrigin> origin; ///< for imports
+    bool cell{false};                         ///< captured and assigned: lives in a heap cell (cell_analysis.h)
 };
 
 /**

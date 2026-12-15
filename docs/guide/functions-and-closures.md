@@ -72,7 +72,9 @@ closure is visible outside:
 
 > [!NOTE]
 > Closures are heap-allocated objects with an explicit upvalue array;
-> the layout is described in [Bytecode VM](./reference/bytecode-vm.md). For
+> the layout is described in [Bytecode VM](./reference/bytecode-vm.md). A
+> captured variable that is also assigned lives in a heap cell that its
+> closures share. For
 > common cases (single small upvalue, no captures) the compiler emits a
 > compact representation.
 

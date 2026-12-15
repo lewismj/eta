@@ -2,38 +2,10 @@
 ;;; first-fail labeling, and branch-and-bound optimisation.
 
 (module clp-phase4-smoke
-  (import std.core std.collections std.logic std.clp)
+  (import std.test std.core std.collections std.logic std.clp)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module clp-phase4-smoke
-    ;; Smoke test for AC-3 propagation, Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module clp-phase4-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "clp phase4 smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── 1. AC-3 all-different: binding one var narrows siblings ──────
     ;;
@@ -51,14 +23,13 @@
     ;; ── 2. AC-3 cascades singleton → unify → sibling narrowing ───────
     ;;
     ;; With domain {1,2} and {1,2}, binding X=1 prunes Y to {2} which is
-    ;; a singleton — the hook commits Y=2 via unify, which in turn runs
-    ;; any hooks on Y.  Here there are none, so it just grounds.
+    ;; a singleton.  Y stays unbound: only labelling binds a variable.
     (let ((x (logic-var)) (y (logic-var)))
       (clp:in-fd x 1 2)
       (clp:in-fd y 1 2)
       (clp:all-different (list x y))
       (unify x 1)
-      (chk "adiff singleton cascade grounds Y" 2 (deref-lvar y)))
+      (chk "adiff narrows Y to {2}" '(2) (clp:domain-values (%clp-get-domain y))))
 
     ;; ── 3. AC-3 detects unsat when prune empties a domain ────────────
     (let ((x (logic-var)) (y (logic-var)))
@@ -150,9 +121,4 @@
                 (if bound-ok #t (begin (unwind-trail m) #f))))))))
     (chk "minimize x+y ≠ over {1..5}" 3 min-cost-result)
 
-    ;; ── Summary ──────────────────────────────────────────────────────
-    (newline)
-    (if (= fail-count 0)
-      (display "clp phase4 smoke: ALL PASS")
-      (begin (display "clp phase4 smoke: ") (display fail-count) (display " FAILURE(S)")))
-    (newline)))
+    (print-checks "clp AC-3, labeling and minimize")))

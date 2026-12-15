@@ -76,6 +76,9 @@ hook re-probes each pending witness:
 - if the pair can never unify → constraint trivially satisfied → drop
 - otherwise → keep the witness
 
+When a variable is unified with another unbound variable, its witnesses
+move to the variable that stays unbound.
+
 Probing uses a `trail-mark` / `unify` / `unwind-trail` sandbox so it
 never leaves bindings behind.
 

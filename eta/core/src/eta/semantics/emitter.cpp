@@ -260,6 +260,7 @@ void Emitter::emit_const(const core::Const& n, Context& ctx, const Span& span) {
 
 void Emitter::emit_var(const core::Var& n, Context& ctx, const Span& span) {
     emit_address_load(n.addr, ctx, span);
+    if (ctx.is_cell(n.addr)) ctx.emit_instr(OpCode::CellRef, 0, span);
 }
 
 bool Emitter::try_emit_self_tail_jump(const core::Call& n, Context& ctx, const Span& span) {
@@ -353,31 +354,36 @@ void Emitter::emit_if(const core::If& n, Context& ctx, const Span& span) {
 
 void Emitter::emit_begin(const core::Begin& n, Context& ctx, const Span& span) {
     /**
-     * Detect letrec-expanded pattern: a leading run of Set{Local} nodes whose
-     * values are Lambdas.  After all closures are created, earlier closures may
-     * have captured placeholder ('()) values for later-assigned locals.
+     * Detect letrec-expanded pattern: a run of Set{Local} nodes whose values
+     * are Lambdas.  After a run's closures are created, its earlier closures
+     * may have captured placeholder ('()) values for later-assigned locals.
+     * A variable in a cell needs no patching: the closures share the cell.
      */
-    struct LetrecInit { uint32_t slot; const core::Lambda* lam; };
+    struct LetrecInit { uint32_t slot; const core::Lambda* lam; bool cell; };
     std::vector<LetrecInit> letrec_inits;
-    for (const auto* expr : n.exprs) {
+    const auto as_letrec_init = [&](const core::Node* expr) -> std::optional<LetrecInit> {
         const auto* set = std::get_if<core::Set>(&expr->data);
-        if (!set) break;
+        if (!set) return std::nullopt;
         const auto* tgt = std::get_if<core::Address::Local>(&set->target.where);
-        if (!tgt) break;
         const auto* lam = std::get_if<core::Lambda>(&set->value->data);
-        if (!lam) break;
-        letrec_inits.push_back({tgt->slot, lam});
-    }
-    const size_t ninits = letrec_inits.size();
+        if (!tgt || !lam) return std::nullopt;
+        return LetrecInit{tgt->slot, lam, ctx.is_cell(set->target)};
+    };
 
     for (size_t i = 0; i < n.exprs.size(); ++i) {
         emit_node(n.exprs[i], ctx);
         if (i < n.exprs.size() - 1)
             ctx.emit_instr(OpCode::Pop, 0, n.exprs[i]->span);
 
-        /// After the last letrec initializer, patch cross-references.
-        if (ninits > 1 && i + 1 == ninits) {
+        const auto init = as_letrec_init(n.exprs[i]);
+        if (!init) continue;
+        letrec_inits.push_back(*init);
+
+        /// After the last initializer of the run, patch cross-references.
+        if (i + 1 == n.exprs.size() || !as_letrec_init(n.exprs[i + 1])) {
+            const size_t ninits = letrec_inits.size();
             for (size_t later = 1; later < ninits; ++later) {
+                if (letrec_inits[later].cell) continue;
                 uint32_t later_slot = letrec_inits[later].slot;
                 for (size_t earlier = 0; earlier < later; ++earlier) {
                     const auto& ei = letrec_inits[earlier];
@@ -386,6 +392,7 @@ void Emitter::emit_begin(const core::Begin& n, Context& ctx, const Span& span) {
                             &ei.lam->upval_sources[uv].where);
                         if (src && src->slot == later_slot) {
                             ctx.emit_instr(OpCode::LoadLocal, ei.slot, span);
+                            if (ei.cell) ctx.emit_instr(OpCode::CellRef, 0, span);
                             ctx.emit_instr(OpCode::LoadLocal, later_slot, span);
                             ctx.emit_instr(OpCode::PatchClosureUpval,
                                            static_cast<uint32_t>(uv), span);
@@ -393,6 +400,7 @@ void Emitter::emit_begin(const core::Begin& n, Context& ctx, const Span& span) {
                     }
                 }
             }
+            letrec_inits.clear();
         }
     }
 }
@@ -412,9 +420,12 @@ void Emitter::emit_lambda_node(const core::Lambda& n, const Span& span, Context&
 }
 
 void Emitter::emit_set(const core::Set& n, Context& ctx, const Span& span) {
+    const bool target_cell = ctx.is_cell(n.target);
     std::optional<std::string> preferred_name;
     if (const auto* lam = std::get_if<core::Lambda>(&n.value->data)) {
-        if (const auto* target_local = std::get_if<core::Address::Local>(&n.target.where)) {
+        /// A variable in a cell can be reassigned, so calls to it are not known self calls.
+        const auto* target_local = std::get_if<core::Address::Local>(&n.target.where);
+        if (target_local && !target_cell) {
             std::vector<std::uint16_t> self_upval_slots;
             for (std::size_t i = 0; i < lam->upval_sources.size(); ++i) {
                 if (const auto* src_local =
@@ -436,10 +447,15 @@ void Emitter::emit_set(const core::Set& n, Context& ctx, const Span& span) {
     } else {
         emit_node(n.value, ctx);
     }
-    emit_address_store(n.target, ctx, span);
+    if (target_cell) {
+        emit_address_load(n.target, ctx, span);
+        ctx.emit_instr(OpCode::CellSet, 0, span);
+    } else {
+        emit_address_store(n.target, ctx, span);
+    }
 
     /// Fixup for letrec self-reference
-    if (const auto* lam = std::get_if<core::Lambda>(&n.value->data)) {
+    if (const auto* lam = target_cell ? nullptr : std::get_if<core::Lambda>(&n.value->data)) {
         if (const auto* target_local = std::get_if<core::Address::Local>(&n.target.where)) {
             for (size_t i = 0; i < lam->upval_sources.size(); ++i) {
                 if (const auto* src_local =
@@ -622,6 +638,23 @@ uint32_t Emitter::emit_lambda(const core::Lambda& lambda,
             ctx.func.upval_names[i] = sem_.bindings[uid.id].name;
     }
 
+    /// Variables that closures share with this function live in cells.
+    std::vector<std::uint16_t> cell_params;
+    const auto record_cell = [&](const core::BindingId& id) {
+        if (id.id >= sem_.bindings.size() || !sem_.bindings[id.id].cell) return;
+        const auto slot = sem_.bindings[id.id].slot;
+        if (slot >= ctx.local_cells.size()) ctx.local_cells.resize(slot + 1u, false);
+        ctx.local_cells[slot] = true;
+        cell_params.push_back(slot);
+    };
+    for (const auto& pid : lambda.params) record_cell(pid);
+    if (lambda.rest) record_cell(*lambda.rest);
+    ctx.upval_cells.resize(lambda.upvals.size(), false);
+    for (std::size_t i = 0; i < lambda.upvals.size(); ++i) {
+        const auto& uid = lambda.upvals[i];
+        ctx.upval_cells[i] = uid.id < sem_.bindings.size() && sem_.bindings[uid.id].cell;
+    }
+
     ActiveLambdaContext lambda_ctx;
     lambda_ctx.entry_pc = static_cast<uint32_t>(ctx.func.code.size());
     lambda_ctx.has_rest = lambda.arity.has_rest;
@@ -636,6 +669,16 @@ uint32_t Emitter::emit_lambda(const core::Lambda& lambda,
         it != pending_self_upval_slots_.end()) {
         lambda_ctx.self_upval_slots = std::move(it->second);
         pending_self_upval_slots_.erase(it);
+    }
+
+    /**
+     * Wrap them on entry, after entry_pc: a self tail call jumps back here, so
+     * each iteration of a loop gets its own variable.
+     */
+    for (const auto slot : cell_params) {
+        ctx.emit_instr(OpCode::LoadLocal, slot, lambda.body->span);
+        ctx.emit_instr(OpCode::MakeCell, 0, lambda.body->span);
+        ctx.emit_instr(OpCode::StoreLocal, slot, lambda.body->span);
     }
 
     active_lambda_stack_.push_back(std::move(lambda_ctx));

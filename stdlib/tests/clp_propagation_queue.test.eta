@@ -22,38 +22,10 @@
 ;;;      mark survive; bind-driven narrowings AFTER the mark are undone).
 
 (module clp-prop-queue-smoke
-  (import std.core std.collections std.logic std.clp)
+  (import std.test std.core std.collections std.logic std.clp)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module clp-prop-queue-smoke
-    ;; Dedicated smoke tests for the Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module clp-prop-queue-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "clp prop-queue smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── (1) Queue is empty at the user boundary ─────────────────────────
     (chk "queue size at start" 0 (%clp-prop-queue-size))
@@ -136,11 +108,61 @@
       (chk "z restored to mark-time" (range 2 11) (clp:domain-values (%clp-get-domain z)))
       (chk "queue empty after unwind" 0 (%clp-prop-queue-size)))
 
-    (newline)
-    (display "clp prop-queue smoke: ")
-    (display (if (= fail-count 0) "ALL GREEN" "FAIL"))
-    (display " (")
-    (display fail-count)
-    (display " failures)")
-    (newline)
-    (if (= fail-count 0) #t (error "clp_prop_queue_smoke failures"))))
+    ;; ── (6) Narrowing wakes the other constraints ───────────────────────
+    ;;
+    ;;   Binding q reaches a and b only by narrowing.  all-different must
+    ;;   still hear of it, or labelling q and r accepts a = b.  a and b have
+    ;;   no domain of their own: it comes from the offsets.
+    (let ((q (logic-var)) (r (logic-var)) (a (logic-var)) (b (logic-var)))
+      (clp:domain q 1 3)
+      (clp:domain r 1 3)
+      (clp:plus-offset a q 1)
+      (clp:plus-offset b r 0)
+      (chk "a takes its domain from q" '(2 3 4) (clp:domain-values (%clp-get-domain a)))
+      (chk "post all-diff on a, b" #t (clp:all-different (list a b)))
+      (let ((m (trail-mark)))
+        (chk "bind q=1" #t (unify q 1))
+        (chk "r=2 would make a=b" #f (unify r 2))
+        (chk "queue empty after failure" 0 (%clp-prop-queue-size))
+        (chk "r=3 is fine" #t (unify r 3))
+        (unwind-trail m))
+      (chk "7 of the 9 pairs differ" 7 (length (clp:labeling (list q r) 'solutions 'all))))
+
+    ;; ── (7) Posting drains the queue too ────────────────────────────────
+    ;;
+    ;;   y = x + 1 narrows y, which must narrow z = y + 1 before the post
+    ;;   returns; and a post that breaks an earlier constraint fails.
+    (let ((x (logic-var)) (y (logic-var)) (z (logic-var)))
+      (clp:domain x 1 2)
+      (clp:domain y 0 9)
+      (clp:domain z 0 9)
+      (clp:plus-offset z y 1)
+      (chk "post y=x+1" #t (clp:plus-offset y x 1))
+      (chk "z narrowed by the post" '(3 4) (clp:domain-values (%clp-get-domain z)))
+      (chk "queue empty after the post" 0 (%clp-prop-queue-size))
+      (chk "contradictory post fails" #f (clp:plus-offset z x 5))
+      (chk "queue empty after failed post" 0 (%clp-prop-queue-size)))
+
+    ;; ── (8) Propagation stops when nothing changes ──────────────────────
+    ;;
+    ;;   v = 7 leaves i in the sparse set {1,3}; narrowing i to the set it
+    ;;   already has must not wake the propagator again.
+    (let ((i (logic-var)) (v (logic-var)))
+      (clp:domain i 1 3)
+      (clp:domain v 0 9)
+      (chk "post element" #t (clp:element i '(7 2 7) v))
+      (chk "bind v=7" #t (unify v 7))
+      (chk "i in {1,3}" '(fd 1 3) (%clp-get-domain i)))
+
+    ;; ── (9) An undomained result still gets its bounds ──────────────────
+    (let ((x (logic-var)) (y (logic-var)) (s (logic-var)) (t (logic-var)) (p (logic-var)))
+      (clp:domain x 1 3)
+      (clp:domain y 2 4)
+      (clp:+ x y s)
+      (clp:sum (list x y) t)
+      (clp:* p x y)
+      (chk "x + y" '(z 3 7) (%clp-get-domain s))
+      (chk "sum" '(z 3 7) (%clp-get-domain t))
+      (chk "x * y" '(z 2 12) (%clp-get-domain p)))
+
+    (print-checks "clp propagation queue")))

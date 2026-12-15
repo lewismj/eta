@@ -577,6 +577,12 @@ namespace eta::reader::expander {
             if (is_reserved(s->name))
                 return std::unexpected(ExpandError{ExpandError::Kind::ReservedKeyword, lst.elems[1]->span(), "cannot define reserved keyword: "+s->name});
 
+            /// Forms after the value would never run: usually a misplaced bracket.
+            if (lst.elems.size() > 3)
+                return std::unexpected(ExpandError{ExpandError::Kind::InvalidSyntax, lst.elems[3] ? lst.elems[3]->span() : lst.span,
+                    "define " + s->name + ": expected one value, got " + std::to_string(lst.elems.size() - 2)
+                    + " (is a closing bracket misplaced?)"});
+
             auto rhs = expand_form(lst.elems[2]); if (!rhs) return std::unexpected(rhs.error());
             defined_names_.insert(s->name);
             return make_form(lst.span, "define", deep_clone(lst.elems[1]), std::move(*rhs));

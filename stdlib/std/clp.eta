@@ -212,17 +212,7 @@
     ;; Compute `clp:+`.
     ;;@example
     ;; (clp:+ 1 1 1)
-    (defun clp:+ (x y z)
-      ;; Native bounds-consistency propagator with re-firing on bind.
-      ;; Runs once immediately; attaches a re-propagator thunk to each var so
-      ;; subsequent bindings (of any of x/y/z) re-trigger narrowing.
-      (and
-        (%clp-fd-plus! x y z)
-        (let ((thunk (lambda () (%clp-fd-plus! x y z))))
-          (%clp-prop-attach! x thunk)
-          (%clp-prop-attach! y thunk)
-          (%clp-prop-attach! z thunk)
-          #t)))
+    (defun clp:+ (x y z) (%clp-post! (list x y z) (lambda () (%clp-fd-plus! x y z))))
 
     ;;@doc (clp:plus-offset y x k)
     ;;@category Clp
@@ -231,13 +221,7 @@
     ;; (clp:plus-offset 1 1 1)
     ;; (clp:plus-offset y x k)   posts y = x + k  (k a ground integer).
     ;; Useful for N-queens diagonal constraints: Ai = Qi + i, Bi = Qi  i.
-    (defun clp:plus-offset (y x k)
-      (and
-        (%clp-fd-plus-offset! y x k)
-        (let ((thunk (lambda () (%clp-fd-plus-offset! y x k))))
-          (%clp-prop-attach! y thunk)
-          (%clp-prop-attach! x thunk)
-          #t)))
+    (defun clp:plus-offset (y x k) (%clp-post! (list y x) (lambda () (%clp-fd-plus-offset! y x k))))
 
     ;;@doc (clp:abs y x)
     ;;@category Clp
@@ -245,13 +229,7 @@
     ;;@example
     ;; (clp:abs 1 1)
     ;; (clp:abs y x)   posts y = |x|.
-    (defun clp:abs (y x)
-      (and
-        (%clp-fd-abs! y x)
-        (let ((thunk (lambda () (%clp-fd-abs! y x))))
-          (%clp-prop-attach! y thunk)
-          (%clp-prop-attach! x thunk)
-          #t)))
+    (defun clp:abs (y x) (%clp-post! (list y x) (lambda () (%clp-fd-abs! y x))))
 
     ;;@doc (clp:* z x y)
     ;;@category Clp
@@ -259,14 +237,7 @@
     ;;@example
     ;; (clp:* 1 1 1)
     ;; (clp:* z x y)   posts z = x * y (bounds consistency).
-    (defun clp:* (z x y)
-      (and
-        (%clp-fd-times! z x y)
-        (let ((thunk (lambda () (%clp-fd-times! z x y))))
-          (%clp-prop-attach! z thunk)
-          (%clp-prop-attach! x thunk)
-          (%clp-prop-attach! y thunk)
-          #t)))
+    (defun clp:* (z x y) (%clp-post! (list z x y) (lambda () (%clp-fd-times! z x y))))
 
     ;;@doc (clp:sum xs s)
     ;;@category Clp
@@ -275,15 +246,7 @@
     ;; (clp:sum '() "sample")
     ;; (clp:sum xs s)   posts  xs = s.  `xs` is a list of logic vars
     ;; and/or ground integers.
-    (defun clp:sum (xs s)
-      (and
-        (%clp-fd-sum! xs s)
-        (let ((thunk (lambda () (%clp-fd-sum! xs s))))
-          (%clp-prop-attach! s thunk)
-          (let
-            loop
-            ((ys xs))
-            (cond ((null? ys) #t) (else (%clp-prop-attach! (car ys) thunk) (loop (cdr ys))))))))
+    (defun clp:sum (xs s) (%clp-post! (cons s xs) (lambda () (%clp-fd-sum! xs s))))
 
     ;;@doc (clp:scalar-product cs xs s)
     ;;@category Clp
@@ -292,14 +255,7 @@
     ;; (clp:scalar-product 'x '() "sample")
     ;; (clp:scalar-product cs xs s)   posts  cx = s.
     (defun clp:scalar-product (cs xs s)
-      (and
-        (%clp-fd-scalar-product! cs xs s)
-        (let ((thunk (lambda () (%clp-fd-scalar-product! cs xs s))))
-          (%clp-prop-attach! s thunk)
-          (let
-            loop
-            ((ys xs))
-            (cond ((null? ys) #t) (else (%clp-prop-attach! (car ys) thunk) (loop (cdr ys))))))))
+      (%clp-post! (cons s xs) (lambda () (%clp-fd-scalar-product! cs xs s))))
 
     ;;@doc (clp:element i xs v)
     ;;@category Clp
@@ -308,42 +264,56 @@
     ;; (clp:element 1 '() 1)
     ;; (clp:element i xs v)   posts xs[i] = v, one-based index.
     (defun clp:element (i xs v)
-      (and
-        (%clp-fd-element! i xs v)
-        (let ((thunk (lambda () (%clp-fd-element! i xs v))))
-          (%clp-prop-attach! i thunk)
-          (%clp-prop-attach! v thunk)
-          (let
-            loop
-            ((ys xs))
-            (cond ((null? ys) #t) (else (%clp-prop-attach! (car ys) thunk) (loop (cdr ys))))))))
+      (%clp-post! (cons i (cons v xs)) (lambda () (%clp-fd-element! i xs v))))
 
     ;;@doc (clp:<= x y)
     ;;@category Clp
     ;;@module std.clp
-    ;; Compute `clp:<=`.
+    ;; (clp:<= x y)   posts x <= y (bounds consistency).
     ;;@example
     ;; (clp:<= 1 1)
-    (defun clp:<= (x y)
-      (let ((dx (%clp-get-domain x)) (dy (%clp-get-domain y)))
-        (if (and dx dy (clp:domain-z? dx) (clp:domain-z? dy))
-          (let* ((nxhi (min (clp:domain-hi dx) (clp:domain-hi dy)))
-                 (nylo (max (clp:domain-lo dy) (clp:domain-lo dx))))
-            (if (or (> (clp:domain-lo dx) nxhi) (> nylo (clp:domain-hi dy)))
-              #f
-              (begin
-                (%clp-domain-z! x (clp:domain-lo dx) nxhi)
-                (%clp-domain-z! y nylo (clp:domain-hi dy))
-                #t)))
-          #t)))
+    (defun clp:<= (x y) (%clp-post! (list x y) (lambda () (%clp-leq! x y))))
 
     ;;@doc (clp:>= x y)
     ;;@category Clp
     ;;@module std.clp
-    ;; Compute `clp:>=`.
+    ;; (clp:>= x y)   posts x >= y (bounds consistency).
     ;;@example
     ;; (clp:>= 1 1)
     (defun clp:>= (x y) (clp:<= y x))
+
+    ;;@doc (%clp-bounds v)
+    ;;@category Clp
+    ;;@module std.clp
+    ;; `(lo . hi)` of an integer or of a variable with an integer domain,
+    ;; otherwise #f.  `v` is already dereferenced.
+    ;;@example
+    ;; (%clp-bounds 3)
+    (defun %clp-bounds (v)
+      (if (exact-integer? v)
+        (cons v v)
+        (let ((dom (%clp-get-domain v)))
+          (if (or (clp:domain-z? dom) (clp:domain-fd? dom))
+            (cons (clp:domain-lo dom) (clp:domain-hi dom))
+            #f))))
+
+    ;;@doc (%clp-leq! x y)
+    ;;@category Clp
+    ;;@module std.clp
+    ;; Propagator for x <= y, run as x + gap = y with gap >= 0.  Until both
+    ;; sides are bounded there is nothing to narrow.
+    ;;@example
+    ;; (%clp-leq! 1 2)
+    (defun %clp-leq! (x y)
+      (let ((dx (deref-lvar x)) (dy (deref-lvar y)))
+        (if (and (number? dx) (number? dy))
+          (<= dx dy)
+          (let ((bx (%clp-bounds dx)) (by (%clp-bounds dy)))
+            (if (and bx by)
+              (let ((gap (logic-var)))
+                (%clp-domain-z! gap 0 (max 0 (- (cdr by) (car bx))))
+                (%clp-fd-plus! dx gap dy))
+              #t)))))
 
     ;;  Generic propagator re-firing on variable binding 
     ;;
@@ -370,14 +340,27 @@
     ;; (%clp-prop-attach! 1 (lambda (x) x))
     ;; Attach a re-propagator thunk to `v`'s `'clp.prop` attribute.
     ;; No-op if `v` is already ground (ground values never fire hooks).
+    ;; If `v` was unified with another unbound variable, that one holds the
+    ;; attributes.
     (defun %clp-prop-attach! (v thunk)
-      (cond ((not (logic-var? (deref-lvar v))) #t)
-        (else
-          (let ((existing (get-attr v 'clp.prop)))
-            (put-attr v 'clp.prop (cons thunk (if existing existing '())))
-            #t))))
+      (let ((root (deref-lvar v)))
+        (if (logic-var? root)
+          (let ((existing (get-attr root 'clp.prop)))
+            (put-attr root 'clp.prop (cons thunk (if existing existing '())))))
+        #t))
 
     (register-prop-attr! 'clp.prop)
+
+    ;;@doc (%clp-post! vars thunk)
+    ;;@category Clp
+    ;;@module std.clp
+    ;; Post a constraint: attach its propagator to `vars`, then run it.
+    ;; Attaching first means it runs again if what it narrows changes one of
+    ;; its own variables, and that a constraint which fails here still fails
+    ;; a later labelling.
+    ;;@example
+    ;; (%clp-post! (list x y) (lambda () (%clp-fd-abs! y x)))
+    (defun %clp-post! (vars thunk) (for-each (lambda (v) (%clp-prop-attach! v thunk)) vars) (thunk))
 
     ;;  All-different (native Rgin matching) 
     ;;
@@ -397,14 +380,7 @@
     ;; Compute `clp:all-different`.
     ;;@example
     ;; (clp:all-different 'x)
-    (defun clp:all-different (vars)
-      (and
-        (%clp-fd-all-different! vars)
-        (let ((thunk (lambda () (%clp-fd-all-different! vars))))
-          (let
-            loop
-            ((ys vars))
-            (cond ((null? ys) #t) (else (%clp-prop-attach! (car ys) thunk) (loop (cdr ys))))))))
+    (defun clp:all-different (vars) (%clp-post! vars (lambda () (%clp-fd-all-different! vars))))
 
     ;;@doc (clp:<> x y)
     ;;@category Clp

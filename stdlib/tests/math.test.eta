@@ -11,8 +11,7 @@
     ;; Unit tests for std.math Uses `suite`.
     ;;@example
     ;; (display suite)
-    (define
-      suite
+    (define suite
       (make-group
         "std.math"
         (list
@@ -76,7 +75,13 @@
               (make-test "truncate negative" (lambda () (assert-equal -2.0 (truncate -2.5))))
               (make-test "round negative" (lambda () (assert-equal -3.0 (round -3.2))))
               (make-test "floor exact integer" (lambda () (assert-equal -4 (floor -4))))
-              (make-test "quotient negative" (lambda () (assert-equal -3.0 (quotient -7 2))))))
+              (make-test "quotient negative" (lambda () (assert-equal -3 (quotient -7 2))))
+              (make-test "quotient exact" (lambda () (assert-equal -4 (quotient 12 -3))))
+              ;; Above 2^53, where dividing as floats gives 4503599627370498
+              (make-test
+                "quotient large integer"
+                (lambda () (assert-equal 4503599627370497 (quotient 9007199254740995 2))))
+              (make-test "quotient of floats" (lambda () (assert-equal 3.0 (quotient 7.5 2))))))
 
           ;; ── modulo / remainder ───────────────────────────────────
           (make-group
@@ -107,5 +112,6 @@
               (make-test "sum" (lambda () (assert-equal 15 (sum '(1 2 3 4 5)))))
               (make-test "sum empty" (lambda () (assert-equal 0 (sum '()))))
               (make-test "product" (lambda () (assert-equal 120 (product '(1 2 3 4 5)))))
-              (make-test "product empty" (lambda () (assert-equal 1 (product '()))))))))
-      (print-tap (run suite)))))
+              (make-test "product empty" (lambda () (assert-equal 1 (product '())))))))))
+
+    (print-tap (run suite))))

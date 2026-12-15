@@ -55,8 +55,7 @@
                      (if (= i count) (get-output-string p) (begin (display piece p) (loop (+ i 1)))))))
           (loop 0))))
 
-    (define
-      suite
+    (define suite
       (make-group
         "std.regex"
         (list
@@ -123,7 +122,7 @@
               (let ((lines '("INFO boot" "ERROR disk full" "WARN high latency" "ERROR timeout")))
                 (assert-equal
                   '("ERROR disk full" "ERROR timeout")
-                  (filter (lambda (line) (regex:match? "^ERROR" line)) lines)))))
+                  (filter (lambda (line) (regex:search "^ERROR" line)) lines)))))
           (make-test
             "find-all handles 1mb input with offset accessors"
             (lambda ()
@@ -137,5 +136,6 @@
                       (assert-equal 5 (regex-match-end m0))
                       (assert-equal "42" (regex-match-group m0 1))
                       (assert-equal last-start (regex-match-start mlast))
-                      (assert-equal (+ last-start 5) (regex-match-end mlast))))))))))
-      (print-tap (run suite)))))
+                      (assert-equal (+ last-start 5) (regex-match-end mlast)))))))))))
+
+    (print-tap (run suite))))

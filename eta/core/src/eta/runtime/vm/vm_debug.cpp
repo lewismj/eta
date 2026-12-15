@@ -7,6 +7,7 @@
 #include <limits>
 #include "eta/runtime/actor/actor_system.h"
 #include "eta/runtime/builtin_catalog.h"
+#include "eta/runtime/cell.h"
 #include "eta/runtime/factory.h"
 #include "eta/runtime/ad_error.h"
 #include "eta/runtime/types/types.h"
@@ -132,7 +133,7 @@ std::vector<VarEntry> VM::get_locals(std::size_t frame_index) const {
         } else {
             e.name = "%" + std::to_string(slot);
         }
-        e.value    = stack_[stack_idx];
+        e.value    = unwrap_cell(heap_, stack_[stack_idx]);
         e.is_param = (slot < num_params);
         result.push_back(e);
     }
@@ -181,7 +182,12 @@ bool VM::set_local(std::size_t frame_index, std::size_t slot, LispVal value) {
     const std::size_t stack_idx = static_cast<std::size_t>(frame_fp) + slot;
     if (stack_idx >= stack_.size()) return false;
 
-    stack_[stack_idx] = value;
+    /// Closures that captured the variable share its cell, so write into it.
+    if (auto* cell = try_get_as<ObjectKind::Cell, types::Cell>(stack_[stack_idx])) {
+        cell->value = value;
+    } else {
+        stack_[stack_idx] = value;
+    }
     return true;
 }
 
@@ -230,7 +236,7 @@ std::vector<VarEntry> VM::get_upvalues(std::size_t frame_index) const {
             } else {
                 e.name = "&" + std::to_string(i);
             }
-            e.value = cl->upvals[i];
+            e.value = unwrap_cell(heap_, cl->upvals[i]);
             result.push_back(e);
         }
     }

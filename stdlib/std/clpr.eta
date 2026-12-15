@@ -140,11 +140,11 @@
     ;; (%clpr-prop-attach! 1 (lambda (x) x))
     ;; Attach a re-propagator thunk to v's 'clp.prop attribute.
     (defun %clpr-prop-attach! (v thunk)
-      (cond ((not (logic-var? (deref-lvar v))) #t)
-        (else
-          (let ((existing (get-attr v 'clp.prop)))
-            (put-attr v 'clp.prop (cons thunk (if existing existing '())))
-            #t))))
+      (let ((root (deref-lvar v)))
+        (if (logic-var? root)
+          (let ((existing (get-attr root 'clp.prop)))
+            (put-attr root 'clp.prop (cons thunk (if existing existing '())))))
+        #t))
 
     ;; Register 'clp.prop as an async-thunk attribute key (idempotent).
     (register-prop-attr! 'clp.prop)

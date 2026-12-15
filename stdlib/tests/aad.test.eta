@@ -11,8 +11,7 @@
     ;; Unit tests for std.aad Uses `suite`.
     ;;@example
     ;; (display suite)
-    (define
-      suite
+    (define suite
       (make-group
         "std.aad"
         (list
@@ -71,5 +70,6 @@
             (list
               (make-test
                 "with-checkpoint executes thunk"
-                (lambda () (assert-equal 42 (with-checkpoint (lambda () 42)))))))))
-      (print-tap (run suite)))))
+                (lambda () (assert-equal 42 (with-checkpoint (lambda () 42))))))))))
+
+    (print-tap (run suite))))

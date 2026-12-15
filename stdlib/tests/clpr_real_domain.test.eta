@@ -23,38 +23,10 @@
 ;;; underlying C++ paths are exercised by these eight sections.)
 
 (module clpr-domain-smoke
-  (import std.core std.collections std.logic std.clp std.clpr)
+  (import std.test std.core std.collections std.logic std.clp std.clpr)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module clpr-domain-smoke
-    ;; Smoke test for the RDomain Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module clpr-domain-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "clpr domain smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── 1. Round-trip: post then read back ──────────────────────────
     (let ((x (logic-var)))
@@ -142,9 +114,4 @@
       (%clp-domain-r! x 1.0 2.0 #f #t)
       (chk "open hi accepts 1.5" #t (unify x 1.5)))
 
-    ;; ── Summary ─────────────────────────────────────────────────────
-    (newline)
-    (if (= fail-count 0)
-      (display "clpr domain smoke: ALL PASS")
-      (begin (display "clpr domain smoke: ") (display fail-count) (display " FAILURE(S)")))
-    (newline)))
+    (print-checks "clpr real domains")))

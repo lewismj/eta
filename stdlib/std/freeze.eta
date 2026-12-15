@@ -66,8 +66,12 @@
         ((not (logic-var? (deref-lvar v))) (goal-thunk))
         (else
           ;; Still unbound  append to (or create) 'freeze attribute.
-          (let* ((existing (get-attr v 'freeze)) (pending (if existing existing '())))
-            (put-attr v 'freeze (cons goal-thunk pending))
+          ;; If v was unified with another unbound variable, that one holds
+          ;; the attributes.
+          (let* ((root (deref-lvar v))
+                 (existing (get-attr root 'freeze))
+                 (pending (if existing existing '())))
+            (put-attr root 'freeze (cons goal-thunk pending))
             #t))))
 
     ;;  dif 
@@ -121,11 +125,17 @@
     ;; (%dif-hook 'x 'x 'x)
     (defun %dif-hook (var bound-val attr-val)
       ;; attr-val is a list of (other-term . nil) witnesses  each entry
-      ;; is a term that must stay *different* from `var`.
+      ;; is a term that must stay *different* from `var`.  If `var` was
+      ;; bound to another unbound variable, that one takes the witnesses on.
       (let
         loop
         ((ws attr-val))
-        (cond ((null? ws) #t)
+        (cond ((null? ws)
+               (let ((root (deref-lvar bound-val)))
+                 (if (logic-var? root)
+                   (let ((existing (get-attr root 'dif)))
+                     (put-attr root 'dif (append attr-val (if existing existing '())))))
+                 #t))
           (else
             (let ((other (car (car ws))))
               (cond

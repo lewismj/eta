@@ -59,6 +59,7 @@ namespace eta::runtime::memory::heap {
         NngSocket,       ///< nng socket (wraps NngSocketPtr from stdlib/native/nng/)
         CompoundTerm,    ///< Structured logic term: functor symbol + argument list
         NativeObject,    ///< Sidecar-managed opaque object wrapper
+        Cell,            ///< Captured, assigned variable (internal; keep last: sidecars use these numbers)
     };
 
     ETA_ENUM_TO_STRING_BEGIN(ObjectKind)
@@ -92,6 +93,7 @@ namespace eta::runtime::memory::heap {
         ETA_ENUM_CASE(NngSocket)
         ETA_ENUM_CASE(CompoundTerm)
         ETA_ENUM_CASE(NativeObject)
+        ETA_ENUM_CASE(Cell)
     ETA_ENUM_TO_STRING_END("Unknown")
 
     inline std::ostream& operator<<(std::ostream& os, const ObjectKind k) {

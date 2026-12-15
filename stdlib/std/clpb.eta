@@ -65,11 +65,11 @@
     ;; boundary clean: CLP(B) is a self-contained module that only needs
     ;; std.clp for its domain accessors, not its internals.
     (defun %clpb-prop-attach! (v thunk)
-      (cond ((not (logic-var? (deref-lvar v))) #t)
-        (else
-          (let ((existing (get-attr v 'clp.prop)))
-            (put-attr v 'clp.prop (cons thunk (if existing existing '())))
-            #t))))
+      (let ((root (deref-lvar v)))
+        (if (logic-var? root)
+          (let ((existing (get-attr root 'clp.prop)))
+            (put-attr root 'clp.prop (cons thunk (if existing existing '())))))
+        #t))
 
     ;;  Domain 
 

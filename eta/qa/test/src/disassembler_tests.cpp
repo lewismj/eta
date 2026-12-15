@@ -82,6 +82,9 @@ BOOST_AUTO_TEST_CASE(disasm_all_opcodes_have_names) {
     check(OpCode::TrailMark);
     check(OpCode::UnwindTrail);
     check(OpCode::CopyTerm);
+    check(OpCode::MakeCell);
+    check(OpCode::CellRef);
+    check(OpCode::CellSet);
     check(OpCode::_Reserved1);
     check(OpCode::_Reserved2);
     check(OpCode::NumCmp);

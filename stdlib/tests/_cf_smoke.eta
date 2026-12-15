@@ -1,5 +1,5 @@
 (module causal.forest.smoke
-  (import std.core std.collections std.stats std.causal.cate std.causal.forest)
+  (import std.test std.core std.collections std.stats std.causal.cate std.causal.forest)
   (begin
 
     ;;@doc (make-row x z1 z2 y)
@@ -21,9 +21,6 @@
         (make-row 0 1 1 2.5)
         (make-row 1 1 1 4.6)))
 
-    (display "data ready")
-    (newline)
-
     (define cf
       (forest:fit-causal-forest
         d
@@ -43,20 +40,17 @@
         'seed
         42))
 
-    (display "fit ok")
-    (newline)
-
     (define p (forest:predict-cate cf (car d)))
-    (display "predict-cate => ")
-    (display p)
-    (newline)
+    (check-equal "predict-cate returns a number" #t (number? p))
 
     (define vi (forest:variable-importance cf))
-    (display "var-importance => ")
-    (display vi)
-    (newline)
+    (check-equal "variable-importance names each column" '(z1 z2) (map car vi))
+    (check-equal
+      "variable-importance weights are numbers"
+      '(#t #t)
+      (map (lambda (kv) (number? (cdr kv))) vi))
 
     (define la (forest:local-aipw cf (car d)))
-    (display "local-aipw => ")
-    (display la)
-    (newline)))
+    (check-equal "local-aipw returns a number" #t (number? la))
+
+    (print-checks "causal forest smoke")))

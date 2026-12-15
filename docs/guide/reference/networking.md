@@ -421,7 +421,9 @@ Inside the thunk, `(current-mailbox)` returns the thread's end of the socket.
 `spawn-thread` transfers a full capture set for the thunk: direct upvalues,
 nested closures, and referenced module-global values used by the closure
 bytecode.  This allows helper lambdas and module-level immutable data to run
-in the child VM without moving worker code to a separate file.
+in the child VM without moving worker code to a separate file. The child gets
+its own copy: a `set!` on a captured variable in one VM is not seen in the
+other.
 
 Supported captured values include numbers, strings, symbols, booleans, pairs,
 lists, vectors, bytevectors, and closures. Runtime-only handles such as ports,

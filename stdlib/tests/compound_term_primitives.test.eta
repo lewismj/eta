@@ -1,45 +1,21 @@
-;;; Smoke test for compound-term primitives.
+;;; Tests for the compound-term primitives.
 (module compound-smoke
+  (import std.test)
   (begin
-    (display "compound smoke: start\n")
 
-    ;;@doc (t)
-    ;;@category Tests
-    ;;@module compound-smoke
-    ;; Smoke test for compound-term primitives Uses `t`.
-    ;;@example
-    ;; (display t)
     (define t (term 'f 1 2 3))
-    (display "t = ")
-    (display t)
-    (newline)
-    (display "compound? t = ")
-    (display (compound? t))
-    (newline)
-    (display "compound? '(1 2 3) = ")
-    (display (compound? '(1 2 3)))
-    (newline)
-    (display "functor t = ")
-    (display (functor t))
-    (newline)
-    (display "arity   t = ")
-    (display (arity t))
-    (newline)
-    (display "arg 1 t = ")
-    (display (arg 1 t))
-    (newline)
-    (display "arg 3 t = ")
-    (display (arg 3 t))
-    (newline)
+    (check-equal "compound? on a term" #t (compound? t))
+    (check-equal "compound? on a list" #f (compound? '(1 2 3)))
+    (check-equal "functor" 'f (functor t))
+    (check-equal "arity" 3 (arity t))
+    (check-equal "arg 1" 1 (arg 1 t))
+    (check-equal "arg 3" 3 (arg 3 t))
 
     ;; 0-ary compound
     (define z (term 'zero))
-    (display "z = ")
-    (display z)
-    (newline)
-    (display "arity z = ")
-    (display (arity z))
-    (newline)
+    (check-equal "0-ary term is compound" #t (compound? z))
+    (check-equal "0-ary functor" 'zero (functor z))
+    (check-equal "0-ary arity" 0 (arity z))
 
     ;; unify two compound terms with variables
     (let* ((x (logic-var))
@@ -48,66 +24,31 @@
            (b (term 'point 2 y))
            (m (trail-mark))
            (ok (unify a b)))
-      (display "unify point(X,1) point(2,Y) = ")
-      (display ok)
-      (newline)
-      (display "  X = ")
-      (display (deref-lvar x))
-      (newline)
-      (display "  Y = ")
-      (display (deref-lvar y))
-      (newline)
+      (check-equal "unify point(X,1) point(2,Y)" #t ok)
+      (check-equal "X bound to 2" 2 (deref-lvar x))
+      (check-equal "Y bound to 1" 1 (deref-lvar y))
       (unwind-trail m)
-      (display "  after unwind X unbound? ")
-      (display (logic-var? x))
-      (newline))
+      (check-equal "X unbound after unwind" #t (logic-var? (deref-lvar x)))
+      (check-equal "Y unbound after unwind" #t (logic-var? (deref-lvar y))))
 
-    ;; functor mismatch fails
-    (let* ((a (term 'f 1)) (b (term 'g 1)) (ok (unify a b)))
-      (display "unify f(1) g(1) = ")
-      (display ok)
-      (newline))
-
-    ;; arity mismatch fails
-    (let* ((a (term 'f 1)) (b (term 'f 1 2)) (ok (unify a b)))
-      (display "unify f(1) f(1,2) = ")
-      (display ok)
-      (newline))
+    (check-equal "functor mismatch fails" #f (unify (term 'f 1) (term 'g 1)))
+    (check-equal "arity mismatch fails" #f (unify (term 'f 1) (term 'f 1 2)))
 
     ;; ground? sees into compound
     (let* ((x (logic-var)) (a (term 'f 1 x)))
-      (display "ground? f(1,X) = ")
-      (display (ground? a))
-      (newline)
+      (check-equal "ground? f(1,X) with X unbound" #f (ground? a))
       (unify x 42)
-      (display "ground? f(1,X=42) = ")
-      (display (ground? a))
-      (newline))
+      (check-equal "ground? f(1,X) with X=42" #t (ground? a)))
 
-    ;; copy-term preserves functor and freshens vars
+    ;; copy-term preserves the functor and sharing, and freshens variables
     (let* ((x (logic-var)) (a (term 'f x x)) (c (copy-term a)))
-      (display "orig = ")
-      (display a)
-      (newline)
-      (display "copy = ")
-      (display c)
-      (newline)
-      (display "copy compound? = ")
-      (display (compound? c))
-      (newline)
-      (display "copy functor  = ")
-      (display (functor c))
-      (newline)
-      (display "copy arg1 eq arg2 (sharing preserved)? = ")
-      (display (eq? (arg 1 c) (arg 2 c)))
-      (newline))
+      (check-equal "copy is compound" #t (compound? c))
+      (check-equal "copy keeps the functor" 'f (functor c))
+      (check-equal "copy keeps sharing" #t (eq? (arg 1 c) (arg 2 c)))
+      (check-equal "copy has fresh variables" #f (eq? x (arg 1 c))))
 
-    ;; occurs-check still works through compound
+    ;; occurs-check works through compound
     (set-occurs-check! 'always)
-    (let* ((x (logic-var)) (m (trail-mark)) (ok (unify x (term 'f x))))
-      (unwind-trail m)
-      (display "cyclic compound unify (always) = ")
-      (display ok)
-      (newline))
+    (let ((x (logic-var))) (check-equal "cyclic compound unify fails" #f (unify x (term 'f x))))
 
-    (display "compound smoke: done\n")))
+    (print-checks "compound terms")))

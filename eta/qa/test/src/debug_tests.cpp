@@ -598,6 +598,52 @@ BOOST_AUTO_TEST_CASE(get_locals_does_not_crash) {
     BOOST_CHECK(stopped);
 }
 
+/// The debugger shows an assigned capture's value, and setting it reaches the closure.
+BOOST_AUTO_TEST_CASE(locals_and_upvalues_look_through_cells) {
+    DebugFixture f;
+    VM* machine = nullptr;
+    std::vector<std::pair<std::string, int64_t>> seen;
+    const auto note = [&](const std::vector<VarEntry>& vars) {
+        for (const auto& v : vars) {
+            if (v.name != "n") continue;
+            auto n = nanbox::ops::decode<int64_t>(v.value);
+            seen.emplace_back(v.name, n ? *n : -1);
+        }
+    };
+    f.builtins.register_builtin("probe-local!", 0, false,
+        [&](types::PrimitiveArgs) -> std::expected<nanbox::LispVal, error::RuntimeError> {
+            const auto locals = machine->get_locals(0);
+            note(locals);
+            for (std::size_t i = 0; i < locals.size(); ++i) {
+                if (locals[i].name == "n")
+                    (void)machine->set_local(0, i, *nanbox::ops::encode<int64_t>(41));
+            }
+            return nanbox::True;
+        });
+    f.builtins.register_builtin("probe-upvalue", 0, false,
+        [&](types::PrimitiveArgs) -> std::expected<nanbox::LispVal, error::RuntimeError> {
+            note(machine->get_upvalues(0));
+            return nanbox::True;
+        });
+
+    auto* main_fn = f.compile(
+        "(module test\n"
+        "  (define result\n"
+        "    ((lambda (n bump)\n"
+        "       (set! bump (lambda () (probe-upvalue) (set! n (+ n 1)) (probe-upvalue) n))\n"
+        "       (probe-local!)\n"
+        "       (bump)) 1 #f)))");
+    auto vm = f.make_vm();
+    machine = vm.get();
+    BOOST_REQUIRE(f.builtins.install(f.heap, vm->globals(), f.last_total_globals_).has_value());
+    BOOST_REQUIRE(vm->execute(*main_fn).has_value());
+
+    BOOST_REQUIRE_EQUAL(seen.size(), 3u);
+    BOOST_CHECK_EQUAL(seen[0].second, 1);
+    BOOST_CHECK_EQUAL(seen[1].second, 41);
+    BOOST_CHECK_EQUAL(seen[2].second, 42);
+}
+
 BOOST_AUTO_TEST_CASE(set_local_updates_paused_frame_slot) {
     DebugFixture f;
     const std::string src =

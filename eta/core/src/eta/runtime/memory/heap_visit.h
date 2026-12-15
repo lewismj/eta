@@ -31,6 +31,8 @@ namespace eta::runtime::memory::heap {
 
         /// Fallback for leaf/unknown kinds (no outward edges)
         virtual R visit_leaf(ObjectKind kind, const void* payload) = 0;
+
+        virtual R visit_cell(const eta::runtime::types::Cell& cell) = 0;
     };
 
     template <typename R>
@@ -52,6 +54,7 @@ namespace eta::runtime::memory::heap {
             case HashSet:      return v.visit_hash_set(*static_cast<const eta::runtime::types::HashSet*>(payload));
             case CsvReader:    return v.visit_csv_reader(*static_cast<const eta::runtime::types::CsvReader*>(payload));
             case CompoundTerm: return v.visit_compound_term(*static_cast<const eta::runtime::types::CompoundTerm*>(payload));
+            case Cell:         return v.visit_cell(*static_cast<const eta::runtime::types::Cell*>(payload));
             case ProcessHandle:return v.visit_process_handle(*static_cast<const eta::runtime::types::ProcessHandleObject*>(payload));
 
             case Fixnum:

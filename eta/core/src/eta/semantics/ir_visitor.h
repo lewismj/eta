@@ -78,6 +78,8 @@ struct IRVisitor {
                 val.lvar = derived->visit(val.lvar, false);
             } else if constexpr (std::is_same_v<T, core::UnwindTrail>) {
                 val.mark = derived->visit(val.mark, false);
+            } else if constexpr (std::is_same_v<T, core::CopyTerm>) {
+                val.term = derived->visit(val.term, false);
             }
         }, node->data);
 

@@ -18,6 +18,7 @@
 #include "eta/runtime/memory/heap.h"
 #include "eta/runtime/memory/intern_table.h"
 #include "eta/runtime/error.h"
+#include "eta/runtime/types/logic_var.h"
 #include "eta/runtime/types/pid.h"
 #include "eta/reader/lexer.h"
 #include "eta/runtime/clp/constraint_store.h"
@@ -156,10 +157,10 @@ struct PendingExceptionTransfer {
 
 /// Result of dispatch_callee helper
 enum class DispatchAction {
-    Continue,       ///< Callee was primitive or continuation; result already pushed
+    Continue,       ///< Callee was primitive; result already pushed
     SetupFrame,     ///< Caller should set up a new frame (for Call)
     TailReuse,      ///< Caller should reuse current frame (for TailCall)
-    NonLocalTransfer, ///< Control transferred to a catch handler; caller must not post-process result
+    NonLocalTransfer, ///< Control went to a catch handler or continuation; caller must not post-process result
 };
 
 struct DispatchResult {
@@ -525,6 +526,22 @@ public:
      */
     void enqueue_propagator(LispVal thunk);
 
+    /**
+     * Trailed domain write by a propagator: as trail_set_domain, and queue the
+     * propagators attached to the variable, since its domain has changed.
+     * Call it only for a real change, or propagation never ends. The caller
+     * finishes with settle_propagators().
+     */
+    void narrow_domain(memory::heap::ObjectId id, clp::Domain dom);
+
+    /**
+     * Finish a propagator that reported `ok`. Inside a unify, the outer unify
+     * drains the queue. A propagator called directly (a constraint being
+     * posted) has no outer unify, so drain here; returns false, with the
+     * drained propagators' changes undone, if one fails.
+     */
+    bool settle_propagators(bool ok);
+
     [[nodiscard]] std::size_t prop_queue_size() const noexcept { return prop_queue_.size(); }
 
     /**
@@ -585,7 +602,7 @@ public:
      *
      * When enabled, any opcode that would visibly mutate state outside the
      * caller-owned transient stack (`StoreGlobal`, `StoreUpval`,
-     * `PatchClosureUpval`) returns `RuntimeErrorCode::SandboxViolation`
+     * `CellSet`, `PatchClosureUpval`) returns `RuntimeErrorCode::SandboxViolation`
      * instead of executing.  Other mutating effects (logic-var bindings via
      * `Unify`, attribute writes, CLP store updates) are *trail-bound* and
      * therefore safe to execute speculatively as long as the caller rolls
@@ -710,7 +727,7 @@ private:
     std::atomic<bool> interrupt_flag_{false};
 
     /**
-     * When true, mutating opcodes (StoreGlobal/StoreUpval/PatchClosureUpval)
+     * When true, mutating opcodes (StoreGlobal/StoreUpval/CellSet/PatchClosureUpval)
      * refuse to execute and instead surface a SandboxViolation error.
      */
     bool sandbox_mode_{false};
@@ -883,6 +900,14 @@ private:
      * should always call `unify`.
      */
     bool unify_internal(LispVal a, LispVal b);
+
+    /**
+     * Var-var unification: the surviving variable takes on the constraints of
+     * the one bound to it.  Both write through the trail and return false on
+     * failure, leaving the rollback to the caller.
+     */
+    bool carry_propagators(const types::LogicVar& from, LispVal to);
+    bool merge_simplex_bounds(memory::heap::ObjectId from, memory::heap::ObjectId to);
 
     /**
      * Drain any pending propagator thunks (queue).  Called by the

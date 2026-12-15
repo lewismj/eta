@@ -297,9 +297,71 @@ BOOST_AUTO_TEST_CASE(emit_load_upval) {
     BOOST_CHECK(has_opcode(OpCode::LoadUpval));
 }
 
-BOOST_AUTO_TEST_CASE(emit_store_upval) {
-    compile("(module m (define f (lambda (x) (lambda () (set! x 1)))))");
-    BOOST_CHECK(has_opcode(OpCode::StoreUpval));
+/**
+ * Cells: variables that are both captured and assigned
+ */
+
+BOOST_AUTO_TEST_CASE(emit_cell_set) {
+    compile("(module m (define f (lambda (x) (lambda () (set! x 1) x))))");
+    BOOST_CHECK_EQUAL(count_opcode(OpCode::MakeCell), 1);
+    BOOST_CHECK_EQUAL(count_opcode(OpCode::CellSet), 1);
+    BOOST_CHECK_EQUAL(count_opcode(OpCode::CellRef), 1);
+    /// Writing to a closure's own copy of the variable is what cells replace.
+    BOOST_CHECK(!has_opcode(OpCode::StoreUpval));
+}
+
+BOOST_AUTO_TEST_CASE(emit_cell_for_assignment_in_the_enclosing_function) {
+    compile("(module m (define f (lambda (x) (define g (lambda () x)) (set! x 1) (g))))");
+    BOOST_CHECK_EQUAL(count_opcode(OpCode::MakeCell), 1);
+    BOOST_CHECK_EQUAL(count_opcode(OpCode::CellSet), 1);
+}
+
+BOOST_AUTO_TEST_CASE(emit_cell_inside_copy_term) {
+    compile("(module m (define f (lambda (x) (copy-term ((lambda () (set! x 1) x))))))");
+    BOOST_CHECK_EQUAL(count_opcode(OpCode::MakeCell), 1);
+}
+
+BOOST_AUTO_TEST_CASE(emit_no_cell_unless_captured_and_assigned) {
+    compile("(module m "
+            "  (define captured (lambda (x) (lambda () x))) "
+            "  (define assigned (lambda (x) (set! x 1) x)) "
+            "  (define global 0) "
+            "  (define bump (lambda () (set! global 1))))");
+    BOOST_CHECK(!has_opcode(OpCode::MakeCell));
+    BOOST_CHECK(!has_opcode(OpCode::CellRef));
+    BOOST_CHECK(!has_opcode(OpCode::CellSet));
+}
+
+/// Initialising a letrec is not an assignment, so loops keep the direct jump.
+BOOST_AUTO_TEST_CASE(emit_no_cell_for_letrec_initialisers) {
+    compile("(module m (define f (lambda (v) "
+            "  (define n (car v)) "
+            "  (define step (lambda (i) (- i 1))) "
+            "  (define loop (lambda (i) (if (eq? i n) i (loop (step i))))) "
+            "  (loop 9))))");
+    BOOST_CHECK(!has_opcode(OpCode::MakeCell));
+    bool backward_jump = false;
+    for (const auto& func : registry.all())
+        for (const auto& instr : func.code)
+            if (instr.opcode == OpCode::Jump && instr.arg > 0x7FFFFFFFu) backward_jump = true;
+    BOOST_CHECK(backward_jump);
+}
+
+BOOST_AUTO_TEST_CASE(emit_cell_for_letrec_variable_captured_before_its_value) {
+    compile("(module m (define f (lambda () "
+            "  (define get (lambda () n)) "
+            "  (define n 10) "
+            "  (get))))");
+    BOOST_CHECK_EQUAL(count_opcode(OpCode::MakeCell), 1);
+}
+
+BOOST_AUTO_TEST_CASE(emit_cell_for_letrec_function_assigned_again) {
+    compile("(module m (define f (lambda () "
+            "  (define g (lambda () (g))) "
+            "  (set! g (lambda () 1)) "
+            "  (g))))");
+    BOOST_CHECK_EQUAL(count_opcode(OpCode::MakeCell), 1);
+    BOOST_CHECK(!has_opcode(OpCode::PatchClosureUpval));
 }
 
 /**

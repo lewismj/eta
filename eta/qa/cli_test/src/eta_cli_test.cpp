@@ -1530,6 +1530,91 @@ BOOST_AUTO_TEST_CASE(test_command_runs_project_tests) {
     BOOST_TEST(test_run.output.find("ok 1 - answer") != std::string::npos);
 }
 
+/// Runs `body` as the only test file of a package.
+static CommandResult run_test_file(const TempDir& temp, const std::string& body) {
+    temp.write_file("app/eta.toml", make_manifest("app", "1.0.0"));
+    temp.write_file("app/src/app.eta", "(module app (begin))\n");
+    temp.write_file("app/tests/only.test.eta",
+                    "(module app.tests.only\n  (import std.test)\n  (begin\n" + body + "))\n");
+    return run_eta(temp.path / "app", {"test"});
+}
+
+/// Regression: a test file that printed no results was reported as a pass,
+/// which hid ten stdlib test files whose tests never ran.
+BOOST_AUTO_TEST_CASE(test_command_fails_a_file_without_results) {
+    struct Case { const char* body; const char* problem; };
+    const Case cases[] = {
+        {R"eta((define suite (make-test "never run" (lambda () (assert-true #t)))))eta",
+         "no test results"},
+        {R"eta((print-tap (run (make-group "empty" '()))))eta", "no test results"},
+        {R"eta((check-equal "never printed" 1 1))eta", "no test results"},
+        {R"eta((display "TAP version 13\n1..3\nok 1 - a\nok 2 - b\n"))eta",
+         "planned 3 tests, reported 2"},
+        {R"eta((display "ok 1 - a\n"))eta", "no TAP plan"},
+    };
+    for (const auto& c : cases) {
+        BOOST_TEST_CONTEXT(c.body) {
+            TempDir temp;
+            const auto result = run_test_file(temp, c.body);
+            BOOST_TEST(result.exit_code != 0);
+            BOOST_TEST(result.output.find("not ok") != std::string::npos, result.output);
+            BOOST_TEST(result.output.find(c.problem) != std::string::npos, result.output);
+        }
+    }
+}
+
+/// The mistake itself: print-tap inside the define.
+BOOST_AUTO_TEST_CASE(test_command_fails_print_tap_inside_define) {
+    TempDir temp;
+    const auto result = run_test_file(temp, R"eta(
+    (define suite
+      (make-test "never run" (lambda () (assert-true #t)))
+      (print-tap (run suite)))
+)eta");
+    BOOST_TEST(result.exit_code != 0);
+    BOOST_TEST(result.output.find("expected one value") != std::string::npos, result.output);
+}
+
+BOOST_AUTO_TEST_CASE(test_command_counts_passes_and_failures) {
+    TempDir temp;
+    const auto result = run_test_file(temp, R"eta(
+    (print-tap
+      (run
+        (make-group "g"
+          (list
+            (make-test "good" (lambda () (assert-equal 1 1)))
+            (make-test "bad" (lambda () (assert-equal 1 2)))))))
+)eta");
+    BOOST_TEST(result.exit_code != 0);
+    BOOST_TEST(result.output.find("1..2") != std::string::npos, result.output);
+    BOOST_TEST(result.output.find("not ok 2 - bad") != std::string::npos, result.output);
+}
+
+/// check-equal compares when it is called, so a later change to a value
+/// (here a logic variable unbound again) does not alter the result.
+BOOST_AUTO_TEST_CASE(test_command_runs_checks_made_as_the_file_runs) {
+    TempDir temp;
+    const auto passing = run_test_file(temp, R"eta(
+    (let* ((x (logic-var)) (m (trail-mark)) (ok (unify x 5)))
+      (check-equal "bound" 5 (deref-lvar x))
+      (check-equal "in a list" '(#t 5) (list ok (deref-lvar x)))
+      (unwind-trail m))
+    (print-checks "checks")
+)eta");
+    BOOST_TEST(passing.exit_code == 0, passing.output);
+    BOOST_TEST(passing.output.find("ok 2 - in a list") != std::string::npos, passing.output);
+
+    TempDir other;
+    const auto failing = run_test_file(other, R"eta(
+    (check-equal "wrong" 1 2)
+    (check-equal "still runs" 2 2)
+    (print-checks "checks")
+)eta");
+    BOOST_TEST(failing.exit_code != 0);
+    BOOST_TEST(failing.output.find("not ok 1 - wrong") != std::string::npos, failing.output);
+    BOOST_TEST(failing.output.find("ok 2 - still runs") != std::string::npos, failing.output);
+}
+
 BOOST_AUTO_TEST_CASE(vendor_materializes_path_dependency_modules) {
     TempDir temp;
     temp.write_file("app/eta.toml",

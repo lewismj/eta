@@ -52,6 +52,10 @@ namespace eta::runtime::memory::gc {
             }
         }
 
+        void visit_cell(const types::Cell& cell) override {
+            callback(cell.value);
+        }
+
         void visit_vector(const types::Vector& vec) override {
             for (auto elem : vec.elements) callback(elem);
         }

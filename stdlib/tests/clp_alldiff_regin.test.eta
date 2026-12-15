@@ -10,38 +10,10 @@
 ;;;     Régin          →  Z narrows to {3}  (1 and 2 are consumed by X,Y)
 
 (module clp-alldiff-regin-smoke
-  (import std.core std.collections std.logic std.clp)
+  (import std.test std.core std.collections std.logic std.clp)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module clp-alldiff-regin-smoke
-    ;; Smoke test for the native Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module clp-alldiff-regin-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "clp alldiff (Régin) smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── 1. Canonical Régin-stronger-than-AC-3 pruning ────────────────
     ;; X,Y ∈ {1,2}, Z ∈ {1,2,3}, all-different ⇒ Z must be 3.
@@ -50,7 +22,7 @@
       (clp:in-fd y 1 2)
       (clp:in-fd z 1 2 3)
       (chk "all-different post" #t (clp:all-different (list x y z)))
-      (chk "Z narrowed to {3} by Régin" 3 (deref-lvar z)))
+      (chk "Z narrowed to {3} by Régin" '(3) (clp:domain-values (%clp-get-domain z))))
 
     ;; ── 2. Feasibility: pigeonhole (4 vars in {1,2,3}) fails on post ──
     (let ((a (logic-var)) (b (logic-var)) (c (logic-var)) (d (logic-var)))
@@ -142,9 +114,4 @@
           'strategy
           'ff)))
 
-    ;; ── Summary ────────────────────────────────────────────────────
-    (newline)
-    (if (= fail-count 0)
-      (display "clp alldiff (Régin) smoke: ALL PASS")
-      (begin (display "clp alldiff (Régin) smoke: ") (display fail-count) (display " FAILURE(S)")))
-    (newline)))
+    (print-checks "clp all-different (Regin)")))

@@ -22,6 +22,7 @@
 #include "eta/docs/stdlib_docs.h"
 #include "eta/reader/special_form_docs.h"
 #include "eta/runtime/builtin_metadata.h"
+#include "eta/runtime/cell.h"
 #include "eta/runtime/port.h"
 #include "eta/runtime/vm/vm.h"
 #include "eta/runtime/vm/disassembler.h"
@@ -247,7 +248,7 @@ void DapServer::handle_environment(const Value& id, const Value& args) {
                 } else {
                     e.name = "&" + std::to_string(i);
                 }
-                e.value = cl->upvals[i];
+                e.value = runtime::unwrap_cell(heap, cl->upvals[i]);
                 upvalue_entries.push_back(std::move(e));
             }
 

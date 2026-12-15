@@ -23,7 +23,7 @@ Regular-expression helpers and match-payload accessors over the
 
 | Symbol | Description |
 | --- | --- |
-| `(regex:match? r str)` | True when `r` matches anywhere in `str`. |
+| `(regex:match? r str)` | True when `r` matches the whole of `str`. To find a match anywhere, use `regex:search`. |
 | `(regex:search r str)` | Return first match, or `#f`. |
 | `(regex:find-all r str)` | List of all non-overlapping matches. |
 | `(regex:split r str)` | Split `str` at matches of `r`. |

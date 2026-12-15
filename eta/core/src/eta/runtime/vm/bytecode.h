@@ -41,7 +41,7 @@ enum class OpCode : std::uint8_t {
     LoadLocal,   ///< [slot] -> push(stack[fp + slot])
     StoreLocal,  ///< [slot] -> stack[fp + slot] = pop()
     LoadUpval,   ///< [index] -> push(closure->upvals[index])
-    StoreUpval,  ///< [index] -> closure->upvals[index] = pop()
+    StoreUpval,  ///< [index] -> closure->upvals[index] = pop()  (older .etac only; see CellSet)
     LoadGlobal,  ///< [global_idx] -> push(globals[global_idx])
     StoreGlobal, ///< [global_idx] -> globals[global_idx] = pop()
 
@@ -107,6 +107,14 @@ enum class OpCode : std::uint8_t {
 
     /// Numeric comparison: [a b ->] pop b, pop a; push (a <op> b). arg = numeric_ops::CmpOp
     NumCmp,
+
+    /**
+     * Cells: variables that are both captured by a closure and assigned.
+     * LoadLocal/LoadUpval push the cell itself; these read and write it.
+     */
+    MakeCell,       ///< [value ->] pop value; push a new cell holding it
+    CellRef,        ///< [cell ->] pop cell; push its value
+    CellSet,        ///< [value cell ->] pop cell, pop value; store value in the cell
 
     /**
      * WAM-style logic opcodes in the shared VM opcode table.
@@ -188,6 +196,9 @@ constexpr const char* to_string(OpCode op) noexcept {
         case _Reserved1:        return "_Reserved1";
         case _Reserved2:        return "_Reserved2";
         case NumCmp:            return "NumCmp";
+        case MakeCell:          return "MakeCell";
+        case CellRef:           return "CellRef";
+        case CellSet:           return "CellSet";
         case WamGetVar:         return "WamGetVar";
         case WamGetVal:         return "WamGetVal";
         case WamGetConst:       return "WamGetConst";

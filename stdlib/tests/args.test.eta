@@ -59,6 +59,12 @@
                 (assert-equal '("a" "b") (args:get r 't))
                 (assert-equal '("-z") (args:get r 'positional)))))
           (make-test
+            "positional defaults in a spec are used"
+            (lambda ()
+              (let ((r (args:parse tuple-spec '())))
+                (assert-equal "x" (args:get r 'o))
+                (assert-equal 0 (args:get r 'n)))))
+          (make-test
             "missing value does not consume next option token"
             (lambda ()
               (let ((p

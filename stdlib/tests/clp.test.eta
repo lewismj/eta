@@ -11,8 +11,7 @@
     ;; Unit tests for std.clp Uses `suite`.
     ;;@example
     ;; (display suite)
-    (define
-      suite
+    (define suite
       (make-group
         "std.clp"
         (list
@@ -109,11 +108,12 @@
                     (clp:domain y 1 2)
                     (let ((ok (clp:solve (list x y)))) (unwind-trail m) (assert-true ok)))))
               (make-test
-                "solve empty domain fails"
+                "an empty domain is an error"
                 (lambda ()
-                  (let* ((x (logic-var)) (m (trail-mark)))
-                    (clp:in-fd x) ;; empty FD
-                    (let ((ok (clp:solve (list x)))) (unwind-trail m) (assert-false ok)))))
+                  (assert-equal
+                    'raised
+                    (let ((r (catch (begin (clp:in-fd (logic-var)) 'returned))))
+                      (if (eq? r 'returned) r 'raised)))))
               (make-test
                 "solve already-ground variable passes through"
                 (lambda ()
@@ -140,5 +140,6 @@
                     (clp:domain x 1 10)
                     (clp:domain y 4 10)
                     (clp:>= x y)
-                    (assert-equal 4 (clp:domain-lo (%clp-get-domain x))))))))))
-      (print-tap (run suite)))))
+                    (assert-equal 4 (clp:domain-lo (%clp-get-domain x)))))))))))
+
+    (print-tap (run suite))))

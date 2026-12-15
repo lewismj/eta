@@ -62,6 +62,7 @@ enum SpawnCaptureTag : uint8_t {
     SCT_ClosureRef = 14,
     SCT_GlobalRef  = 15,
     SCT_Pid        = 16,
+    SCT_CellRef    = 17, ///< captured, assigned variable: index into the cell table
 };
 
 struct SpawnCapturedGlobal {
@@ -98,6 +99,15 @@ struct SpawnCaptureWriter {
 
     std::unordered_map<ObjectId, uint32_t> closure_ids{};
     std::vector<ClosureNode> closures{};
+
+    /// Cells by id, so closures that share a variable still share one after the copy.
+    struct CellNode {
+        LispVal value{nanbox::Nil};
+        std::vector<uint8_t> encoded;
+    };
+    std::unordered_map<ObjectId, uint32_t> cell_ids{};
+    std::vector<CellNode> cells{};
+
     std::unordered_set<ObjectId> active_containers{};
     std::string error_msg{};
 
@@ -216,6 +226,15 @@ struct SpawnCaptureWriter {
             return true;
         }
 
+        if (auto* cell = heap.try_get_as<ObjectKind::Cell, types::Cell>(id)) {
+            const auto [it, inserted] =
+                cell_ids.try_emplace(id, static_cast<uint32_t>(cells.size()));
+            if (inserted) cells.push_back(CellNode{cell->value, {}});
+            write_u8(out, SCT_CellRef);
+            write_u32(out, it->second);
+            return true;
+        }
+
         HeapEntry entry{};
         const auto kind = heap.try_get(id, entry) ? entry.header.kind : ObjectKind::Unknown;
         return fail(root_label,
@@ -293,6 +312,7 @@ struct SpawnCaptureReader {
 
     std::vector<LispVal> closures{};
     std::vector<uint32_t> closure_upval_counts{};
+    std::vector<LispVal> cells{};
 
     static std::unexpected<RuntimeError> err(std::string msg) {
         return std::unexpected(RuntimeError{VMError{
@@ -443,6 +463,12 @@ struct SpawnCaptureReader {
                 if (id >= closures.size()) return err("closure ref out of range");
                 return closures[id];
             }
+            case SCT_CellRef: {
+                uint32_t id = 0;
+                if (!read_u32(id)) return err("truncated cell ref");
+                if (id >= cells.size()) return err("cell ref out of range");
+                return cells[id];
+            }
             case SCT_GlobalRef: {
                 uint32_t slot = 0;
                 if (!read_u32(slot)) return err("truncated global ref");
@@ -508,13 +534,25 @@ serialize_spawn_capture(
     }
 
     /**
-     * Breadth-first over the closure graph: encoding a closure's upvalues
-     * appends any closure not seen yet to writer.closures, which may
-     * reallocate it. So no reference into writer.closures is held across
-     * write_value: the upvalues are copied out and the encoding is stored
+     * Breadth-first over the closure graph: encoding a closure's upvalues or
+     * a cell's value appends any closure or cell not seen yet to the writer's
+     * tables, which may reallocate them. So no reference into them is held
+     * across write_value: the values are copied out and the encoding is stored
      * back by index afterwards.
      */
-    for (std::size_t i = 0; i < writer.closures.size(); ++i) {
+    std::size_t next_cell = 0;
+    for (std::size_t i = 0; i < writer.closures.size() || next_cell < writer.cells.size();) {
+        if (next_cell < writer.cells.size()) {
+            const LispVal value = writer.cells[next_cell].value;
+            std::vector<uint8_t> encoded;
+            const auto root = std::string("captured variable[") + std::to_string(next_cell) + "]";
+            if (!writer.write_value(value, encoded, root)) {
+                return std::unexpected(writer.error_msg.empty()
+                    ? std::string("failed to encode captured variable") : writer.error_msg);
+            }
+            writer.cells[next_cell++].encoded = std::move(encoded);
+            continue;
+        }
         const std::vector<LispVal> node_upvals = writer.closures[i].upvals;
         std::vector<std::vector<uint8_t>> encoded(node_upvals.size());
         for (std::size_t j = 0; j < node_upvals.size(); ++j) {
@@ -526,6 +564,7 @@ serialize_spawn_capture(
             }
         }
         writer.closures[i].encoded_upvals = std::move(encoded);
+        ++i;
     }
 
     std::vector<uint8_t> out;
@@ -533,6 +572,7 @@ serialize_spawn_capture(
 
     detail::SpawnCaptureWriter::write_u8(out, SPAWN_CAPTURE_VERSION_BYTE);
     detail::SpawnCaptureWriter::write_u32(out, static_cast<uint32_t>(writer.closures.size()));
+    detail::SpawnCaptureWriter::write_u32(out, static_cast<uint32_t>(writer.cells.size()));
 
     for (const auto& node : writer.closures) {
         detail::SpawnCaptureWriter::write_u32(out, node.func_idx);
@@ -542,6 +582,9 @@ serialize_spawn_capture(
         for (const auto& up_chunk : node.encoded_upvals) {
             out.insert(out.end(), up_chunk.begin(), up_chunk.end());
         }
+    }
+    for (const auto& cell : writer.cells) {
+        out.insert(out.end(), cell.encoded.begin(), cell.encoded.end());
     }
 
     detail::SpawnCaptureWriter::write_u32(out, static_cast<uint32_t>(upval_chunks.size()));
@@ -584,6 +627,21 @@ deserialize_spawn_capture(
     if (!reader.read_u32(closure_count)) {
         return detail::SpawnCaptureReader::err("truncated closure count");
     }
+    uint32_t cell_count = 0;
+    if (!reader.read_u32(cell_count)) {
+        return detail::SpawnCaptureReader::err("truncated cell count");
+    }
+    /// Every cell needs at least its value's tag byte.
+    if (cell_count > reader.data.size() - reader.pos) {
+        return detail::SpawnCaptureReader::err("cell count exceeds remaining payload");
+    }
+    reader.cells.reserve(std::min<std::size_t>(cell_count, detail::kMaxCaptureReserve));
+    for (uint32_t i = 0; i < cell_count; ++i) {
+        auto cell = make_cell(heap, nanbox::Nil);
+        if (!cell) return std::unexpected(cell.error());
+        roots.push(*cell);
+        reader.cells.push_back(*cell);
+    }
 
     reader.closures.resize(closure_count, nanbox::Nil);
     reader.closure_upval_counts.resize(closure_count, 0);
@@ -624,6 +682,13 @@ deserialize_spawn_capture(
             cl->upvals[j] = *uv;
             roots.push(*uv);
         }
+    }
+    for (const auto cell_val : reader.cells) {
+        auto value = reader.read_value(roots);
+        if (!value) return std::unexpected(value.error());
+        auto* cell = heap.try_get_as<ObjectKind::Cell, types::Cell>(ops::payload(cell_val));
+        if (!cell) return detail::SpawnCaptureReader::err("internal cell placeholder type mismatch");
+        cell->value = *value;
     }
 
     SpawnCapturePayload payload;

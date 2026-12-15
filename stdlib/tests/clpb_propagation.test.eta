@@ -15,38 +15,10 @@
 ;;;      enumerates exactly the 4 models where the majority output is 1.
 
 (module clpb-smoke
-  (import std.core std.collections std.logic std.clp std.clpb)
+  (import std.test std.core std.collections std.logic std.clp std.clpb)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module clpb-smoke
-    ;; Smoke test for CLP(B) propagation-only Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module clpb-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "clpb smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── (1) clp:and — z=1 forces x=1 and y=1 on post ─────────────────────
     (let ((x (logic-var)) (y (logic-var)) (z (logic-var)))
@@ -244,11 +216,4 @@
       (let ((sols (clp:labeling (list a b c ab bc ac t1 m) 'solutions 'all)))
         (chk "maj-of-3 ⇒ m=1 has 4 models" 4 (length sols))))
 
-    (newline)
-    (display "clpb smoke: ")
-    (display (if (= fail-count 0) "ALL GREEN" "FAIL"))
-    (display " (")
-    (display fail-count)
-    (display " failures)")
-    (newline)
-    (if (= fail-count 0) #t (error "clpb_smoke failures"))))
+    (print-checks "clpb propagation")))

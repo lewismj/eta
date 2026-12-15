@@ -10,38 +10,10 @@
 ;;; the result on the surviving var via the trailed constraint store.
 
 (module clp-varvar-merge-smoke
-  (import std.core std.collections std.logic std.clp)
+  (import std.test std.core std.collections std.logic std.clp)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module clp-varvar-merge-smoke
-    ;; Smoke test for var–var Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module clp-varvar-merge-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "clp var-var merge smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── 1. Z ∩ Z: unify aliases → intersected interval lives on `b` ──
     (let ((x (logic-var)) (y (logic-var)))
@@ -111,9 +83,51 @@
       (chk "after unwind, y.hi = 7 restored" 7 (clp:domain-hi (%clp-get-domain y)))
       (chk "after unwind, x unbound" #t (logic-var? (deref-lvar x))))
 
-    ;; ── Summary ─────────────────────────────────────────────────────
-    (newline)
-    (if (= fail-count 0)
-      (display "clp var-var merge smoke: ALL PASS")
-      (begin (display "clp var-var merge smoke: ") (display fail-count) (display " FAILURE(S)")))
-    (newline)))
+    ;; ── 8. Constraints on x move onto y with it ─────────────────────
+    (let ((x (logic-var)) (y (logic-var)) (s (logic-var)))
+      (clp:domain x 1 9)
+      (clp:domain y 1 5)
+      (clp:domain s 0 99)
+      (clp:plus-offset s x 1)
+      (unify x y)
+      (chk "s = x + 1 hears of x's new bounds" '(z 2 6) (%clp-get-domain s))
+      (unify y 2)
+      (chk "binding y runs x's constraint" '(z 3 3) (%clp-get-domain s)))
+
+    (let ((x (logic-var)) (y (logic-var)) (z (logic-var)))
+      (clp:domain x 1 3)
+      (clp:domain y 1 3)
+      (clp:domain z 1 3)
+      (clp:all-different (list x z))
+      (unify x y)
+      (chk "6 of the 9 pairs differ" 6 (length (clp:labeling (list y z) 'solutions 'all))))
+
+    ;; ── 9. y's own constraints hear of the narrower domain ──────────
+    (let ((x (logic-var)) (y (logic-var)) (t (logic-var)))
+      (clp:domain x 1 3)
+      (clp:domain y 1 9)
+      (clp:plus-offset t y 0)
+      (unify x y)
+      (chk "t = y follows" '(z 1 3) (%clp-get-domain t)))
+
+    ;; ── 10. Posting on a variable that is already aliased ───────────
+    (let ((x (logic-var)) (y (logic-var)) (s (logic-var)))
+      (clp:domain y 1 9)
+      (clp:domain s 0 99)
+      (unify x y)
+      (clp:plus-offset s x 1)
+      (unify y 4)
+      (chk "the constraint is on y" '(z 5 5) (%clp-get-domain s)))
+
+    ;; ── 11. Backtracking takes them off y again ─────────────────────
+    (let ((x (logic-var)) (y (logic-var)) (s (logic-var)))
+      (clp:domain x 1 9)
+      (clp:domain s 0 99)
+      (clp:plus-offset s x 1)
+      (let ((m (trail-mark)))
+        (unify x y)
+        (chk "y has x's constraint" 1 (length (get-attr y 'clp.prop)))
+        (unwind-trail m))
+      (chk "after unwind y has none" #f (get-attr y 'clp.prop)))
+
+    (print-checks "clp var-var domain merge")))

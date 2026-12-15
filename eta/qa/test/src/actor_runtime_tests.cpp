@@ -461,6 +461,47 @@ BOOST_AUTO_TEST_CASE(actor_spawn_captures_closures_nested_in_closure_upvalues) {
     BOOST_TEST(harness.as_int(result) == 40 * 18336);
 }
 
+BOOST_AUTO_TEST_CASE(actor_spawn_copies_assigned_captures_and_keeps_them_shared) {
+    /// inc and get share the variable n. The child starts from the parent's
+    /// 11, its inc and get still share one n, and the parent's n is untouched.
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.cell_captures
+  (import std.actor)
+  (define me (self))
+  (define (make)
+    (let ((n 10))
+      (cons (lambda () (set! n (+ n 1)) n) (lambda () n))))
+  (define counter (make))
+  ((car counter))
+  (let ((inc (car counter)) (get (cdr counter)))
+    (spawn (lambda () (inc) (inc) (send me (get)))))
+  (define got (receive-after 10000))
+  (define result (+ (* 100 (if got got 0)) ((cdr counter)))))
+)eta");
+    BOOST_TEST(harness.as_int(result) == 1311);
+}
+
+BOOST_AUTO_TEST_CASE(actor_spawn_captures_a_variable_holding_its_own_closure) {
+    /// f's variable holds a closure that captured the same variable: a cycle.
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.cell_cycle
+  (import std.actor)
+  (define me (self))
+  (define (start)
+    (let ((f #f) (base 5))
+      (set! f (lambda (n) -1))
+      (set! f (lambda (n) (if (= n 0) base (f (- n 1)))))
+      (set! base 7)
+      (spawn (lambda () (send me (f 3))))))
+  (start)
+  (define got (receive-after 10000))
+  (define result (if got got 0)))
+)eta");
+    BOOST_TEST(harness.as_int(result) == 7);
+}
+
 BOOST_AUTO_TEST_CASE(actor_receive_timeout_returns_false) {
     ActorHarness harness;
     auto result = harness.run_module(R"eta(

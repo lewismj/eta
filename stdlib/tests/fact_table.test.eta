@@ -15,8 +15,7 @@
       (let ((p (open-output-file path)))
         (if p (begin (display text p) (close-output-port p) #t) #f)))
 
-    (define
-      suite
+    (define suite
       (make-group
         "std.fact_table"
         (list
@@ -222,7 +221,7 @@
               (make-test
                 "fact-table-load-csv infers numeric columns"
                 (lambda ()
-                  (let ((path "fact_table_load_csv_infer.csv"))
+                  (let ((path (temp-file)))
                     (assert-true
                       (fact-table:test-write-file
                         path
@@ -236,7 +235,7 @@
               (make-test
                 "fact-table-load-csv infer-types? #f keeps numbers as strings"
                 (lambda ()
-                  (let ((path "fact_table_load_csv_strings.csv"))
+                  (let ((path (temp-file)))
                     (assert-true (fact-table:test-write-file path "name,qty\nalpha,10\nbeta,20\n"))
                     (let ((ft (fact-table-load-csv path 'infer-types? #f)))
                       (assert-equal 2 (fact-table-row-count ft))
@@ -245,8 +244,7 @@
               (make-test
                 "fact-table-save-csv round-trips live rows"
                 (lambda ()
-                  (let ((path "fact_table_save_csv_roundtrip.csv")
-                        (ft (make-fact-table 'name 'score)))
+                  (let ((path (temp-file)) (ft (make-fact-table 'name 'score)))
                     (fact-table-insert! ft "alice" 10)
                     (fact-table-insert! ft "bob" 20)
                     (%fact-table-delete-row! ft 0)
@@ -254,5 +252,6 @@
                     (let ((loaded (fact-table-load-csv path)))
                       (assert-equal 1 (fact-table-row-count loaded))
                       (assert-equal "bob" (fact-table-ref loaded 0 0))
-                      (assert-equal 20 (fact-table-ref loaded 0 1))))))))))
-      (print-tap (run suite)))))
+                      (assert-equal 20 (fact-table-ref loaded 0 1)))))))))))
+
+    (print-tap (run suite))))

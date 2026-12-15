@@ -986,6 +986,41 @@ BOOST_AUTO_TEST_CASE(test_dynamic_wind_basic) {
     BOOST_CHECK_EQUAL(nanbox::ops::decode<int64_t>(res).value(), 3);
 }
 
+/// A continuation called in tail position resumes where it was captured, and no
+/// more: it used to return from that frame as well, skipping the rest of it.
+BOOST_AUTO_TEST_CASE(test_continuation_in_tail_position) {
+    const auto as_int = [](LispVal v) { return nanbox::ops::decode<int64_t>(v).value(); };
+    BOOST_CHECK_EQUAL(as_int(run(
+        "(module m (define (f) (+ 100 (call/cc (lambda (k) (k 1))))) (define result (f)))")), 101);
+    BOOST_CHECK_EQUAL(as_int(run(
+        "(module m (define (f) (+ 100 (call/cc (lambda (k) (apply k (list 1)))))) (define result (f)))")), 101);
+    /// At module level the rest of the module was skipped.
+    BOOST_CHECK_EQUAL(as_int(run(
+        "(module m (define x (call/cc (lambda (k) (k 1)))) (define result (+ x 1)))")), 2);
+}
+
+BOOST_AUTO_TEST_CASE(test_continuation_in_tail_position_through_dynamic_wind) {
+    LispVal res = run(
+        "(module m "
+        "  (define trace 0) "
+        "  (define (note d) (lambda () (set! trace (+ (* trace 10) d)))) "
+        "  (define (f) (+ 100 (call/cc (lambda (k) "
+        "    (dynamic-wind (note 1) (lambda () (k 1)) (note 2)))))) "
+        "  (define x (f)) "
+        "  (define result (+ (* 1000 trace) x)))");
+    BOOST_CHECK_EQUAL(nanbox::ops::decode<int64_t>(res).value(), 12101);
+}
+
+/// A module-level form that does not start with a symbol was dropped by the parser.
+BOOST_AUTO_TEST_CASE(test_module_level_call_of_an_expression) {
+    LispVal res = run(
+        "(module m "
+        "  (define result 0) "
+        "  ((lambda () (set! result (+ result 1)))) "
+        "  ((car (list (lambda (n) (set! result (+ result n))))) 10))");
+    BOOST_CHECK_EQUAL(nanbox::ops::decode<int64_t>(res).value(), 11);
+}
+
 BOOST_AUTO_TEST_CASE(test_dynamic_wind_with_call_cc_clean) {
     std::string src =
         "(module m "
@@ -3809,6 +3844,47 @@ BOOST_FIXTURE_TEST_CASE(pop_below_frame_pointer_returns_error, BoundsCheckFixtur
 }
 
 BOOST_AUTO_TEST_SUITE_END() ///< vm_bounds_check_tests
+
+/// Assigning a captured variable is visible outside the transient stack, so the sandbox refuses it.
+BOOST_AUTO_TEST_CASE(sandbox_blocks_cell_set) {
+    BytecodeFunction func;
+    func.name = "cell_set";
+    func.stack_size = 4;
+    func.constants = {nanbox::True, nanbox::False};
+    func.code = {
+        {OpCode::LoadConst, 0u},   ///< the new value
+        {OpCode::LoadConst, 1u},
+        {OpCode::MakeCell, 0u},
+        {OpCode::CellSet, 0u},
+        {OpCode::LoadConst, 0u},
+        {OpCode::Return, 0u},
+    };
+    {
+        VM vm(heap, intern_table);
+        BOOST_CHECK(vm.execute(func).has_value());
+    }
+
+    VM sandboxed(heap, intern_table);
+    VM::SandboxScope scope(sandboxed);
+    auto result = sandboxed.execute(func);
+    BOOST_REQUIRE(!result.has_value());
+    const auto* err = std::get_if<VMError>(&result.error());
+    BOOST_REQUIRE(err);
+    BOOST_CHECK(err->code == RuntimeErrorCode::SandboxViolation);
+}
+
+/// CellRef and CellSet on something that is not a cell are errors, not crashes.
+BOOST_AUTO_TEST_CASE(cell_opcodes_reject_other_values) {
+    for (const auto op : {OpCode::CellRef, OpCode::CellSet}) {
+        BytecodeFunction func;
+        func.name = "not_a_cell";
+        func.stack_size = 4;
+        func.constants = {nanbox::True};
+        func.code = {{OpCode::LoadConst, 0u}, {OpCode::LoadConst, 0u}, {op, 0u}, {OpCode::Return, 0u}};
+        VM vm(heap, intern_table);
+        BOOST_CHECK(!vm.execute(func).has_value());
+    }
+}
 
 /// SandboxScope enables sandbox mode and restores the previous setting, even on exceptions.
 BOOST_AUTO_TEST_CASE(sandbox_scope_restores_previous_mode) {

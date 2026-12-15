@@ -16,38 +16,10 @@
 ;;;   etai stdlib/tests/logic_phase2_smoke.eta
 
 (module logic-phase2-smoke
-  (import std.core std.logic)
+  (import std.test std.core std.logic)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module logic-phase2-smoke
-    ;; Smoke test for miniKanren-style Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module logic-phase2-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "phase2 smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── 1. Atomic goal constructors ──────────────────────────────────
     (let* ((x (logic-var)) (sols (run* (lambda () (deref-lvar x)) (==o x 42))))
@@ -162,9 +134,4 @@
       (logic-catch 'esc (lambda () (unify x 'bound-inside) (logic-throw 'esc 'bye)) (lambda (v) v))
       (chk "logic-catch unwinds trail" #t (logic-var? x)))
 
-    ;; ── Summary ──────────────────────────────────────────────────────
-    (newline)
-    (if (= fail-count 0)
-      (display "phase2 smoke: ALL PASS")
-      (begin (display "phase2 smoke: ") (display fail-count) (display " FAILURE(S)")))
-    (newline)))
+    (print-checks "miniKanren combinators")))

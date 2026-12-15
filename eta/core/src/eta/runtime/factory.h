@@ -98,6 +98,11 @@ namespace eta::runtime::memory::factory {
     }
 
     inline_always
+    std::expected<LispVal, RuntimeError> make_cell(Heap& heap, LispVal value) {
+        return make_heap_object<types::Cell, ObjectKind::Cell>(heap, types::Cell{.value = value});
+    }
+
+    inline_always
     std::expected<LispVal, RuntimeError> make_continuation(Heap& heap, std::vector<LispVal> stack, std::vector<vm::Frame> frames, std::vector<vm::WindFrame> winding_stack) {
         return make_heap_object<types::Continuation, ObjectKind::Continuation>(heap, types::Continuation{.stack = std::move(stack), .frames = std::move(frames), .winding_stack = std::move(winding_stack)});
     }

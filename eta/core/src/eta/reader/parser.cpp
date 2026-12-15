@@ -408,20 +408,18 @@ namespace eta::reader::parser {
 
         for (std::size_t i = 2; i < list.elems.size(); ++i) {
             auto* sub = as_list(list.elems[i]);
-            if (!sub || sub->elems.empty()) continue;
-            const auto* tag = as_symbol(sub->elems[0]);
-            if (!tag) continue;
+            const auto* tag = sub && !sub->elems.empty() ? as_symbol(sub->elems[0]) : nullptr;
 
-            if (tag->name == "export") {
+            if (tag && tag->name == "export") {
                 for (std::size_t j = 1; j < sub->elems.size(); ++j) {
                     if (auto* s = as_symbol(sub->elems[j])) mod.exports.push_back(s->name);
                 }
-            } else if (tag->name == "begin") {
+            } else if (tag && tag->name == "begin") {
                 for (std::size_t j = 1; j < sub->elems.size(); ++j) {
                     mod.body.push_back(std::move(sub->elems[j]));
                 }
             } else {
-                /// Preserve other top-level forms (e.g., define, import)
+                /// Preserve every other form: define, import, or an expression such as ((f) x)
                 mod.body.push_back(std::move(list.elems[i]));
             }
         }

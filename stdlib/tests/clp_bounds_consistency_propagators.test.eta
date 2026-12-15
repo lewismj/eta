@@ -3,38 +3,10 @@
 ;;; generic 'clp.prop re-firing hook.
 
 (module clp-phase4b-smoke
-  (import std.core std.collections std.logic std.clp)
+  (import std.test std.core std.collections std.logic std.clp)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module clp-phase4b-smoke
-    ;; Smoke test for native bounds-consistency Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module clp-phase4b-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "clp phase4b smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── 1. clp:+ bounds narrowing on initial post ────────────────────
     ;; x ∈ [1,5], y ∈ [1,5], z ∈ [0,20], post z = x + y
@@ -144,9 +116,9 @@
       (clp:plus-offset a3 q3 3)
       (clp:all-different (list a1 a3))
       (chk "q1=2 succeeds" #t (unify q1 2))
-      (chk "a1 = 3 via prop" 3 (deref-lvar a1))
+      (chk "a1 = 3 via prop" '(3) (clp:domain-values (%clp-get-domain a1)))
       (chk "q3=1 succeeds" #t (unify q3 1))
-      (chk "a3 = 4 via prop" 4 (deref-lvar a3)))
+      (chk "a3 = 4 via prop" '(4) (clp:domain-values (%clp-get-domain a3))))
 
     ;; ── 11. N-queens 4×4 full feasibility via diagonals ─────────────
     ;; 4 queens, columns Q1..Q4 ∈ [1..4], all-different on columns,
@@ -195,9 +167,4 @@
           #t
           (or (equal? sol '(2 4 1 3)) (equal? sol '(3 1 4 2))))))
 
-    ;; ── Summary ──────────────────────────────────────────────────────
-    (newline)
-    (if (= fail-count 0)
-      (display "clp phase4b smoke: ALL PASS")
-      (begin (display "clp phase4b smoke: ") (display fail-count) (display " FAILURE(S)")))
-    (newline)))
+    (print-checks "clp bounds-consistency propagators")))

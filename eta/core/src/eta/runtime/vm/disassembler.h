@@ -118,6 +118,9 @@ public:
                 case OpCode::TrailMark:
                 case OpCode::UnwindTrail:
                 case OpCode::CopyTerm:
+                case OpCode::MakeCell:
+                case OpCode::CellRef:
+                case OpCode::CellSet:
                 case OpCode::_Reserved1:
                 case OpCode::_Reserved2:
                     /// No arg to display

@@ -6,38 +6,10 @@
 ;;;   etai stdlib/tests/attrvar_smoke.eta
 
 (module attrvar-smoke
-  (import std.core std.logic std.freeze)
+  (import std.test std.core std.logic std.freeze)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module attrvar-smoke
-    ;; Smoke test for attributed variables + Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module attrvar-smoke
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "attrvar smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── 1. attr-var? on plain vars ──────────────────────────────────
     (chk "attr-var? fresh plain" #f (attr-var? (logic-var)))
@@ -138,9 +110,17 @@
       (chk "dif satisfied by unify" #t ok)
       (chk "v now 6" 6 (deref-lvar v)))
 
-    ;; ── Summary ──────────────────────────────────────────────────
-    (newline)
-    (if (= fail-count 0)
-      (display "attrvar smoke: ALL PASS")
-      (begin (display "attrvar smoke: ") (display fail-count) (display " FAILURE(S)")))
-    (newline)))
+    ;; ── 13. A variable unified with another keeps its constraints ──
+    (let ((x (logic-var)) (y (logic-var)))
+      (dif x 1)
+      (unify x y)
+      (chk "dif moves from x to y" #f (unify y 1))
+      (chk "other values are fine" #t (unify y 2)))
+    (let ((x (logic-var)) (y (logic-var))) (dif x y) (chk "dif x y, then x = y" #f (unify x y)))
+    (let ((x (logic-var)) (y (logic-var)) (fired 0))
+      (unify x y)
+      (freeze x (lambda () (set! fired (+ fired 1)) #t))
+      (unify y 5)
+      (chk "freeze on an aliased variable" 1 fired))
+
+    (print-checks "attributed variables")))

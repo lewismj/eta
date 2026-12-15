@@ -4,6 +4,61 @@
 
 ---
 
+## 0.4.2 (unreleased)
+
+### Fixed
+
+- **`set!` on a captured variable changed only the closure's own copy.** The
+  enclosing code and other closures over the variable kept the old value, so
+  `(let ((sum 0)) (for-each (lambda (x) (set! sum (+ sum x))) '(1 2 3)) sum)`
+  returned 0, not 6. They now share the variable, as the guide says. Code
+  that relied on the old result will behave differently. A closure passed to
+  `spawn` still takes its own copy to the new actor.
+- **A continuation called in tail position did too much.** After
+  `(call/cc (lambda (k) (k 1)))` resumed, it also returned from the function
+  it resumed in, so the rest of that function, or of the module, was
+  skipped without an error.
+- **A module-level call such as `((make-handler) x)` never ran.** Any form
+  directly in a `module` that did not start with a symbol was dropped.
+- `clp:<=` and `clp:>=` were checked only when posted, so a solution could
+  break them. They now hold for as long as the variables live.
+- Unifying two unbound variables lost the first one's CLP and `dif`
+  constraints, and a constraint posted on a variable already unified with
+  another never ran.
+- `sort` in `std.collections` is stable, as documented: elements that
+  compare equal keep their order.
+- `eta test` reported a test file that printed no results as a pass. Such a
+  file now fails, as does one that reports fewer or more results than its
+  TAP plan says.
+- `(define name value extra ...)` is an error. The extra forms were dropped
+  silently.
+- **CLP(FD) could return wrong solutions.** A constraint was not re-checked
+  when another constraint narrowed one of its variables, and `clp:+`,
+  `clp:plus-offset`, `clp:abs`, `clp:*`, `clp:sum` and `clp:scalar-product`
+  ignored a variable with no domain. N-queens, for one, accepted every
+  permutation.
+- `clp:all-different` keeps a variable's domain in `fd` form instead of
+  turning it into `z` when the values left are contiguous.
+- With `(set-occurs-check! 'error)`, `catch` can catch the error a cyclic
+  `unify` raises.
+- `quotient` of two integers is an integer. It was a float when the division
+  was not exact, which also lost precision above 2^53.
+- Ten stdlib test files never ran their tests, because of the two faults
+  above, and fifteen others did not report their results. They do now.
+
+### Added
+
+- `std.test`: `check-equal` and `print-checks`, for a test file that checks
+  as it goes instead of building a suite.
+
+### Changed
+
+- `.etac` format 9, which adds the `MakeCell`, `CellRef` and `CellSet`
+  instructions. Files compiled by 0.4.0 and 0.4.1 still load, but keep the
+  old `set!` behaviour until they are recompiled.
+
+---
+
 ## 0.4.1 (2026-12-15)
 
 ### Fixed

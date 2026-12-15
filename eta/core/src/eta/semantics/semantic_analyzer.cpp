@@ -8,6 +8,8 @@
 #include <string_view>
 
 #include "eta/reader/parser.h"
+#include "eta/semantics/cell_analysis.h"
+#include "eta/semantics/ir_visitor.h"
 
 namespace eta::semantics {
 
@@ -644,8 +646,6 @@ SemResult<core::Node*> analyze(const SExprPtr& expr, Scope& scope, AnalysisConte
  */
 } ///< close anonymous namespace
 
-#include "eta/semantics/ir_visitor.h"
-
 namespace {
 
 /**
@@ -810,6 +810,7 @@ SemanticAnalyzer::analyze_all(std::span<const SExprPtr> forms,
             mod.toplevel_inits.push_back(*res);
         }
         for (auto* n : mod.toplevel_inits) mark_tail(n, false);
+        mark_cell_bindings(mod);
         mod.stack_size = toplevel.next_slot + 32;
         for (const auto& ex : mtref->get().exports) {
             auto it = toplevel.table.find(ex);

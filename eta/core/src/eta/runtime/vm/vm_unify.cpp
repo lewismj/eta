@@ -222,6 +222,35 @@ void VM::enqueue_propagator(LispVal thunk) {
     prop_queue_.push_back(thunk);
 }
 
+void VM::narrow_domain(memory::heap::ObjectId id, clp::Domain dom) {
+    trail_set_domain(id, std::move(dom));
+    auto* lv = heap_.try_get_as<ObjectKind::LogicVar, types::LogicVar>(id);
+    if (!lv) return;
+    for (const auto& [key, thunks] : lv->attrs) {
+        if (async_thunk_attrs_.count(key) == 0) continue;
+        LispVal cur = thunks;
+        while (auto* cell = try_get_as<ObjectKind::Cons, types::Cons>(cur)) {
+            enqueue_propagator(cell->car);
+            cur = cell->cdr;
+        }
+    }
+}
+
+bool VM::settle_propagators(bool ok) {
+    if (unify_depth_ > 0) return ok;
+    if (!ok) {
+        prop_queue_.clear();
+        prop_queued_set_.clear();
+        return false;
+    }
+    ++unify_depth_;
+    const auto mark = trail_stack_.size();
+    ok = drain_propagators();
+    if (!ok) rollback_trail_to(mark);
+    --unify_depth_;
+    return ok;
+}
+
 bool VM::drain_propagators() {
     /**
      * Process FIFO; thunks may enqueue further work via nested unify calls.
@@ -249,6 +278,84 @@ bool VM::drain_propagators() {
             prop_queued_set_.clear();
             return false;
         }
+    }
+    return true;
+}
+
+namespace {
+    /// Whether @p narrowed, a subset of @p dom, holds the same values in the same form.
+    bool same_extent(const clp::Domain& narrowed, const clp::Domain& dom) {
+        if (narrowed.index() != dom.index()) return false;
+        if (const auto* z = std::get_if<clp::ZDomain>(&narrowed)) {
+            const auto& o = std::get<clp::ZDomain>(dom);
+            return z->lo == o.lo && z->hi == o.hi;
+        }
+        if (const auto* r = std::get_if<clp::RDomain>(&narrowed)) {
+            const auto& o = std::get<clp::RDomain>(dom);
+            return r->lo == o.lo && r->hi == o.hi
+                && r->lo_open == o.lo_open && r->hi_open == o.hi_open;
+        }
+        return std::get<clp::FDDomain>(narrowed).size() == std::get<clp::FDDomain>(dom).size();
+    }
+}
+
+bool VM::merge_simplex_bounds(memory::heap::ObjectId from, memory::heap::ObjectId to) {
+    const auto* src = real_store_.simplex_bounds(from);
+    if (!src) return true;
+    auto lo = src->lo;
+    auto hi = src->hi;
+    if (const auto* dst = real_store_.simplex_bounds(to)) {
+        if (dst->lo && (!lo || dst->lo->value > lo->value
+                        || (dst->lo->value == lo->value && dst->lo->strict))) lo = dst->lo;
+        if (dst->hi && (!hi || dst->hi->value < hi->value
+                        || (dst->hi->value == hi->value && dst->hi->strict))) hi = dst->hi;
+    }
+    if (lo && hi && (lo->value > hi->value
+                     || (lo->value == hi->value && (lo->strict || hi->strict)))) return false;
+    trail_assert_simplex_bound(to, std::move(lo), std::move(hi));
+    return true;
+}
+
+bool VM::carry_propagators(const types::LogicVar& from, LispVal to) {
+    auto* target = try_get_as<ObjectKind::LogicVar, types::LogicVar>(to);
+    if (!target || target->binding.has_value()) return true;
+    for (const auto& [key, thunks] : from.attrs) {
+        if (async_thunk_attrs_.count(key) == 0) continue;
+
+        const auto it = target->attrs.find(key);
+        const bool had_prev = it != target->attrs.end();
+        const LispVal prev = had_prev ? it->second : nanbox::Nil;
+        std::unordered_set<LispVal> present;
+        for (LispVal cur = prev; auto* cell = try_get_as<ObjectKind::Cons, types::Cons>(cur); cur = cell->cdr)
+            present.insert(cell->car);
+
+        std::vector<LispVal> added;
+        for (LispVal cur = thunks; auto* cell = try_get_as<ObjectKind::Cons, types::Cons>(cur); cur = cell->cdr)
+            if (present.insert(cell->car).second) added.push_back(cell->car);
+        if (added.empty()) continue;
+
+        LispVal merged = had_prev ? prev : nanbox::Nil;
+        const auto root_mark = temp_roots_.size();
+        temp_roots_.push_back(merged);
+        for (auto rit = added.rbegin(); rit != added.rend(); ++rit) {
+            auto cell = make_cons(heap_, *rit, merged);
+            if (!cell) {
+                temp_roots_.resize(root_mark);
+                return false;
+            }
+            merged = *cell;
+            temp_roots_[root_mark] = merged;
+        }
+        temp_roots_.resize(root_mark);
+
+        TrailEntry e{};
+        e.kind       = TrailEntry::Kind::Attr;
+        e.var        = to;
+        e.module_key = key;
+        e.had_prev   = had_prev;
+        e.prev_value = prev;
+        trail_stack_.push_back(std::move(e));
+        target->attrs[key] = merged;
     }
     return true;
 }
@@ -365,14 +472,25 @@ bool VM::unify_internal(LispVal a, LispVal b) {
                     if (dom_a && dom_b) {
                         auto isect = clp::domain_intersect(*dom_a, *dom_b);
                         if (clp::domain_empty(isect)) return false;
-                        trail_set_domain(b_id, std::move(isect));
+                        /// Wake b's own constraints only if b lost values.
+                        if (same_extent(isect, *dom_b)) trail_set_domain(b_id, std::move(isect));
+                        else                            narrow_domain(b_id, std::move(isect));
                     } else if (dom_a && !dom_b) {
-                        trail_set_domain(b_id, *dom_a);
+                        narrow_domain(b_id, clp::Domain{*dom_a});
+                    }
+                    if (!merge_simplex_bounds(a_id, b_id)) {
+                        rollback();
+                        return false;
                     }
                 }
             }
             lva->binding = b;
             trail_stack_.push_back({TrailEntry::Kind::Bind, a, nanbox::Nil});
+            /// The trail entry roots a, and through it b, while the lists are built.
+            if (!carry_propagators(*lva, b)) {
+                rollback();
+                return false;
+            }
             if (!fire_attr_hooks(lva, a, b)) {
                 rollback();
                 return false;

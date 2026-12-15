@@ -23,6 +23,7 @@
  *   - pinned_roots_*, alive_tokens_*: host-side pins and heap/VM liveness tokens.
  *   - make_closure_*:         OpCode::MakeClosure pops upvalues before allocating.
  *   - copy_term_*:            VM::copy_term holds partial copies and fresh vars in C++ locals.
+ *   - assigned_capture_*:     a captured, assigned variable lives in a cell on the heap.
  *   - json_read_*:            json_to_lisp keeps children in a local vector while recursing.
  *
  * Results are inspected from C++ with bounded walks, because a dangling cons
@@ -643,6 +644,28 @@ BOOST_AUTO_TEST_CASE(json_read_object_keeps_values_alive) {
         BOOST_REQUIRE_MESSAGE(value.has_value(), "hash-map-ref failed for key " << key);
         require_int_vector(h.heap, *value, expected, key.c_str());
     }
+}
+
+/**
+ * @test assigned_capture_survives_collection
+ * @brief The variable's cell, and the fresh list in it, are reachable only
+ *        through the two closures that share it.
+ */
+BOOST_AUTO_TEST_CASE(assigned_capture_survives_collection) {
+    TortureHarness h;
+    const auto result = h.run_tortured(R"eta(
+(module gc.cells
+  (define (make)
+    (let ((v (cons 1 '())))
+      (cons (lambda (x) (set! v (cons x v))) (lambda () v))))
+  (define pair (make))
+  ((car pair) 2)
+  ((car pair) 3)
+  (define result
+    (let ((v ((cdr pair))))
+      (vector (car v) (car (cdr v)) (car (cdr (cdr v)))))))
+)eta");
+    require_int_vector(h.driver.heap(), result, {3, 2, 1}, "captured list");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

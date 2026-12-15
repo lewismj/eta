@@ -86,6 +86,9 @@ by index rather than raw pointer.
 |--------|-----|-------------|-------------|
 | `MakeClosure` | `const_idx<<16 \| n` | upvals… → closure | Create closure from `constants[const_idx]` with `n` upvalue captures |
 | `PatchClosureUpval` | `upval_idx` | closure val → | Patch `closure.upvals[upval_idx] = val` (letrec fixup) |
+| `MakeCell` | — | val → cell | Allocate a cell holding `val` |
+| `CellRef` | — | cell → val | Read the value in a cell |
+| `CellSet` | — | val cell → | Store `val` in a cell |
 
 ### Arithmetic & Primitives
 
@@ -400,6 +403,31 @@ MakeClosure (idx<<16 | 2)  ;; create closure with 2 upvals
 
 The VM allocates a `Closure` object on the heap containing a pointer to
 the `BytecodeFunction` and a vector of upvalue `LispVal`s.
+
+### Cells (assigned captures)
+
+An upvalue is a copy, which is all a variable needs if it never changes. A
+variable that is both captured by a closure and assigned with `set!` is kept
+in a heap *cell* instead. The local slot and every closure hold the same
+cell, so they all see each assignment:
+
+```
+LoadLocal  0          ;; on entry: the argument
+MakeCell              ;; put it in a cell
+StoreLocal 0          ;; the slot now holds the cell
+...
+LoadLocal  0          ;; read:  push the cell
+CellRef               ;;        and take its value
+...
+LoadConst  1          ;; write: the new value
+LoadLocal  0          ;;        and the cell
+CellSet
+```
+
+Giving a `letrec` or inner `define` its first value does not count as an
+assignment unless a closure captured the variable earlier, so ordinary local
+functions and loops need no cell. `StoreUpval` is no longer emitted; it
+remains for `.etac` files compiled by 0.4.1 or earlier.
 
 ### `PatchClosureUpval` (Letrec Self-Reference)
 

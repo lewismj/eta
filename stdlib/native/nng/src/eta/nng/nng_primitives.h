@@ -135,6 +135,9 @@ inline std::optional<std::string> find_cross_vm_ad_value(
             }
             return std::nullopt;
         }
+        if (auto* cell = heap.try_get_as<ObjectKind::Cell, runtime::types::Cell>(id)) {
+            return self(self, cell->value, path);
+        }
         if (auto* lv = heap.try_get_as<ObjectKind::LogicVar, runtime::types::LogicVar>(id)) {
             if (lv->binding.has_value()) return self(self, *lv->binding, path + ".binding");
             return std::nullopt;
@@ -320,6 +323,10 @@ inline std::expected<ProcessManager::SerializedClosure, RuntimeError> build_seri
                 if (!sr) return sr;
             }
             return {};
+        }
+
+        if (auto* cell = heap.try_get_as<ObjectKind::Cell, runtime::types::Cell>(id)) {
+            return self(self, cell->value, seen_objs);
         }
 
         if (auto* cons = heap.try_get_as<ObjectKind::Cons, runtime::types::Cons>(id)) {

@@ -1,57 +1,38 @@
-;;; Smoke test for core logic primitives. Run with:
-;;;   eta_test stdlib/tests/logic_phase1_smoke.eta
+;;; Tests for the core logic primitives: variable names and the occurs check.
 (module logic-phase1-smoke
+  (import std.test)
   (begin
-    (display "phase1 smoke: start\n")
 
-    ;; named logic var
     (let ((x (logic-var/named 'alpha)))
-      (display "var-name alpha = ")
-      (display (var-name x))
-      (newline)
-      (display "logic-var? alpha = ")
-      (display (logic-var? x))
-      (newline))
-
-    ;; anonymous var
-    (let ((y (logic-var))) (display "var-name anon = ") (display (var-name y)) (newline))
-
-    ;; var-name on non-var
-    (display "var-name 42 = ")
-    (display (var-name 42))
-    (newline)
+      (check-equal "named variable has its name" "alpha" (var-name x))
+      (check-equal "named variable is a logic-var" #t (logic-var? x)))
+    (check-equal "anonymous variable has no name" #f (var-name (logic-var)))
+    (check-equal "var-name of a non-variable" #f (var-name 42))
 
     ;; occurs-check mode
-    (display "default mode = ")
-    (display (occurs-check-mode))
-    (newline)
+    (check-equal "default mode" 'always (occurs-check-mode))
     (set-occurs-check! 'never)
-    (display "after never = ")
-    (display (occurs-check-mode))
-    (newline)
+    (check-equal "mode after never" 'never (occurs-check-mode))
     (set-occurs-check! 'error)
-    (display "after error = ")
-    (display (occurs-check-mode))
-    (newline)
+    (check-equal "mode after error" 'error (occurs-check-mode))
     (set-occurs-check! 'always)
-    (display "after always = ")
-    (display (occurs-check-mode))
-    (newline)
+    (check-equal "mode after always" 'always (occurs-check-mode))
 
-    ;; cyclic unify: always vs never
-    (set-occurs-check! 'always)
-    (let* ((x (logic-var)) (m (trail-mark)) (ok (unify x (cons 1 x))))
-      (unwind-trail m)
-      (display "cyclic unify (always) = ")
-      (display ok)
-      (newline))
+    ;; cyclic unify under each mode
+    (let ((x (logic-var))) (check-equal "cyclic unify fails under always" #f (unify x (cons 1 x))))
 
     (set-occurs-check! 'never)
     (let* ((x (logic-var)) (m (trail-mark)) (ok (unify x (cons 1 x))))
       (unwind-trail m)
-      (display "cyclic unify (never)  = ")
-      (display ok)
-      (newline))
+      (check-equal "cyclic unify succeeds under never" #t ok))
+
+    (set-occurs-check! 'error)
+    (let ((x (logic-var)))
+      (check-equal
+        "cyclic unify raises under error"
+        'raised
+        (let ((r (catch (cons 'returned (unify x (cons 1 x))))))
+          (if (and (pair? r) (eq? (car r) 'returned)) 'returned 'raised))))
     (set-occurs-check! 'always)
 
-    (display "phase1 smoke: done\n")))
+    (print-checks "core logic primitives")))

@@ -22,6 +22,7 @@
 #include "eta/docs/stdlib_docs.h"
 #include "eta/reader/special_form_docs.h"
 #include "eta/runtime/builtin_metadata.h"
+#include "eta/runtime/cell.h"
 #include "eta/runtime/port.h"
 #include "eta/runtime/vm/vm.h"
 #include "eta/runtime/vm/disassembler.h"
@@ -573,6 +574,8 @@ std::string heap_kind_type_hint(runtime::memory::heap::ObjectKind kind) {
             return "compound-term";
         case ObjectKind::NativeObject:
             return "native-object";
+        case ObjectKind::Cell:
+            return "variable";
         default:
             return "object";
     }
@@ -750,7 +753,8 @@ Array DapServer::expand_compound(session::Driver& drv, int dap_thread_id,
             } else {
                 uname = "&" + std::to_string(i);
             }
-            children.push_back(make_variable_json(drv, dap_thread_id, uname, cl->upvals[i]));
+            children.push_back(make_variable_json(drv, dap_thread_id, uname,
+                                                  runtime::unwrap_cell(heap, cl->upvals[i])));
         }
         return children;
     }

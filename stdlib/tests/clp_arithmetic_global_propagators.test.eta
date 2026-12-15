@@ -2,38 +2,10 @@
 ;;; global propagators clp:*, clp:sum, clp:scalar-product, clp:element.
 
 (module clp-phase4b-arith
-  (import std.core std.collections std.logic std.clp)
+  (import std.test std.core std.collections std.logic std.clp)
   (begin
 
-    ;;@doc (fail-count)
-    ;;@category Tests
-    ;;@module clp-phase4b-arith
-    ;; Smoke tests for the native arithmetic / Uses `fail-count`.
-    ;;@example
-    ;; (display fail-count)
-    (define fail-count 0)
-
-    ;;@doc (chk label expected actual)
-    ;;@category Tests
-    ;;@module clp-phase4b-arith
-    ;; Compute `chk`.
-    ;;@example
-    ;; (chk 'x 'x 'x)
-    (defun chk (label expected actual)
-      (display label)
-      (display " => ")
-      (display actual)
-      (if (equal? actual expected)
-        (display "   [ok]")
-        (begin
-          (display "   [FAIL expected ")
-          (display expected)
-          (display "]")
-          (set! fail-count (+ fail-count 1))))
-      (newline))
-
-    (display "clp phase4b arith smoke: start")
-    (newline)
+    (define chk check-equal)
 
     ;; ── clp:* forward bounds ────────────────────────────────────────
     ;; x ∈ [2,3], y ∈ [4,5] → z ∈ [8,15]
@@ -132,7 +104,7 @@
       (let ((m (trail-mark))) (chk "element v=25 infeasible" #f (unify v 25)) (unwind-trail m))
       ;; Pick v = 20 → i narrows to {2}.
       (unify v 20)
-      (chk "v=20 → i grounds to 2" 2 (deref-lvar i)))
+      (chk "v=20 → i narrows to {2}" '(2) (clp:domain-values (%clp-get-domain i))))
 
     ;; ── SEND + MORE = MONEY end-to-end ──────────────────────────────
     ;;    S E N D
@@ -190,9 +162,4 @@
       (chk "R = 8" 8 (deref-lvar r))
       (chk "Y = 2" 2 (deref-lvar y)))
 
-    ;; ── Summary ─────────────────────────────────────────────────────
-    (newline)
-    (if (= fail-count 0)
-      (display "clp phase4b arith smoke: ALL PASS")
-      (begin (display "clp phase4b arith smoke: ") (display fail-count) (display " FAILURE(S)")))
-    (newline)))
+    (print-checks "clp arithmetic and global propagators")))

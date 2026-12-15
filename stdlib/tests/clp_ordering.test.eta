@@ -1,0 +1,72 @@
+;;; stdlib/tests/clp_ordering.test.eta
+;;; clp:<= and clp:>= keep holding after they are posted.
+
+(module clp-ordering.tests
+  (import std.test std.core std.collections std.logic std.clp)
+  (begin
+
+    ;; Every (x y) solution, in order.
+    (defun all-pairs (x y)
+      (sort
+        (lambda (p q) (< (+ (* 10 (car p)) (car (cdr p))) (+ (* 10 (car q)) (car (cdr q)))))
+        (clp:labeling (list x y) 'solutions 'all)))
+    (defun dom (v) (clp:domain-values (%clp-get-domain v)))
+
+    (let ((x (logic-var)) (y (logic-var)))
+      (clp:domain x 1 3)
+      (clp:domain y 1 3)
+      (check-equal "post x <= y" #t (clp:<= x y))
+      (check-equal
+        "6 of the 9 pairs are ordered"
+        '((1 1) (1 2) (1 3) (2 2) (2 3) (3 3))
+        (all-pairs x y))
+      (let ((m (trail-mark)))
+        (unify y 1)
+        (check-equal "y=1 narrows x" '(1) (dom x))
+        (check-equal "x=2 then fails" #f (unify x 2))
+        (unwind-trail m))
+      (check-equal "undone on backtracking" '(1 2 3) (dom x))
+      (unify x 3)
+      (check-equal "x=3 narrows y" '(3) (dom y)))
+
+    (let ((x (logic-var)) (y (logic-var)))
+      (clp:domain x 1 3)
+      (clp:domain y 1 3)
+      (clp:>= x y)
+      (check-equal
+        "clp:>= is the mirror image"
+        '((1 1) (2 1) (2 2) (3 1) (3 2) (3 3))
+        (all-pairs x y)))
+
+    (let ((x (logic-var)) (y (logic-var)))
+      (clp:in-fd x 1 5 9)
+      (clp:in-fd y 2 6)
+      (clp:<= x y)
+      (check-equal "explicit sets" '((1 5) (2 6)) (list (dom x) (dom y)))
+      (unify x 5)
+      (check-equal "explicit sets, after binding" '(6) (dom y)))
+
+    (let ((x (logic-var)) (y (logic-var)) (z (logic-var)))
+      (clp:domain x 1 9)
+      (clp:domain y 1 9)
+      (clp:domain z 1 3)
+      (clp:<= x y)
+      (clp:<= y z)
+      (check-equal "a chain narrows from its end" '(1 2 3) (dom x)))
+
+    (let ((x (logic-var)))
+      (clp:domain x 1 9)
+      (check-equal "integer on the right" #t (clp:<= x 4))
+      (check-equal "integer on the left" #t (clp:<= 3 x))
+      (check-equal "leaves 3 and 4" '(3 4) (dom x))
+      (check-equal "a contradiction fails" #f (clp:<= x 2)))
+
+    (check-equal "two integers" '(#t #t #f) (list (clp:<= 2 3) (clp:<= 3 3) (clp:<= 3 2)))
+
+    (let ((x (logic-var)) (y (logic-var)))
+      (check-equal "no domains yet" #t (clp:<= x y))
+      (check-equal "bind x" #t (unify x 5))
+      (check-equal "checked once both are known" #f (unify y 4))
+      (check-equal "y=5 is fine" #t (unify y 5)))
+
+    (print-checks "clp ordering")))

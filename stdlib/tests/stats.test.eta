@@ -11,10 +11,9 @@
     ;; Unit tests for std.stats Uses `xs`.
     ;;@example
     ;; (display xs)
-    (define xs '(2.0 4.0 4.0 4.0 5.0 5.0 7.0 9.0)) ;; mean=5, var=4, sd=2
+    (define xs '(2.0 4.0 4.0 4.0 5.0 5.0 7.0 9.0)) ;; mean=5; squared deviations sum to 32
 
-    (define
-      suite
+    (define suite
       (make-group
         "std.stats"
         (list
@@ -26,13 +25,15 @@
               (make-test "mean" (lambda () (assert-approx-equal 5.0 (stats:mean xs) 1e-9)))
               (make-test
                 "variance (sample)"
-                (lambda () (assert-approx-equal 4.0 (stats:variance xs) 1e-9)))
-              (make-test "stddev" (lambda () (assert-approx-equal 2.0 (stats:stddev xs) 1e-9)))
+                (lambda () (assert-approx-equal (/ 32.0 7) (stats:variance xs) 1e-9)))
+              (make-test
+                "stddev"
+                (lambda () (assert-approx-equal 2.138089935 (stats:stddev xs) 1e-9)))
               (make-test
                 "sem"
                 (lambda ()
-                  ;; sem = stddev / sqrt(n) = 2 / sqrt(8) ≈ 0.7071
-                  (assert-approx-equal 0.7071 (stats:sem xs) 0.001)))
+                  ;; sem = stddev / sqrt(n) = 2.1381 / sqrt(8) ≈ 0.7559
+                  (assert-approx-equal 0.7559 (stats:sem xs) 0.001)))
               (make-test "median" (lambda () (assert-approx-equal 4.5 (stats:median xs) 0.01)))
               (make-test
                 "percentile 0 is min"
@@ -135,5 +136,6 @@
               (make-test
                 "summary has ci-95 entry"
                 (lambda ()
-                  (let ((s (stats:summary xs))) (assert-true (pair? (cadr (assoc 'ci-95 s)))))))))))
-      (print-tap (run suite)))))
+                  (let ((s (stats:summary xs))) (assert-true (pair? (cadr (assoc 'ci-95 s))))))))))))
+
+    (print-tap (run suite))))

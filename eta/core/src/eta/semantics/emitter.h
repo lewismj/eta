@@ -180,6 +180,18 @@ private:
         runtime::vm::BytecodeFunction func;
         std::unordered_map<std::string, uint32_t> string_constant_cache;
 
+        /// Slots and upvalue indices whose variable lives in a cell.
+        std::vector<bool> local_cells;
+        std::vector<bool> upval_cells;
+
+        [[nodiscard]] bool is_cell(const core::Address& addr) const {
+            if (const auto* local = std::get_if<core::Address::Local>(&addr.where))
+                return local->slot < local_cells.size() && local_cells[local->slot];
+            if (const auto* upval = std::get_if<core::Address::Upval>(&addr.where))
+                return upval->slot < upval_cells.size() && upval_cells[upval->slot];
+            return false;
+        }
+
         /**
          * Emit one instruction and record its source span.
          * Maintains the invariant source_map.size() == code.size().
@@ -194,7 +206,8 @@ private:
     uint32_t emit_lambda(const core::Lambda& lambda, const Span& span,
                          const std::optional<std::string>& preferred_name = std::nullopt);
 
-    /// Helper to emit load/store operations for different address types
+    /// Helper to emit load/store operations for different address types.
+    /// For a variable in a cell, emit_address_load pushes the cell, not its value.
     void emit_address_load(const core::Address& addr, Context& ctx, const Span& span);
     void emit_address_store(const core::Address& addr, Context& ctx, const Span& span);
 

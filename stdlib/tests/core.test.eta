@@ -11,8 +11,7 @@
     ;; Unit tests for builtins and std.core Uses `suite`.
     ;;@example
     ;; (display suite)
-    (define
-      suite
+    (define suite
       (make-group
         "core"
         (list
@@ -164,7 +163,8 @@
                 "compose"
                 (lambda ()
                   (let ((double (lambda (x) (* x 2))) (inc (lambda (x) (+ x 1))))
-                    (assert-equal 7 ((compose double inc) 3)))))
+                    ;; inc runs first, then double
+                    (assert-equal 8 ((compose double inc) 3)))))
               (make-test "constantly" (lambda () (assert-equal 5 ((constantly 5) 1 2 3))))
               (make-test "negate" (lambda () (assert-true ((negate even?) 3))))
               (make-test "flip" (lambda () (let ((div (flip /))) (assert-equal 2 (div 6 12)))))
@@ -172,5 +172,6 @@
               (make-test "caddr" (lambda () (assert-equal 3 (caddr '(1 2 3)))))
               (make-test "last" (lambda () (assert-equal 3 (last '(1 2 3)))))
               (make-test "iota" (lambda () (assert-equal '(0 1 2 3 4) (iota 5))))
-              (make-test "apply builtin" (lambda () (assert-equal 6 (apply + '(1 2 3)))))))))
-      (print-tap (run suite)))))
+              (make-test "apply builtin" (lambda () (assert-equal 6 (apply + '(1 2 3))))))))))
+
+    (print-tap (run suite))))

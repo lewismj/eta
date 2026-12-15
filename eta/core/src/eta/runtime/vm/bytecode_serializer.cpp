@@ -217,6 +217,7 @@ BytecodeSerializer::check_freshness(const EtacFile& file, const FreshnessContext
         && file.format_version != FORMAT_VERSION_V5
         && file.format_version != FORMAT_VERSION_V6
         && file.format_version != FORMAT_VERSION_V7
+        && file.format_version != FORMAT_VERSION_V8
         && file.format_version != FORMAT_VERSION) {
         return FreshnessResult{
             .status = FreshnessStatus::UnsupportedFormat,
@@ -249,7 +250,7 @@ BytecodeSerializer::check_freshness(const EtacFile& file, const FreshnessContext
     }
 
     /// v8+ name the extension primitives they use; the loader links those.
-    if (context.expected_extension_env_hash.has_value() && file.format_version < FORMAT_VERSION) {
+    if (context.expected_extension_env_hash.has_value() && file.format_version < FORMAT_VERSION_V8) {
         if (!file.has_extension_env_hash) {
             if (*context.expected_extension_env_hash != 0) {
                 return FreshnessResult{
@@ -719,6 +720,7 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
         && version != FORMAT_VERSION_V5
         && version != FORMAT_VERSION_V6
         && version != FORMAT_VERSION_V7
+        && version != FORMAT_VERSION_V8
         && version != FORMAT_VERSION) {
         return std::unexpected(SerializerError::VersionMismatch);
     }
@@ -854,7 +856,7 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
                 if (ex.slot >= mod.total_globals) return std::unexpected(SerializerError::InvalidBytecode);
             }
 
-            if (version >= FORMAT_VERSION) {
+            if (version >= FORMAT_VERSION_V8) {
                 uint32_t extension_binding_count = 0;
                 if (!read_u32(is, extension_binding_count)) return std::unexpected(SerializerError::Truncated);
                 if (!count_fits(is, extension_binding_count, kMinExtensionBind)) {

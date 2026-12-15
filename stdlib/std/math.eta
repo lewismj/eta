@@ -75,10 +75,9 @@
     ;; (quotient 1 1)
     ;; Integer division (truncating toward zero).
     (defun quotient (a b)
-      (let ((r (/ a b)))
-        ;; If both are integers and divide evenly, / returns fixnum.
-        ;; Otherwise, truncate the float toward zero.
-        (if (integer? r) r (truncate r))))
+      ;; Taking the remainder off first makes the division exact, so
+      ;; integers give an integer, with no rounding through a float.
+      (if (and (integer? a) (integer? b)) (/ (- a (remainder a b)) b) (truncate (/ a b))))
 
     ;;@doc (gcd a b)
     ;;@category Math

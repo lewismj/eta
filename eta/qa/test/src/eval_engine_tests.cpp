@@ -224,6 +224,19 @@ BOOST_AUTO_TEST_CASE(eval_builtin_reads_lexical_binding_from_module_execution) {
     BOOST_TEST(fixture.as_int(result) == 42);
 }
 
+BOOST_AUTO_TEST_CASE(eval_reads_the_current_value_of_an_assigned_capture) {
+    EvalEngineFixture fixture;
+    const auto result = fixture.run_module(R"eta(
+(module eval.engine.cell
+  (define result
+    (let ((n 1))
+      (let ((bump (lambda () (set! n (+ n 20)))))
+        (bump)
+        (eval '(+ n 21))))))
+)eta");
+    BOOST_TEST(fixture.as_int(result) == 42);
+}
+
 BOOST_AUTO_TEST_CASE(eval_compile_errors_are_reported_as_runtime_user_error) {
     EvalEngineFixture fixture;
     const auto result = fixture.run_module(R"eta(

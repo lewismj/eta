@@ -65,6 +65,8 @@ narrowing is fully undoable.
   numeric value is in range.
 - Unifying two unbound domained vars *intersects* the domains
   first (via `domain_intersect`); failure rolls back cleanly.
+- The variable that stays unbound takes over the other's propagators, and
+  they run again if its domain became narrower.
 
 Cross-kind intersection (`Z` ∩ `FD` ∩ `R`) is supported and goes
 through `domain_intersect` in `clp/domain.h`.
@@ -129,8 +131,10 @@ Domain introspection:
 ## 4. Propagators
 
 The wrappers in `std.clp` install a native `%clp-fd-*` propagator,
-run it once at post-time, then attach a re-firing thunk under the
-shared `'clp.prop` attribute key.
+attach it to its variables under the shared `'clp.prop` attribute key,
+then run it. It runs again whenever one of those variables is bound or
+narrowed. Narrowing to a single value does not bind the variable: only
+labelling or `unify` does, so read such a value with `%clp-get-domain`.
 
 | Form | Constraint |
 |------|------------|

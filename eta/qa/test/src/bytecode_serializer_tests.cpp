@@ -223,6 +223,9 @@ BOOST_AUTO_TEST_CASE(roundtrip_all_opcodes) {
     func.code.push_back({OpCode::_Reserved1, 0});
     func.code.push_back({OpCode::_Reserved2, 0});
     func.code.push_back({OpCode::NumCmp, 1});
+    func.code.push_back({OpCode::MakeCell, 0});
+    func.code.push_back({OpCode::CellRef, 0});
+    func.code.push_back({OpCode::CellSet, 0});
     func.code.push_back({OpCode::WamGetVar, 1});
     func.code.push_back({OpCode::WamGetVal, 2});
     func.code.push_back({OpCode::WamGetConst, 3});
@@ -273,7 +276,7 @@ BOOST_AUTO_TEST_CASE(roundtrip_all_opcodes) {
     BOOST_REQUIRE(result.has_value());
     auto* f = result->registry.get(0);
     BOOST_REQUIRE(f);
-    BOOST_CHECK_EQUAL(f->code.size(), 68u);
+    BOOST_CHECK_EQUAL(f->code.size(), 71u);
     /// Spot-check some opcodes
     BOOST_CHECK(f->code[0].opcode == OpCode::Nop);
     BOOST_CHECK(f->code[12].opcode == OpCode::Call);
@@ -282,7 +285,7 @@ BOOST_AUTO_TEST_CASE(roundtrip_all_opcodes) {
     BOOST_CHECK(f->code[41].opcode == OpCode::_Reserved2);
     BOOST_CHECK(f->code[42].opcode == OpCode::NumCmp);
     BOOST_CHECK_EQUAL(f->code[42].arg, 1u);
-    BOOST_CHECK(f->code[67].opcode == OpCode::WamSwitchOnStruct);
+    BOOST_CHECK(f->code[70].opcode == OpCode::WamSwitchOnStruct);
 }
 
 BOOST_AUTO_TEST_CASE(roundtrip_source_map) {
@@ -1044,6 +1047,43 @@ BOOST_AUTO_TEST_CASE(freshness_ignores_extension_env_hash_from_v8) {
     /// The loader links v8 extension bindings by name instead.
     FreshnessContext ctx;
     ctx.expected_extension_env_hash = artifact_hash ^ 0xFFFFu;
+    BOOST_CHECK(BytecodeSerializer::check_freshness(*result, ctx).fresh());
+}
+
+/// Format 9 only added opcodes, so an .etac compiled by 0.4.0 or 0.4.1 still loads.
+BOOST_AUTO_TEST_CASE(v8_file_still_loads) {
+    semantics::BytecodeFunctionRegistry reg;
+    BytecodeFunction func;
+    func.name = "v8_closure";
+    func.upval_names = {"x"};
+    func.constants.push_back(Nil);
+    func.code = {{OpCode::LoadConst, 0}, {OpCode::StoreUpval, 0},
+                 {OpCode::LoadUpval, 0}, {OpCode::Return, 0}};
+    func.source_map.resize(func.code.size());
+    reg.add(std::move(func));
+
+    ModuleEntry mod;
+    mod.name = "v8";
+    mod.total_globals = 4;
+    mod.extension_bindings.push_back({.slot = 1, .name = "ext", .arity = 2, .has_rest = false});
+
+    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+    BOOST_REQUIRE(serializer.serialize({mod}, reg, 42, true, ss, {}, 0));
+    auto bytes = ss.str();
+    BOOST_REQUIRE_EQUAL(static_cast<int>(bytes[4]), static_cast<int>(BytecodeSerializer::FORMAT_VERSION));
+    bytes[4] = static_cast<char>(BytecodeSerializer::FORMAT_VERSION_V8);
+
+    std::istringstream v8(bytes, std::ios::binary);
+    auto result = serializer.deserialize(v8);
+    BOOST_REQUIRE(result.has_value());
+    BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION_V8);
+    BOOST_REQUIRE_EQUAL(result->modules.size(), 1u);
+    BOOST_REQUIRE_EQUAL(result->modules[0].extension_bindings.size(), 1u);
+    BOOST_CHECK_EQUAL(result->modules[0].extension_bindings[0].name, "ext");
+    BOOST_CHECK(result->registry.get(0)->code[1].opcode == OpCode::StoreUpval);
+
+    FreshnessContext ctx;
+    ctx.expected_extension_env_hash = 0x1234u;
     BOOST_CHECK(BytecodeSerializer::check_freshness(*result, ctx).fresh());
 }
 

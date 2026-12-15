@@ -259,22 +259,22 @@
     ;; (sort #t '())
     ;; Merge sort (stable, O(n log n)).
     (defun sort (less? xs)
-      (letrec ((merge
-                 (lambda (a b)
-                   (cond ((null? a) b)
-                     ((null? b) a)
-                     ((less? (car a) (car b)) (cons (car a) (merge (cdr a) b)))
-                     (else (cons (car b) (merge a (cdr b)))))))
+      (letrec ( ;; Every element of `a` came before those of `b`, so `a` wins a tie.
+              (merge
+                (lambda (a b)
+                  (cond ((null? a) b)
+                    ((null? b) a)
+                    ((less? (car b) (car a)) (cons (car b) (merge a (cdr b))))
+                    (else (cons (car a) (merge (cdr a) b))))))
+               ;; First and second half, in order; `ahead` moves two at a time.
                (split
                  (lambda (ys)
                    (let
                      loop
-                     ((rest ys) (left '()) (right '()) (toggle #t))
-                     (if (null? rest)
-                       (cons left right)
-                       (if toggle
-                         (loop (cdr rest) (cons (car rest) left) right (not toggle))
-                         (loop (cdr rest) left (cons (car rest) right) (not toggle)))))))
+                     ((rest ys) (ahead (cdr ys)) (left '()))
+                     (if (or (null? ahead) (null? (cdr ahead)))
+                       (cons (reverse (cons (car rest) left)) (cdr rest))
+                       (loop (cdr rest) (cdr (cdr ahead)) (cons (car rest) left))))))
                (msort
                  (lambda (ys)
                    (if (or (null? ys) (null? (cdr ys)))

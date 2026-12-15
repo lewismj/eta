@@ -11,8 +11,7 @@
     ;; Unit tests for std.logic Uses `suite`.
     ;;@example
     ;; (display suite)
-    (define
-      suite
+    (define suite
       (make-group
         "std.logic"
         (list
@@ -318,7 +317,9 @@
               (make-test
                 "term rejects non-symbol functor"
                 (lambda ()
-                  ;; (term 42 …) should raise a type error; succeeds? treats errors as fail.
-                  (assert-false
-                    (succeeds? (lambda () (let ((t (term 42 1))) (if t (== 1 1) (== 1 2))))))))))))
-      (print-tap (run suite)))))
+                  (assert-equal
+                    'raised
+                    (let ((r (catch (begin (term 42 1) 'returned))))
+                      (if (eq? r 'returned) r 'raised))))))))))
+
+    (print-tap (run suite))))
