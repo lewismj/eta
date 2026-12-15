@@ -4,7 +4,7 @@ set(ETA_CMAKE_MODULE_DIR "${ETA_CMAKE_DIR}")
 set(ETA_LAYOUT_ROOT_DIR "${ETA_SOURCE_DIR}")
 
 set(ETA_CORE_DIR "${ETA_LAYOUT_ROOT_DIR}/core")
-set(ETA_STDLIB_NATIVE_DIR "${ETA_REPO_ROOT_DIR}/packages/stdlib/native")
+set(ETA_STDLIB_NATIVE_DIR "${ETA_REPO_ROOT_DIR}/stdlib/native")
 set(ETA_STDLIB_NATIVE_TORCH_SRC_DIR "${ETA_STDLIB_NATIVE_DIR}/torch/src")
 set(ETA_STDLIB_NATIVE_NNG_SRC_DIR "${ETA_STDLIB_NATIVE_DIR}/nng/src")
 set(ETA_STDLIB_NATIVE_STATS_SRC_DIR "${ETA_STDLIB_NATIVE_DIR}/stats/src")
@@ -242,8 +242,8 @@ function(eta_add_stdlib_native_sidecar target_name output_name package_dir)
     set_target_properties(${target_name} PROPERTIES
         CXX_SCAN_FOR_MODULES OFF
         OUTPUT_NAME ${output_name}
-        # Keep stdlib sidecar outputs in package layout so eta_all produces a
-        # copyable packages/ tree without extra install-time staging.
+        # Keep stdlib sidecar outputs in package layout (stdlib/native/<pkg>)
+        # so the source tree runs as-is, without install-time staging.
         LIBRARY_OUTPUT_DIRECTORY          "${_eta_stdlib_artifact_dir}"
         RUNTIME_OUTPUT_DIRECTORY          "${_eta_stdlib_artifact_dir}"
         ARCHIVE_OUTPUT_DIRECTORY          "${_eta_stdlib_artifact_dir}"
@@ -325,7 +325,7 @@ if(WIN32)
 endif()
 
 # std.ui front end: a Vite/TypeScript bundle written into the eta-ui sidecar
-# package (packages/stdlib/native/ui/web) so it ships with the runtime.
+# package (stdlib/native/ui/web) so it ships with the runtime.
 # Always built, so Node.js + npm are required at build time (nothing
 # JS-related runs at run time).
 set(ETA_UI_FRONTEND_DIR "${ETA_LAYOUT_ROOT_DIR}/tools/ui/frontend")
@@ -490,7 +490,7 @@ endif()
 if(EXISTS "${ETA_STDLIB_NATIVE_DIR}")
     install(
         DIRECTORY "${ETA_STDLIB_NATIVE_DIR}/"
-        DESTINATION "packages/stdlib/native")
+        DESTINATION "stdlib/native")
 endif()
 
 # Install nng DLL on Windows

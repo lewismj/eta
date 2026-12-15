@@ -40,11 +40,11 @@ ENV PATH=/opt/eta/bin:$PATH \
 # up here, not when a worker first calls torch).
 RUN set -e; cd /opt/eta; missing=""; \
     for f in \
-      packages/stdlib/native/log/native/linux-x64/libeta_log.so \
-      packages/stdlib/native/nng/native/linux-x64/libeta_nng.so \
-      packages/stdlib/native/stats/native/linux-x64/libeta_stats.so \
-      packages/stdlib/native/torch/native/linux-x64/libeta_torch.so \
-      packages/stdlib/native/ui/native/linux-x64/libeta_ui.so \
+      stdlib/native/log/native/linux-x64/libeta_log.so \
+      stdlib/native/nng/native/linux-x64/libeta_nng.so \
+      stdlib/native/stats/native/linux-x64/libeta_stats.so \
+      stdlib/native/torch/native/linux-x64/libeta_torch.so \
+      stdlib/native/ui/native/linux-x64/libeta_ui.so \
       packages/ml/native/lightgbm/libs/amd64/libeta_lightgbm.so \
       packages/db/native/duckdb/libs/amd64/libeta_duckdb.so \
       packages/net/native/http/libs/amd64/libeta_http.so; \

@@ -121,7 +121,8 @@ endblock()
 
 # Install stdlib alongside binaries.
 install(DIRECTORY stdlib/ DESTINATION stdlib
-    FILES_MATCHING PATTERN "*.eta")
+    FILES_MATCHING PATTERN "*.eta"
+    PATTERN "native" EXCLUDE)
 install(DIRECTORY "${CMAKE_BINARY_DIR}/stdlib/" DESTINATION stdlib
     OPTIONAL
     FILES_MATCHING PATTERN "*.etac"

@@ -8,9 +8,9 @@ import type { Plugin } from 'vite';
 const here = fileURLToPath(new URL('.', import.meta.url));
 
 // The bundle is written into the eta-ui sidecar package so it ships with the
-// runtime (packages/stdlib/native/ui/web). Override with ETA_UI_OUT_DIR.
+// runtime (stdlib/native/ui/web). Override with ETA_UI_OUT_DIR.
 const outDir = process.env.ETA_UI_OUT_DIR
-  ?? resolve(here, '../../../../packages/stdlib/native/ui/web');
+  ?? resolve(here, '../../../../stdlib/native/ui/web');
 
 // Third-party licences that must travel with the bundle, written beside it
 // as licenses/<name>.txt. The minifier drops the banners inside the code.

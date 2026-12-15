@@ -142,6 +142,14 @@ What was done:
 
 ### Step 3: Move the stdlib native sidecars out of `packages/` (core)
 
+**Status (2026-12-15): implemented, not yet built or tested** (the user will rebuild and test once all steps are in). Beyond the text below:
+
+- `util::legacy_bundled_stdlib_native_root()` and `util::is_eta_runtime_root()` were added for the old location.
+- The module-path sidecar scan skips `stdlib/native`, which is now inside a module-path folder. The stdlib sidecars now load as bundled sidecars even when module-path sidecars loaded too; before, they were skipped in that case, which only worked because the scan used to find them under `packages/`.
+- The ui sidecar's `find_web_root` looks in both places.
+- The bundle checks, `build-release.ps1`, `docker/actor.dockerfile` and the `build_packages` scripts were updated.
+- The site's packages pages (`site/src/pages/packages`) still list stdlib packages by the `packages/stdlib` prefix. They are left for step 5, when `packages/` goes.
+
 1. **Move the source.** `git mv packages/stdlib/native/* stdlib/native/`, so the stdlib's Eta and C++ sit together.
 2. **Update the CMake.** In `eta/CMakeLists.txt`, change `ETA_STDLIB_NATIVE_DIR` and the install destination to `stdlib/native`. The ui frontend output goes to `stdlib/native/ui/web`.
 3. **Update the runtime lookup.**

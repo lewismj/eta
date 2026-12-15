@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string_view>
+#include <system_error>
 
 namespace eta::util {
 
@@ -74,14 +75,38 @@ inline constexpr RuntimeLayoutConfig kDefaultRuntimeLayoutConfig{};
 }
 
 /**
- * @brief Return the bundled stdlib native package root under one runtime root.
+ * @brief Return the bundled stdlib native package root under one runtime
+ * root: `<root>/stdlib/native`, beside the stdlib's Eta modules.
  */
 [[nodiscard]] inline fs::path bundled_stdlib_native_root(
+    const fs::path& runtime_root,
+    const RuntimeLayoutConfig& layout = kDefaultRuntimeLayoutConfig) {
+    return bundled_stdlib_root(runtime_root, layout) / fs::path(layout.native_dir);
+}
+
+/**
+ * @brief Return where installs before 0.4.0 kept the stdlib native packages:
+ * `<root>/packages/stdlib/native`. Still searched, so an older install works.
+ */
+[[nodiscard]] inline fs::path legacy_bundled_stdlib_native_root(
     const fs::path& runtime_root,
     const RuntimeLayoutConfig& layout = kDefaultRuntimeLayoutConfig) {
     return runtime_root / fs::path(layout.packages_dir)
          / fs::path(layout.bundled_stdlib_dir)
          / fs::path(layout.native_dir);
+}
+
+/**
+ * @brief True when `runtime_root` is an Eta install or source tree: it has
+ * the stdlib native packages, where they are now or where they used to be.
+ */
+[[nodiscard]] inline bool is_eta_runtime_root(
+    const fs::path& runtime_root,
+    const RuntimeLayoutConfig& layout = kDefaultRuntimeLayoutConfig) {
+    std::error_code ec;
+    if (fs::is_directory(bundled_stdlib_native_root(runtime_root, layout), ec) && !ec) return true;
+    ec.clear();
+    return fs::is_directory(legacy_bundled_stdlib_native_root(runtime_root, layout), ec) && !ec;
 }
 
 } // namespace eta::util

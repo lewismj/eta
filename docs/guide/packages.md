@@ -16,7 +16,7 @@ eta clean --all
 
 ## Repository build helper
 
-For repo-local package rebuilds (excluding `packages/stdlib`), use:
+For repo-local package rebuilds (everything under `packages/`), use:
 
 ```console
 scripts/build_packages.ps1    # Windows (PowerShell)
@@ -307,11 +307,12 @@ Package context behavior:
 
 Non-package behavior:
 
-- If no active package context (or no package lockfile) is available, runtime
-  attempts bundled stdlib sidecar discovery under `packages/stdlib/native/*`
-  on resolver/installation paths.
-- Bundled stdlib manifests currently cover first-party sidecars
-  (`log`, `stats`, `torch`, `nng`).
+- The stdlib's own sidecars (`log`, `stats`, `torch`, `nng`, `ui`) live in
+  `stdlib/native/*`, beside the stdlib's Eta modules, in the source tree and
+  in an install. They are found from the module path (its `stdlib` folder or
+  that folder's parent) and always load, with or without a package context.
+- Installs from before 0.4.0 kept them in `packages/stdlib/native/*`; that
+  folder is still searched.
 
 Notes:
 

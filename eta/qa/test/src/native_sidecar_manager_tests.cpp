@@ -542,7 +542,7 @@ namespace {
 
 /**
  * @brief An Eta install laid out as the lazy-sidecar scan expects:
- * `<root>/stdlib`, `<root>/packages/stdlib/native`, and one sidecar package
+ * `<root>/stdlib`, `<root>/stdlib/native`, and one sidecar package
  * per call to add_package under `<root>/packages/`.
  */
 struct InstallFixture {
@@ -554,7 +554,7 @@ struct InstallFixture {
         root = base / "eta-install";
         stdlib = root / "stdlib";
         fs::create_directories(stdlib / "std");
-        fs::create_directories(root / "packages" / "stdlib" / "native");
+        fs::create_directories(stdlib / "native");
 
         /// A project with no lockfile: package context, nothing declared.
         const auto app = base / "app";
@@ -889,8 +889,8 @@ BOOST_AUTO_TEST_CASE(a_folder_that_is_not_an_eta_install_is_not_scanned) {
     InstallFixture install(temp.path);
     install.add_package("eta-lazy", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
                         host_target_triple(), fixture_path, *fixture_sha);
-    /// Without packages/stdlib/native it is just a folder with a packages/ in it.
-    fs::remove_all(install.root / "packages" / "stdlib");
+    /// Without stdlib/native it is just a folder with a packages/ in it.
+    fs::remove_all(install.stdlib / "native");
 
     HostRecorder host;
     eta::native::NativeSidecarManager manager(host);
@@ -898,6 +898,26 @@ BOOST_AUTO_TEST_CASE(a_folder_that_is_not_an_eta_install_is_not_scanned) {
     BOOST_REQUIRE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
     BOOST_TEST(host.extension_registrations.empty());
     BOOST_TEST(manager.lazy_primitive_count() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(an_install_from_before_0_4_is_still_recognised) {
+    const auto fixture_path = sidecar_fixture_path();
+    const auto fixture_sha = eta::native::compute_sidecar_sha256(fixture_path);
+    BOOST_REQUIRE(fixture_sha.has_value());
+
+    TempDir temp;
+    InstallFixture install(temp.path);
+    install.add_package("eta-lazy", "eta.test.sidecar", "eta_register_extension_v1", kTestPrimitives,
+                        host_target_triple(), fixture_path, *fixture_sha);
+    /// Older installs kept the stdlib sidecars in packages/stdlib/native.
+    fs::remove_all(install.stdlib / "native");
+    fs::create_directories(install.root / "packages" / "stdlib" / "native");
+
+    HostRecorder host;
+    eta::native::NativeSidecarManager manager(host);
+    const std::vector<fs::path> module_dirs{install.stdlib};
+    BOOST_REQUIRE(manager.ensure_package_sidecars_loaded(install.project_start, module_dirs, ""));
+    BOOST_TEST(manager.lazy_primitive_count() == 2u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

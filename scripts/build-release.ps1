@@ -588,11 +588,11 @@ foreach ($artifact in $requiredStdlib) {
 # Verify native sidecar package manifests are present in the bundle.
 Write-Host "  Verifying native sidecar package manifests..."
 $requiredSidecarManifests = @(
-    "packages\stdlib\native\log\eta.toml",
-    "packages\stdlib\native\stats\eta.toml",
-    "packages\stdlib\native\torch\eta.toml",
-    "packages\stdlib\native\nng\eta.toml",
-    "packages\stdlib\native\ui\eta.toml"
+    "stdlib\native\log\eta.toml",
+    "stdlib\native\stats\eta.toml",
+    "stdlib\native\torch\eta.toml",
+    "stdlib\native\nng\eta.toml",
+    "stdlib\native\ui\eta.toml"
 )
 foreach ($manifest in $requiredSidecarManifests) {
     $path = Join-Path $Prefix $manifest
@@ -604,12 +604,12 @@ foreach ($manifest in $requiredSidecarManifests) {
 # Verify host sidecar artifacts declared by stdlib native manifests.
 Write-Host "  Verifying native sidecar package artifacts..."
 $requiredSidecarArtifacts = @(
-    "packages\stdlib\native\log\native\windows-x64\eta_log.dll",
-    "packages\stdlib\native\stats\native\windows-x64\eta_stats.dll",
-    "packages\stdlib\native\torch\native\windows-x64\eta_torch.dll",
-    "packages\stdlib\native\nng\native\windows-x64\eta_nng.dll",
-    "packages\stdlib\native\ui\native\windows-x64\eta_ui.dll",
-    "packages\stdlib\native\ui\web\index.html"
+    "stdlib\native\log\native\windows-x64\eta_log.dll",
+    "stdlib\native\stats\native\windows-x64\eta_stats.dll",
+    "stdlib\native\torch\native\windows-x64\eta_torch.dll",
+    "stdlib\native\nng\native\windows-x64\eta_nng.dll",
+    "stdlib\native\ui\native\windows-x64\eta_ui.dll",
+    "stdlib\native\ui\web\index.html"
 )
 foreach ($artifact in $requiredSidecarArtifacts) {
     $path = Join-Path $Prefix $artifact

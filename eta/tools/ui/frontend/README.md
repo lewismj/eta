@@ -1,7 +1,7 @@
 # std.ui front end
 
 The browser side of Eta's visual environment. The Eta process serves this
-bundle itself (see `packages/stdlib/native/ui`), so nothing here runs at run
+bundle itself (see `stdlib/native/ui`), so nothing here runs at run
 time except the built files.
 
 - **Stack:** SolidJS + TypeScript, built with Vite. Charts use three.js
@@ -11,7 +11,7 @@ time except the built files.
   [Lucide](https://lucide.dev) (`lucide-solid`, ISC licence): only the
   icons named in `src/icons.tsx` are bundled, and the build writes
   Lucide's licence to `licenses/lucide.txt` beside the bundle.
-- **Output:** `packages/stdlib/native/ui/web/` (git-ignored), which ships in
+- **Output:** `stdlib/native/ui/web/` (git-ignored), which ships in
   the eta-ui sidecar package.
 - **Design tokens:** `src/theme.css`. Chart colours are the validated
   reference palette; the GPU engine reads them from CSS.
@@ -51,7 +51,7 @@ rebuild:
 
 ```sh
 # PowerShell
-$env:ETA_UI_DEV_DIR = "$PWD\..\..\..\..\packages\stdlib\native\ui\web"
+$env:ETA_UI_DEV_DIR = "$PWD\..\..\..\..\stdlib\native\ui\web"
 ```
 
 Run `npm run dev` in one terminal and your Eta program in another; reload the

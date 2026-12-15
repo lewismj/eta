@@ -111,8 +111,8 @@ required_sidecar_manifests=(
 )
 missing_sidecar_manifests=()
 for manifest in "${required_sidecar_manifests[@]}"; do
-    if [ ! -f "$PACKAGES_DIR/$manifest" ]; then
-        missing_sidecar_manifests+=("packages/$manifest")
+    if [ ! -f "$PREFIX/$manifest" ]; then
+        missing_sidecar_manifests+=("$manifest")
     fi
 done
 

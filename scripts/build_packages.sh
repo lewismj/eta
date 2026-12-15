@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build_packages.sh -- Compile the Eta sources of every non-stdlib package
 # (.etac): `eta build --manifest-path` for every package manifest under
-# packages/ outside packages/stdlib, with the repository's stdlib on the
+# packages/, with the repository's stdlib on the
 # module path.
 #
 # The native sidecar packages (LightGBM, DuckDB, HTTP) are not built here:
@@ -45,8 +45,7 @@ echo "  using ETA_MODULE_PATH=${module_path}"
 while IFS= read -r manifest; do
   echo "  - ${manifest}"
   ETA_MODULE_PATH="${module_path}" "${eta_executable}" build --manifest-path "${manifest}"
-done < <(find "${project_root}/packages" -type f -name "eta.toml" \
-          ! -path "*/packages/stdlib/*" | sort)
+done < <(find "${project_root}/packages" -type f -name "eta.toml" | sort)
 
 echo
 echo "[OK] Package build complete."

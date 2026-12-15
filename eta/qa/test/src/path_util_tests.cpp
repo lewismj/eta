@@ -150,6 +150,9 @@ BOOST_AUTO_TEST_CASE(runtime_layout_defaults_match_current_package_conventions) 
         == root / "stdlib");
     BOOST_TEST(
         eta::util::bundled_stdlib_native_root(root)
+        == root / "stdlib" / "native");
+    BOOST_TEST(
+        eta::util::legacy_bundled_stdlib_native_root(root)
         == root / "packages" / "stdlib" / "native");
 }
 
@@ -183,6 +186,9 @@ BOOST_AUTO_TEST_CASE(runtime_layout_config_overrides_all_layout_tokens) {
         == root / "runtime");
     BOOST_TEST(
         eta::util::bundled_stdlib_native_root(root, config)
+        == root / "runtime" / "plugins");
+    BOOST_TEST(
+        eta::util::legacy_bundled_stdlib_native_root(root, config)
         == root / "vendor" / "runtime" / "plugins");
 }
 

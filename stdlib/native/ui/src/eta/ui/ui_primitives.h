@@ -252,8 +252,9 @@ private:
 };
 
 /// Locate the front-end bundle. Order: $ETA_UI_DEV_DIR, $ETA_UI_WEB_DIR,
-/// then `packages/stdlib/native/ui/web` relative to the module search path
-/// and the etai executable.
+/// then `stdlib/native/ui/web` (or, in an install from before 0.4.0,
+/// `packages/stdlib/native/ui/web`) relative to the module search path and
+/// the etai executable.
 inline fs::path find_web_root(const std::string& module_search_path,
                               const std::string& etai_path) {
     std::error_code ec;
@@ -290,8 +291,10 @@ inline fs::path find_web_root(const std::string& module_search_path,
         roots.push_back(exe.parent_path());
     }
     for (const auto& root : roots) {
-        const auto candidate = root / "packages" / "stdlib" / "native" / "ui" / "web";
-        if (has_index(candidate)) return candidate;
+        for (const auto& candidate : {root / "stdlib" / "native" / "ui" / "web",
+                                      root / "packages" / "stdlib" / "native" / "ui" / "web"}) {
+            if (has_index(candidate)) return candidate;
+        }
     }
     return {};
 }

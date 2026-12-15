@@ -167,9 +167,8 @@ bool NativeSidecarManager::ensure_eager_sidecars_loaded(std::optional<fs::path> 
         if (module_path_sidecars_loaded_ && !sidecar_manifest_key_.has_value()) {
             sidecar_manifest_key_ = std::string(kModulePathSidecarManifestKey);
         }
-        if (module_path_sidecars_loaded_) {
-            return true;
-        }
+        /// The stdlib's own sidecars (stdlib/native) are not module-path
+        /// packages, so they load here even when module-path sidecars did.
         return ensure_bundled_sidecars_loaded(module_dirs);
     };
 
@@ -476,12 +475,30 @@ bool NativeSidecarManager::ensure_module_path_sidecars_loaded(
         package_roots.push_back(canonical_root);
     };
 
+    /**
+     * The stdlib's own sidecars sit in the stdlib folder (stdlib/native),
+     * which is usually on the module path. They are bundled sidecars, loaded
+     * by ensure_bundled_sidecars_loaded, so this scan leaves them out.
+     */
+    std::unordered_set<std::string> bundled_native_keys;
+    for (const auto& module_dir : module_dirs) {
+        if (module_dir.empty()) continue;
+        for (const auto& runtime_root : {module_dir, module_dir.parent_path()}) {
+            const auto native_root = util::bundled_stdlib_native_root(runtime_root);
+            std::error_code ec;
+            if (fs::is_directory(native_root, ec) && !ec) {
+                bundled_native_keys.insert(util::canonical_path_key(util::canonicalize_path(native_root)));
+            }
+        }
+    }
+
     std::function<void(const fs::path&, std::size_t)> scan_collection_root;
     scan_collection_root = [&](const fs::path& raw_dir, const std::size_t depth) {
         std::error_code ec;
         if (!fs::is_directory(raw_dir, ec) || ec) return;
 
         const auto canonical_dir = util::canonicalize_path(raw_dir);
+        if (bundled_native_keys.contains(util::canonical_path_key(canonical_dir))) return;
         const auto manifest_path = canonical_dir / "eta.toml";
         ec.clear();
         if (fs::is_regular_file(manifest_path, ec) && !ec) {
@@ -627,9 +644,14 @@ bool NativeSidecarManager::ensure_bundled_sidecars_loaded(std::span<const fs::pa
         candidate_roots.push_back(canonical);
     };
 
+    /// The current layout first, so it wins over a leftover legacy folder.
     for (const auto& module_dir : module_dirs) {
         add_candidate_root(util::bundled_stdlib_native_root(module_dir, layout));
         add_candidate_root(util::bundled_stdlib_native_root(module_dir.parent_path(), layout));
+    }
+    for (const auto& module_dir : module_dirs) {
+        add_candidate_root(util::legacy_bundled_stdlib_native_root(module_dir, layout));
+        add_candidate_root(util::legacy_bundled_stdlib_native_root(module_dir.parent_path(), layout));
     }
 
     if (candidate_roots.empty()) return true;
@@ -656,6 +678,8 @@ bool NativeSidecarManager::ensure_bundled_sidecars_loaded(std::span<const fs::pa
             auto manifest = package::read_manifest(manifest_path);
             if (!manifest) continue;
             if (!manifest->native.has_value()) continue;
+            /// Already loaded, e.g. from an old install's packages/ on the module path.
+            if (registry_.find_extension(manifest->native->id) != nullptr) continue;
 
             const auto* selected_target = select_native_target_for_host(*manifest->native);
             if (selected_target == nullptr) continue;
@@ -869,14 +893,14 @@ void NativeSidecarManager::add_lazy_package_from_manifest(const package::Manifes
 void NativeSidecarManager::collect_installed_lazy_packages(std::span<const fs::path> module_dirs) {
     const auto& layout = util::kDefaultRuntimeLayoutConfig;
 
-    /// An Eta install (or source tree) is a folder with packages/stdlib/native;
-    /// its module path names its stdlib folder, or the folder itself.
+    /// An Eta install (or source tree) is a folder with stdlib/native (or,
+    /// before 0.4.0, packages/stdlib/native); its module path names its
+    /// stdlib folder, or the folder itself.
     std::unordered_set<std::string> seen_roots;
     std::vector<fs::path> packages_roots;
     const auto consider = [&](const fs::path& runtime_root) {
         if (runtime_root.empty()) return;
-        std::error_code ec;
-        if (!fs::is_directory(util::bundled_stdlib_native_root(runtime_root, layout), ec) || ec) return;
+        if (!util::is_eta_runtime_root(runtime_root, layout)) return;
         const auto packages_root = util::canonicalize_path(runtime_root / fs::path(layout.packages_dir));
         if (seen_roots.insert(util::canonical_path_key(packages_root)).second) {
             packages_roots.push_back(packages_root);

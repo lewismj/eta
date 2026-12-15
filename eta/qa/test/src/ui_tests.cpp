@@ -1,6 +1,6 @@
 /**
  * @file ui_tests.cpp
- * @brief Tests for the std.ui native layer (packages/stdlib/native/ui).
+ * @brief Tests for the std.ui native layer (stdlib/native/ui).
  *
  *  - FrameWriter: Eta value -> protocol frame (JSON + Float64 buffers)
  *  - framing helpers, app-id sanitising, MIME types

@@ -156,5 +156,5 @@ previous run still holds the port, the new run asks it to quit.
 ---
 
 **Source:** [`stdlib/std/ui.eta`](../../../stdlib/std/ui.eta) ·
-native server: [`packages/stdlib/native/ui`](../../../packages/stdlib/native/ui) ·
+native server: [`stdlib/native/ui`](../../../stdlib/native/ui) ·
 front end: [`eta/tools/ui/frontend`](../../../eta/tools/ui/frontend)

@@ -19,6 +19,14 @@
   The extension-environment hash is not checked for format 8; format 3 to 7
   files are still read and checked as before.
 
+### Changed
+
+- The stdlib's native sidecars (`log`, `stats`, `torch`, `nng`, `ui`) moved
+  from `packages/stdlib/native` to `stdlib/native`, in the source tree and in
+  the release bundle, so the stdlib's Eta and C++ sit together. The runtime
+  still looks in `packages/stdlib/native`, so an older install keeps working.
+  The std.ui front end now builds into `stdlib/native/ui/web`.
+
 ### Added
 
 - Git dependencies take `tag` or `branch` as well as `rev`, and `subdir` to

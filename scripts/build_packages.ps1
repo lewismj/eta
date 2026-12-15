@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Runs `eta build --manifest-path` for every package manifest under
-    packages/ outside packages/stdlib, with the repository's stdlib on the
+    packages/, with the repository's stdlib on the
     module path.
 
     The native sidecar packages (LightGBM, DuckDB, HTTP) are not built here:
@@ -48,7 +48,6 @@ if (-not (Test-Path -LiteralPath $EtaExecutable)) {
 
 Write-Host "> Building Eta package artifacts (.etac) for non-stdlib packages"
 $PackageManifests = Get-ChildItem -Path (Join-Path $ProjectRoot "packages") -Recurse -File -Filter "eta.toml" |
-    Where-Object { $_.FullName -notmatch '[\\/]+packages[\\/]+stdlib[\\/]' } |
     Sort-Object FullName
 
 $StdlibModulePath = Join-Path $ProjectRoot "stdlib"

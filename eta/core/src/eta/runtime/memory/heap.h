@@ -56,7 +56,7 @@ namespace eta::runtime::memory::heap {
         LogLogger,       ///< Logging logger wrapper (spdlog logger + formatter mode)
         ProcessHandle,   ///< Native subprocess lifecycle handle + optional stdio ports
         Pid,             ///< Actor process identifier
-        NngSocket,       ///< nng socket (wraps NngSocketPtr from packages/stdlib/native/nng/)
+        NngSocket,       ///< nng socket (wraps NngSocketPtr from stdlib/native/nng/)
         CompoundTerm,    ///< Structured logic term: functor symbol + argument list
         NativeObject,    ///< Sidecar-managed opaque object wrapper
     };

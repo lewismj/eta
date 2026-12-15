@@ -19,7 +19,7 @@
       3. Verifies stdlib source + precompiled artifacts exist:
          stdlib\std\core.{eta,etac} and stdlib\std\jupyter.{eta,etac}.
       4. Verifies native sidecar package manifests exist:
-         packages\stdlib\native\{log,stats,torch,nng}\eta.toml.
+         stdlib\native\{log,stats,torch,nng,ui}\eta.toml.
       5. Verifies the resulting bin\ contains the full runtime DLL set
          plus the MSVC redistributable runtime (msvcp140 / vcruntime140 /
          vcruntime140_1).
@@ -125,12 +125,13 @@ $requiredSidecarManifests = @(
     'stdlib\native\log\eta.toml',
     'stdlib\native\stats\eta.toml',
     'stdlib\native\torch\eta.toml',
-    'stdlib\native\nng\eta.toml'
+    'stdlib\native\nng\eta.toml',
+    'stdlib\native\ui\eta.toml'
 )
 $missingSidecarManifests = @()
 foreach ($manifest in $requiredSidecarManifests) {
-    $p = Join-Path $packagesDir $manifest
-    if (-not (Test-Path $p)) { $missingSidecarManifests += "packages\$manifest" }
+    $p = Join-Path $Prefix $manifest
+    if (-not (Test-Path $p)) { $missingSidecarManifests += $manifest }
 }
 
 function Get-HostTargetTriple {

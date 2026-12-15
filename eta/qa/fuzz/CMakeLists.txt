@@ -110,7 +110,7 @@ target_sources(eta_fuzz_etac PRIVATE ${ETA_CORE_SRC_DIR}/eta/runtime/vm/bytecode
 
 add_fuzz_target(eta_fuzz_wire_format src/fuzz_wire_format.cpp wire_format eta_core)
 target_include_directories(eta_fuzz_wire_format PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../packages/stdlib/native/nng/src)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../stdlib/native/nng/src)
 
 add_fuzz_target(eta_fuzz_json src/fuzz_json.cpp json)
 

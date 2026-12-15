@@ -93,8 +93,7 @@ void add_installed_lazy_package_sources(const fs::path& stdlib_root,
                                         std::unordered_set<std::string>& seen,
                                         std::vector<fs::path>& out) {
     const auto runtime_root = stdlib_root.parent_path();
-    std::error_code ec;
-    if (!fs::is_directory(eta::util::bundled_stdlib_native_root(runtime_root), ec) || ec) return;
+    if (!eta::util::is_eta_runtime_root(runtime_root)) return;
     const auto packages_root = runtime_root / "packages";
 
     std::vector<fs::path> package_roots;
