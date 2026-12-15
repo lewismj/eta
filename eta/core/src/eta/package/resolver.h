@@ -24,6 +24,7 @@ struct ResolvedNativePackage {
     std::string target_triple;
     fs::path artifact_relpath;
     std::string sha256;
+    std::string url;  ///< download location; empty when the manifest gives none
 };
 
 /**

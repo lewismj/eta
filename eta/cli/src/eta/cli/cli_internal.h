@@ -64,6 +64,9 @@ struct AddOptions {
     std::optional<fs::path> path;
     std::optional<std::string> git;
     std::optional<std::string> rev;
+    std::optional<std::string> tag;
+    std::optional<std::string> branch;
+    std::optional<std::string> subdir;
     std::optional<std::string> tarball;
     std::optional<std::string> sha256;
 };
@@ -144,7 +147,7 @@ using CliResult = std::expected<T, std::string>;
 ErrorResult ensure_directory(const fs::path& dir);
 ErrorResult remove_path_if_exists(const fs::path& path);
 ErrorResult copy_directory_tree(const fs::path& source, const fs::path& destination);
-ErrorResult materialize_from_cache(const fs::path& cache_dir, const fs::path& destination);
+ErrorResult materialize_from_cache(const fs::path& cache_dir, const fs::path& destination, bool copy = false);
 [[nodiscard]] CliResult<std::size_t> parse_depth(std::string_view value);
 [[nodiscard]] CliResult<std::uint32_t> parse_positive_u32(std::string_view value,
                                                           std::string_view field_name);
@@ -194,13 +197,19 @@ CliResult<int> scaffold_project(const fs::path& project_root,
                                 bool in_place);
 
 // cli_packages.cpp: Dependency fetching, cache materialization and project state resolution.
+/// `copy` copies each package out of the cache rather than linking to it
+/// (`eta vendor`, whose output must stand on its own).
 ErrorResult materialize_modules_from_lockfile(const fs::path& lockfile_root,
                                               const eta::package::Lockfile& lockfile,
-                                              const fs::path& modules_root);
+                                              const fs::path& modules_root,
+                                              bool copy = false);
+/// `refresh_git_refs` asks the remotes for git tags and branches again
+/// (`eta update`); otherwise the commits eta.lock pins are kept.
 CliResult<ResolvedProjectState> resolve_project_state(const fs::path& manifest_path,
                                                       bool include_dev_dependencies,
                                                       bool write_lockfile,
-                                                      bool materialize_modules);
+                                                      bool materialize_modules,
+                                                      bool refresh_git_refs = false);
 [[nodiscard]] fs::path workspace_member_target_profile_root(const fs::path& workspace_root,
                                                             std::string_view profile,
                                                             std::string_view member_name);

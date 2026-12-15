@@ -35,14 +35,20 @@ struct LockfilePackage {
     std::optional<std::string> native_target_triple;
     std::optional<std::string> native_artifact_relpath;
     std::optional<std::string> native_sha256;
+    /// Where to download the sidecar when its file is missing (version 2).
+    std::optional<std::string> native_url;
     std::vector<LockedDependency> dependencies;
 };
 
 /**
  * @brief Parsed lockfile payload.
  */
+/// The lockfile version Eta writes. It still reads version 1, which has no
+/// `native_url` and only `rev` git sources.
+inline constexpr int kLockfileVersion = 2;
+
 struct Lockfile {
-    int schema_version{1};
+    int schema_version{kLockfileVersion};
     std::vector<LockfilePackage> packages;
 };
 

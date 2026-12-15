@@ -21,6 +21,18 @@
 
 ### Added
 
+- Git dependencies take `tag` or `branch` as well as `rev`, and `subdir` to
+  take a package from a folder of a repository. Tags and branches are
+  resolved with `git ls-remote` and pinned in `eta.lock`; `eta update`
+  resolves them again. Packages from one repository share one clone.
+  `eta add` takes `--tag`, `--branch` and `--subdir`.
+- `url` on `[[native.targets]]`: a missing sidecar is downloaded (https
+  only), checked against its `sha256` and cached. A package with no build
+  for the host says so: *"eta-duckdb has no prebuilt sidecar for …"*.
+- `eta.lock` version 2 (adds `native_url` and the new git source form);
+  version 1 is still read.
+- `ETA_CACHE_DIR` moves the package cache. `eta vendor` copies packages,
+  sidecars included, instead of linking to the cache.
 - `[native].blocking` in a package's `eta.toml` names its primitives that
   may hold a thread for a long time; called from an actor, they run on a
   dirty scheduler thread. `eta-lightgbm` uses it for `lgbm/train!`,

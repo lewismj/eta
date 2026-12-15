@@ -5,6 +5,7 @@
 #include <system_error>
 
 #include "eta/cli/cli_internal.h"
+#include "eta/package/git_source.h"
 
 namespace eta::cli {
 
@@ -68,6 +69,21 @@ CliResult<AddOptions> parse_add_options(const std::vector<std::string>& args) {
             options.rev = args[++i];
             continue;
         }
+        if (arg == "--tag") {
+            if (i + 1u >= args.size()) return std::unexpected("eta add: --tag requires a value");
+            options.tag = args[++i];
+            continue;
+        }
+        if (arg == "--branch") {
+            if (i + 1u >= args.size()) return std::unexpected("eta add: --branch requires a value");
+            options.branch = args[++i];
+            continue;
+        }
+        if (arg == "--subdir") {
+            if (i + 1u >= args.size()) return std::unexpected("eta add: --subdir requires a value");
+            options.subdir = args[++i];
+            continue;
+        }
         if (arg == "--tarball") {
             if (i + 1u >= args.size()) return std::unexpected("eta add: --tarball requires a value");
             options.tarball = args[++i];
@@ -100,15 +116,27 @@ CliResult<AddOptions> parse_add_options(const std::vector<std::string>& args) {
     if (kinds != 1) {
         return std::unexpected("eta add: choose exactly one source kind: --path, --git, or --tarball");
     }
+    const int refs = (options.rev.has_value() ? 1 : 0) + (options.tag.has_value() ? 1 : 0)
+        + (options.branch.has_value() ? 1 : 0);
+    if (!options.git.has_value() && (refs != 0 || options.subdir.has_value())) {
+        return std::unexpected("eta add: --rev, --tag, --branch and --subdir apply only to --git");
+    }
     if (options.git.has_value()) {
-        if (!options.rev.has_value()) {
-            return std::unexpected("eta add: git dependencies require --rev <40-hex>");
+        if (refs != 1) {
+            return std::unexpected("eta add: git dependencies require exactly one of --rev <40-hex>, --tag or --branch");
         }
         if (!eta::package::is_safe_git_url(*options.git)) {
             return std::unexpected("eta add: --git must be https://, ssh:// or git@host:path");
         }
-        if (!looks_like_hex(*options.rev, 40u)) {
+        if (options.rev.has_value() && !looks_like_hex(*options.rev, 40u)) {
             return std::unexpected("eta add: --rev must be a full 40-hex commit id");
+        }
+        if ((options.tag.has_value() && !eta::package::is_valid_git_ref_name(*options.tag))
+            || (options.branch.has_value() && !eta::package::is_valid_git_ref_name(*options.branch))) {
+            return std::unexpected("eta add: --tag or --branch is not a valid name");
+        }
+        if (options.subdir.has_value() && !eta::package::is_valid_package_subdir(*options.subdir)) {
+            return std::unexpected("eta add: --subdir must be a relative path of '/'-separated names");
         }
     }
     if (options.tarball.has_value()) {
@@ -193,7 +221,10 @@ CliResult<int> command_vendor(const char* program,
             : canonicalize_path(target_base / *options->target);
     }
 
-    if (auto materialize = materialize_modules_from_lockfile(state->lockfile_root, state->lockfile, target);
+    /// Vendored packages are copies, sidecars included, so the folder can be
+    /// moved or checked in without the cache.
+    if (auto materialize = materialize_modules_from_lockfile(
+            state->lockfile_root, state->lockfile, target, /*copy=*/true);
         !materialize) {
         return std::unexpected("eta vendor: " + materialize.error());
     }
@@ -324,7 +355,10 @@ CliResult<int> command_add(const char* program,
     } else if (options->git.has_value()) {
         dep.kind = eta::package::ManifestDependencyKind::Git;
         dep.git = *options->git;
-        dep.rev = *options->rev;
+        dep.rev = options->rev.value_or("");
+        dep.tag = options->tag.value_or("");
+        dep.branch = options->branch.value_or("");
+        dep.subdir = options->subdir.value_or("");
     } else {
         dep.kind = eta::package::ManifestDependencyKind::Tarball;
         dep.tarball = *options->tarball;
@@ -443,7 +477,9 @@ CliResult<int> command_update(const char* program,
         "eta update: no eta.toml found");
     if (!targets) return std::unexpected(targets.error());
 
-    auto state = resolve_project_state(targets->selected.front().manifest_path, false, true, true);
+    /// Asks the remotes for git tags and branches again, then rewrites eta.lock.
+    auto state = resolve_project_state(
+        targets->selected.front().manifest_path, false, true, true, /*refresh_git_refs=*/true);
     if (!state) return std::unexpected("eta update: " + state.error());
 
     if (!parsed_args->command_args.empty()) {

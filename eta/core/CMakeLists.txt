@@ -113,6 +113,7 @@ target_sources(${PROJECT_NAME}
         src/eta/package/discovery.cpp
         src/eta/package/lockfile.cpp
         src/eta/package/resolver.cpp
+        src/eta/package/git_source.cpp
         src/eta/native/extension_registry.cpp
         src/eta/native/sidecar_loader.cpp
         src/eta/native/sidecar_manager.cpp

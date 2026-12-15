@@ -1674,4 +1674,314 @@ BOOST_AUTO_TEST_CASE(clean_all_removes_target_and_modules) {
     BOOST_TEST(!fs::exists(temp.path / "app" / ".eta" / "modules"));
 }
 
+// ---------------------------------------------------------------------------
+// Git dependencies by tag and subdir, with prebuilt sidecars downloaded from
+// their target url. Everything is local: a git repository on disk and
+// file:// urls (ETA_ALLOW_FILE_GIT=1), and a fresh cache (ETA_CACHE_DIR).
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] fs::path find_program_on_path(const std::string& name) {
+    const char* path_env = std::getenv("PATH");
+    if (path_env == nullptr) return {};
+#ifdef _WIN32
+    const char separator = ';';
+    const std::vector<std::string> extensions{".exe", ""};
+#else
+    const char separator = ':';
+    const std::vector<std::string> extensions{""};
+#endif
+    std::string_view rest(path_env);
+    while (true) {
+        const auto end = rest.find(separator);
+        const auto dir = rest.substr(0u, end);
+        if (!dir.empty()) {
+            for (const auto& extension : extensions) {
+                const fs::path candidate = fs::path(std::string(dir)) / (name + extension);
+                std::error_code ec;
+                if (fs::is_regular_file(candidate, ec) && !ec) return candidate;
+            }
+        }
+        if (end == std::string_view::npos) return {};
+        rest.remove_prefix(end + 1u);
+    }
+}
+
+[[nodiscard]] std::string file_url(const fs::path& path) {
+    const auto text = path.generic_string();
+    return text.starts_with("/") ? "file://" + text : "file:///" + text;
+}
+
+/// Git makes its object files read-only; let TempDir remove them.
+struct WritableOnExit {
+    fs::path root;
+    ~WritableOnExit() {
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(root, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code perm_ec;
+            fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, perm_ec);
+        }
+    }
+};
+
+/// A local git remote and a fresh cache for the life of the object.
+struct GitTestEnv {
+    ScopedEnv allow_file_git;
+    ScopedEnv cache_dir;
+    explicit GitTestEnv(const TempDir& temp)
+        : allow_file_git("ETA_ALLOW_FILE_GIT", "1"),
+          cache_dir("ETA_CACHE_DIR", (temp.path / "cache").string()) {}
+};
+
+struct GitPackagesRepo {
+    fs::path git;               ///< the git program
+    fs::path repo;              ///< the remote: a working repository on disk
+    std::string url;            ///< file:// url of `repo`
+    fs::path asset;             ///< alpha's prebuilt sidecar, served from file://
+    std::string artifact_relpath;
+    std::string sha;            ///< sha256 of `asset`
+};
+
+/// What alpha's [[native.targets]] row says, when not the real thing.
+struct AlphaTarget {
+    std::optional<std::string> sha256;
+    std::optional<std::string> triple;
+};
+
+CommandResult run_git(const GitPackagesRepo& repo, const std::vector<std::string>& args) {
+    std::vector<std::string> full{"-c", "user.name=eta-test", "-c", "user.email=eta-test@example.com",
+                                  "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"};
+    full.insert(full.end(), args.begin(), args.end());
+    return run_process(repo.git, repo.repo, full);
+}
+
+void write_beta_source(const TempDir& temp, int value) {
+    temp.write_file("remote/ml/beta/src/beta.eta",
+                    "(module beta\n  (export beta-value)\n  (begin (define beta-value "
+                        + std::to_string(value) + ")))\n");
+}
+
+/**
+ * One repository holding two packages, as eta-packages will: alpha in
+ * db/alpha, with a sidecar whose url points at `asset`, and beta in
+ * ml/beta. One commit, annotated tag v1.0.0. Empty when git is missing.
+ */
+std::optional<GitPackagesRepo> make_git_packages_repo(const TempDir& temp, const AlphaTarget& alpha = {}) {
+    GitPackagesRepo repo;
+    repo.git = find_program_on_path("git");
+    if (repo.git.empty()) return std::nullopt;
+
+    repo.artifact_relpath = host_native_artifact_relpath("alpha_native");
+    repo.asset = temp.path / "assets" / fs::path(repo.artifact_relpath).filename();
+    fs::create_directories(repo.asset.parent_path());
+    fs::copy_file(kNativeSidecarFixturePath, repo.asset, fs::copy_options::overwrite_existing);
+    repo.sha = compute_fixture_sha256(repo.asset);
+    repo.repo = temp.path / "remote";
+    repo.url = file_url(repo.repo);
+
+    temp.write_file("remote/db/alpha/eta.toml",
+                    make_manifest("alpha", "0.1.0")
+                        + "\n[native]\nkind = \"sidecar\"\nabi = \"eta-native-v1\"\n"
+                          "id = \"eta.test.sidecar\"\nentry = \"eta_register_extension_v1\"\n\n"
+                          "[[native.targets]]\n"
+                          "triple = \"" + alpha.triple.value_or(host_native_target_triple()) + "\"\n"
+                          "artifact = \"" + repo.artifact_relpath + "\"\n"
+                          "sha256 = \"" + alpha.sha256.value_or(repo.sha) + "\"\n"
+                          "url = \"" + file_url(repo.asset) + "\"\n");
+    temp.write_file("remote/db/alpha/src/alpha.eta",
+                    "(module alpha\n  (export alpha-value)\n  (begin (define alpha-value 42)))\n");
+    temp.write_file("remote/ml/beta/eta.toml", make_manifest("beta", "0.1.0"));
+    write_beta_source(temp, 7);
+
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {"init", "-q"},
+             {"add", "-A"},
+             {"commit", "-q", "-m", "packages"},
+             {"tag", "-a", "v1.0.0", "-m", "v1.0.0"},
+         }) {
+        const auto result = run_git(repo, args);
+        BOOST_REQUIRE_MESSAGE(result.exit_code == 0, "git " + args.front() + " failed: " + result.output);
+    }
+    return repo;
+}
+
+void write_git_app(const TempDir& temp, const GitPackagesRepo& repo, bool with_beta = true) {
+    std::string deps = "alpha = { git = \"" + repo.url + "\", tag = \"v1.0.0\", subdir = \"db/alpha\" }\n";
+    if (with_beta) {
+        deps += "beta = { git = \"" + repo.url + "\", tag = \"v1.0.0\", subdir = \"ml/beta\" }\n";
+    }
+    temp.write_file("app/eta.toml", make_manifest("app", "1.0.0", deps));
+    temp.write_file("app/src/app.eta",
+                    "(module app\n  (import std.io alpha beta)\n  (begin (println (+ alpha-value beta-value))))\n");
+}
+
+[[nodiscard]] std::size_t count_git_clones(const fs::path& cache_modules) {
+    std::size_t count = 0;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(cache_modules, ec)) {
+        if (entry.is_directory() && entry.path().filename().string().starts_with("git-")) ++count;
+    }
+    return count;
+}
+
+#define ETA_GIT_REPO_OR_SKIP(var, ...)                                              \
+    auto var##_made = make_git_packages_repo(__VA_ARGS__);                          \
+    if (!var##_made) {                                                              \
+        BOOST_WARN_MESSAGE(false, "git is not on PATH; skipping this git test");    \
+        return;                                                                     \
+    }                                                                               \
+    const GitPackagesRepo& var = *var##_made
+
+BOOST_AUTO_TEST_CASE(git_dependencies_by_tag_and_subdir_share_a_clone_and_fetch_their_sidecar) {
+    TempDir temp;
+    WritableOnExit writable{temp.path};
+    GitTestEnv env(temp);
+    ETA_GIT_REPO_OR_SKIP(repo, temp);
+    write_git_app(temp, repo, /*with_beta=*/false);
+    const fs::path app = temp.path / "app";
+
+    const auto add = run_eta(app, {"add", "beta", "--git", repo.url, "--tag", "v1.0.0", "--subdir", "ml/beta"});
+    BOOST_REQUIRE_MESSAGE(add.exit_code == 0, add.output);
+    BOOST_TEST(read_text_file(app / "eta.toml").find(
+                   "beta = { git = \"" + repo.url + "\", tag = \"v1.0.0\", subdir = \"ml/beta\" }")
+               != std::string::npos);
+
+    const auto build = run_eta(app, {"build"});
+    BOOST_REQUIRE_MESSAGE(build.exit_code == 0, build.output);
+
+    const auto lock = read_text_file(app / "eta.lock");
+    BOOST_TEST(lock.find("version = 2\n") != std::string::npos);
+    BOOST_TEST(lock.find("source = \"git+" + repo.url + "?tag=v1.0.0&subdir=db/alpha#") != std::string::npos);
+    BOOST_TEST(lock.find("source = \"git+" + repo.url + "?tag=v1.0.0&subdir=ml/beta#") != std::string::npos);
+    BOOST_TEST(lock.find("native_url = \"" + file_url(repo.asset) + "\"") != std::string::npos);
+
+    /// Both packages come from one clone; the sidecar is in the cache and in place.
+    BOOST_TEST(count_git_clones(temp.path / "cache" / "modules") == 1u);
+    BOOST_TEST(fs::is_regular_file(temp.path / "cache" / "modules" / "sidecars" / repo.sha
+                                   / repo.asset.filename()));
+    BOOST_TEST(fs::is_regular_file(app / ".eta" / "modules" / "alpha-0.1.0" / fs::path(repo.artifact_relpath)));
+
+    const auto run = run_eta(app, {"run"});
+    BOOST_REQUIRE_MESSAGE(run.exit_code == 0, run.output);
+    BOOST_TEST(run.output.find("49") != std::string::npos);
+
+    /// With the remote and the download gone, a second build still works:
+    /// it needs nothing but the lockfile and the cache.
+    fs::rename(repo.repo, temp.path / "remote-gone");
+    fs::rename(repo.asset, temp.path / "asset-gone");
+    const auto offline_build = run_eta(app, {"build"});
+    BOOST_REQUIRE_MESSAGE(offline_build.exit_code == 0, offline_build.output);
+    const auto offline_run = run_eta(app, {"run"});
+    BOOST_REQUIRE_MESSAGE(offline_run.exit_code == 0, offline_run.output);
+    BOOST_TEST(offline_run.output.find("49") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(build_keeps_the_locked_commit_of_a_tag_and_update_moves_it) {
+    TempDir temp;
+    WritableOnExit writable{temp.path};
+    GitTestEnv env(temp);
+    ETA_GIT_REPO_OR_SKIP(repo, temp);
+    write_git_app(temp, repo);
+    const fs::path app = temp.path / "app";
+
+    const auto first = run_eta(app, {"build"});
+    BOOST_REQUIRE_MESSAGE(first.exit_code == 0, first.output);
+    const auto locked = read_text_file(app / "eta.lock");
+
+    /// Move the tag to a new commit in which beta is 8.
+    write_beta_source(temp, 8);
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {"add", "-A"},
+             {"commit", "-q", "-m", "beta 8"},
+             {"tag", "-f", "-a", "v1.0.0", "-m", "moved"},
+         }) {
+        const auto result = run_git(repo, args);
+        BOOST_REQUIRE_MESSAGE(result.exit_code == 0, "git " + args.front() + " failed: " + result.output);
+    }
+
+    const auto rebuild = run_eta(app, {"build"});
+    BOOST_REQUIRE_MESSAGE(rebuild.exit_code == 0, rebuild.output);
+    BOOST_TEST(read_text_file(app / "eta.lock") == locked);
+    const auto run_locked = run_eta(app, {"run"});
+    BOOST_REQUIRE_MESSAGE(run_locked.exit_code == 0, run_locked.output);
+    BOOST_TEST(run_locked.output.find("49") != std::string::npos);
+
+    const auto update = run_eta(app, {"update"});
+    BOOST_REQUIRE_MESSAGE(update.exit_code == 0, update.output);
+    BOOST_TEST(read_text_file(app / "eta.lock") != locked);
+    const auto run_updated = run_eta(app, {"run"});
+    BOOST_REQUIRE_MESSAGE(run_updated.exit_code == 0, run_updated.output);
+    BOOST_TEST(run_updated.output.find("50") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(a_downloaded_sidecar_that_does_not_match_its_sha256_is_deleted) {
+    TempDir temp;
+    WritableOnExit writable{temp.path};
+    GitTestEnv env(temp);
+    const std::string wrong_sha(64u, '1');
+    ETA_GIT_REPO_OR_SKIP(repo, temp, AlphaTarget{wrong_sha, std::nullopt});
+    write_git_app(temp, repo);
+
+    const auto build = run_eta(temp.path / "app", {"build"});
+    BOOST_REQUIRE_NE(build.exit_code, 0);
+    BOOST_CHECK_MESSAGE(build.output.find("does not match the sha256") != std::string::npos, build.output);
+    const fs::path sidecar_dir = temp.path / "cache" / "modules" / "sidecars" / wrong_sha;
+    BOOST_TEST((!fs::exists(sidecar_dir) || fs::is_empty(sidecar_dir)));
+}
+
+BOOST_AUTO_TEST_CASE(a_package_with_no_sidecar_for_this_platform_says_so) {
+    TempDir temp;
+    WritableOnExit writable{temp.path};
+    GitTestEnv env(temp);
+    ETA_GIT_REPO_OR_SKIP(repo, temp, AlphaTarget{std::nullopt, std::string("riscv64-unknown-linux-gnu")});
+    write_git_app(temp, repo);
+
+    const auto build = run_eta(temp.path / "app", {"build"});
+    BOOST_REQUIRE_NE(build.exit_code, 0);
+    BOOST_CHECK_MESSAGE(build.output.find("alpha has no prebuilt sidecar for " + host_native_target_triple())
+                            != std::string::npos,
+                        build.output);
+}
+
+BOOST_AUTO_TEST_CASE(a_placeholder_sha256_means_no_prebuilt_sidecar) {
+    TempDir temp;
+    WritableOnExit writable{temp.path};
+    GitTestEnv env(temp);
+    ETA_GIT_REPO_OR_SKIP(repo, temp, AlphaTarget{std::string(64u, '0'), std::nullopt});
+    write_git_app(temp, repo);
+
+    const auto build = run_eta(temp.path / "app", {"build"});
+    BOOST_REQUIRE_NE(build.exit_code, 0);
+    BOOST_CHECK_MESSAGE(build.output.find("alpha has no prebuilt sidecar for " + host_native_target_triple())
+                            != std::string::npos,
+                        build.output);
+}
+
+BOOST_AUTO_TEST_CASE(vendor_includes_downloaded_sidecars) {
+    TempDir temp;
+    WritableOnExit writable{temp.path};
+    GitTestEnv env(temp);
+    ETA_GIT_REPO_OR_SKIP(repo, temp);
+    write_git_app(temp, repo);
+
+    const auto vendor = run_eta(temp.path / "app", {"vendor", "--target", "vendor-out"});
+    BOOST_REQUIRE_MESSAGE(vendor.exit_code == 0, vendor.output);
+    const fs::path vendored = temp.path / "app" / "vendor-out";
+    BOOST_TEST(fs::is_regular_file(vendored / "alpha-0.1.0" / fs::path(repo.artifact_relpath)));
+    BOOST_TEST(fs::is_regular_file(vendored / "beta-0.1.0" / "eta.toml"));
+}
+
+BOOST_AUTO_TEST_CASE(update_rewrites_a_version_1_lockfile_as_version_2) {
+    TempDir temp;
+    temp.write_file("app/eta.toml", make_manifest("app", "1.0.0"));
+    temp.write_file("app/src/app.eta", "(module app (begin (define x 1)))\n");
+    temp.write_file("app/eta.lock",
+                    "version = 1\n\n[[package]]\nname = \"app\"\nversion = \"1.0.0\"\n"
+                    "source = \"root\"\ndependencies = []\n");
+
+    const auto update = run_eta(temp.path / "app", {"update"});
+    BOOST_REQUIRE_MESSAGE(update.exit_code == 0, update.output);
+    BOOST_TEST(read_text_file(temp.path / "app" / "eta.lock").find("version = 2\n") != std::string::npos);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

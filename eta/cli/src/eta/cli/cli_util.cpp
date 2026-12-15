@@ -100,6 +100,11 @@ namespace eta::cli {
 }
 
 [[nodiscard]] CliResult<fs::path> eta_cache_modules_root() {
+    /// ETA_CACHE_DIR moves the cache (a fresh cache for tests, or a shared
+    /// one on a build machine); otherwise it is ~/.eta/cache.
+    if (const char* cache_dir = std::getenv("ETA_CACHE_DIR"); cache_dir != nullptr && *cache_dir != '\0') {
+        return canonicalize_path(fs::path(cache_dir) / "modules");
+    }
     auto home = home_dir();
     if (!home.has_value()) {
         return std::unexpected("failed to resolve user home directory");
@@ -150,13 +155,15 @@ ErrorResult copy_directory_tree(const fs::path& source, const fs::path& destinat
     return {};
 }
 
-ErrorResult materialize_from_cache(const fs::path& cache_dir, const fs::path& destination) {
+ErrorResult materialize_from_cache(const fs::path& cache_dir, const fs::path& destination, bool copy) {
     if (auto rm = remove_path_if_exists(destination); !rm) return rm;
     if (auto mk = ensure_directory(destination.parent_path()); !mk) return mk;
 
-    std::error_code ec;
-    fs::create_directory_symlink(cache_dir, destination, ec);
-    if (!ec) return {};
+    if (!copy) {
+        std::error_code ec;
+        fs::create_directory_symlink(cache_dir, destination, ec);
+        if (!ec) return {};
+    }
 
     return copy_directory_tree(cache_dir, destination);
 }

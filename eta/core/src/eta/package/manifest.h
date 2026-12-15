@@ -29,7 +29,14 @@ struct ManifestDependency {
     ManifestDependencyKind kind{ManifestDependencyKind::Path};
     fs::path path;
     std::string git;
+    /// A git dependency names exactly one of rev (a full commit id), tag or
+    /// branch. A tag or branch is resolved to a commit, which eta.lock pins.
     std::string rev;
+    std::string tag;
+    std::string branch;
+    /// Where the package sits inside the git repository ('/'-separated);
+    /// empty for the repository root.
+    std::string subdir;
     std::string tarball;
     std::string sha256;
 };
@@ -41,6 +48,9 @@ struct ManifestNativeTarget {
     std::string triple;
     fs::path artifact;
     std::string sha256;
+    /// Where to download the prebuilt sidecar when the artifact file is
+    /// missing (https://, or file:// for a local mirror); empty for none.
+    std::string url;
 };
 
 /**
@@ -162,11 +172,13 @@ ManifestDocumentResult read_manifest_document(const fs::path& manifest_path);
  * - `[compatibility]`: `eta`
  * - `[dependencies]` / `[dev-dependencies]`:
  *   - `name = { path = "../dep" }`
- *   - `name = { git = "...", rev = "<40-hex>" }`
+ *   - `name = { git = "...", rev = "<40-hex>" }`, or `tag = "..."` or
+ *     `branch = "..."` in place of `rev`, and an optional `subdir = "a/b"`
  *   - `name = { tarball = "...", sha256 = "<64-hex>" }`
  * - optional native sidecar metadata:
  *   - `[native]`: `kind`, `abi`, `id`, `entry`
- *   - `[[native.targets]]`: `triple`, relative `artifact`, `sha256`
+ *   - `[[native.targets]]`: `triple`, relative `artifact`, `sha256`, and an
+ *     optional `url` to download the artifact from
  *
  * Returns an error when no package section is present.
  */
@@ -178,8 +190,11 @@ ManifestResult parse_manifest(std::string_view text,
  *
  * Accepts only `https://host/...`, `ssh://host/...` and scp-style
  * `git@host:path`. Rejects a leading `-` (option injection), a host starting
- * with `-` (ssh option injection), whitespace and control characters, and
- * every other transport (`ext::`, `file://`, local paths, ...).
+ * with `-` (ssh option injection), whitespace and control characters, `?`
+ * and `#` (eta.lock uses them), and every other transport (`ext::`, local
+ * paths, ...). `file:///path` is accepted only when the environment sets
+ * ETA_ALLOW_FILE_GIT=1 (tests, and local mirrors on machines with no
+ * network).
  */
 [[nodiscard]] bool is_safe_git_url(std::string_view url);
 

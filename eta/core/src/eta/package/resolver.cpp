@@ -1,5 +1,7 @@
 #include "eta/package/resolver.h"
 
+#include "eta/package/git_source.h"
+
 #include <algorithm>
 #include <cctype>
 #include <functional>
@@ -53,11 +55,23 @@ normalize_manifest_path(const fs::path& manifest_path_or_dir) {
         case ManifestDependencyKind::Path:
             return {};
         case ManifestDependencyKind::Git:
-            return "git+" + dependency.git + "#" + dependency.rev;
+            /// A tag or branch has no commit until it is resolved.
+            if (dependency.rev.empty()) return {};
+            return format_git_source(git_source_for(dependency, dependency.rev));
         case ManifestDependencyKind::Tarball:
             return "tarball+" + dependency.tarball + "#sha256=" + dependency.sha256;
     }
     return {};
+}
+
+/// True when a locked package satisfies `dependency`.
+[[nodiscard]] bool locked_source_matches(const ManifestDependency& dependency,
+                                         const LockfilePackage& package) {
+    if (dependency.kind == ManifestDependencyKind::Git) {
+        auto locked = parse_git_source(package.source);
+        return locked.has_value() && git_source_matches(dependency, *locked);
+    }
+    return package.source == dependency_source_id(dependency);
 }
 
 [[nodiscard]] std::string host_target_triple() {
@@ -116,9 +130,8 @@ select_native_target(const Manifest& manifest, const ResolveOptions& options) {
     if (target_it == manifest.native->targets.end()) {
         return std::unexpected(ResolveError{
             ResolveError::Code::MissingNativeTargetForTriple,
-            "native package '" + manifest.name
-                + "' does not declare a sidecar target for triple '" + target_triple
-                + "' in " + manifest.manifest_path.string(),
+            manifest.name + " has no prebuilt sidecar for " + target_triple
+                + " (" + manifest.manifest_path.string() + " lists no [[native.targets]] for it)",
         });
     }
 
@@ -129,6 +142,7 @@ select_native_target(const Manifest& manifest, const ResolveOptions& options) {
     selected.target_triple = target_it->triple;
     selected.artifact_relpath = target_it->artifact;
     selected.sha256 = target_it->sha256;
+    selected.url = target_it->url;
     return selected;
 }
 
@@ -156,7 +170,8 @@ select_native_target(const Manifest& manifest, const ResolveOptions& options) {
         && lhs.native->target_triple == rhs.native->target_triple
         && normalize_relpath(lhs.native->artifact_relpath)
             == normalize_relpath(rhs.native->artifact_relpath)
-        && lhs.native->sha256 == rhs.native->sha256;
+        && lhs.native->sha256 == rhs.native->sha256
+        && lhs.native->url == rhs.native->url;
 }
 
 [[nodiscard]] std::expected<ResolvedDependencyLocation, ResolveError>
@@ -192,11 +207,10 @@ resolve_non_path_from_lockfile(const Manifest& owner,
         });
     }
 
-    const auto source_id = dependency_source_id(dependency);
     const LockfilePackage* locked = nullptr;
     for (const auto& package : options.lockfile->packages) {
         if (package.name != dependency.name || package.source == "root") continue;
-        if (!source_id.empty() && package.source != source_id) continue;
+        if (!locked_source_matches(dependency, package)) continue;
         locked = &package;
         break;
     }
@@ -822,7 +836,7 @@ ResolveResult resolve_workspace_dependencies(const WorkspaceMembers& workspace,
 
 Lockfile build_lockfile(const ResolvedGraph& graph) {
     Lockfile lockfile;
-    lockfile.schema_version = 1;
+    lockfile.schema_version = kLockfileVersion;
 
     std::unordered_map<std::string, std::string> versions_by_name;
     for (const auto& pkg : graph.packages) {
@@ -842,6 +856,7 @@ Lockfile build_lockfile(const ResolvedGraph& graph) {
             entry.native_target_triple = pkg.native->target_triple;
             entry.native_artifact_relpath = pkg.native->artifact_relpath.generic_string();
             entry.native_sha256 = pkg.native->sha256;
+            if (!pkg.native->url.empty()) entry.native_url = pkg.native->url;
         }
         entry.dependencies.reserve(pkg.dependency_names.size());
         for (const auto& dep_name : pkg.dependency_names) {

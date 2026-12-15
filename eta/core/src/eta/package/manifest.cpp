@@ -1,7 +1,10 @@
 #include "eta/package/manifest.h"
 
+#include "eta/package/git_source.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <optional>
 #include <regex>
@@ -161,6 +164,9 @@ parse_dependency_inline_table(std::string_view dep_name,
     bool seen_path = false;
     bool seen_git = false;
     bool seen_rev = false;
+    bool seen_tag = false;
+    bool seen_branch = false;
+    bool seen_subdir = false;
     bool seen_tarball = false;
     bool seen_sha256 = false;
 
@@ -237,6 +243,18 @@ parse_dependency_inline_table(std::string_view dep_name,
                 }
                 dep.rev = std::move(*value_res);
                 seen_rev = true;
+            } else if (key == "tag" || key == "branch" || key == "subdir") {
+                bool& seen = key == "tag" ? seen_tag : key == "branch" ? seen_branch : seen_subdir;
+                if (seen) {
+                    return std::unexpected(ManifestError{
+                        ManifestError::Code::ParseError,
+                        "duplicate " + key + " key in dependency spec",
+                        line_no,
+                    });
+                }
+                (key == "tag" ? dep.tag : key == "branch" ? dep.branch : dep.subdir) =
+                    std::move(*value_res);
+                seen = true;
             } else if (key == "tarball") {
                 if (seen_tarball) {
                     return std::unexpected(ManifestError{
@@ -280,6 +298,14 @@ parse_dependency_inline_table(std::string_view dep_name,
         });
     }
 
+    if (!seen_git && (seen_rev || seen_tag || seen_branch || seen_subdir)) {
+        return std::unexpected(ManifestError{
+            ManifestError::Code::InvalidValue,
+            "rev, tag, branch and subdir apply only to git dependencies",
+            line_no,
+        });
+    }
+
     if (seen_path) {
         if (dep.path.empty()) {
             return std::unexpected(ManifestError{
@@ -293,17 +319,33 @@ parse_dependency_inline_table(std::string_view dep_name,
     }
 
     if (seen_git) {
-        if (!seen_rev || dep.git.empty() || dep.rev.empty()) {
+        const int refs = (seen_rev ? 1 : 0) + (seen_tag ? 1 : 0) + (seen_branch ? 1 : 0);
+        if (dep.git.empty() || refs != 1) {
             return std::unexpected(ManifestError{
                 ManifestError::Code::MissingRequiredField,
-                "git dependencies require git and rev keys",
+                "git dependencies require git and exactly one of rev, tag or branch",
                 line_no,
             });
         }
-        if (!is_valid_hex(dep.rev, 40u)) {
+        if (seen_rev && !is_valid_hex(dep.rev, 40u)) {
             return std::unexpected(ManifestError{
                 ManifestError::Code::InvalidValue,
                 "git dependency rev must be a full 40-hex commit id",
+                line_no,
+            });
+        }
+        if ((seen_tag && !is_valid_git_ref_name(dep.tag))
+            || (seen_branch && !is_valid_git_ref_name(dep.branch))) {
+            return std::unexpected(ManifestError{
+                ManifestError::Code::InvalidValue,
+                "git dependency tag or branch is not a valid name",
+                line_no,
+            });
+        }
+        if (seen_subdir && !is_valid_package_subdir(dep.subdir)) {
+            return std::unexpected(ManifestError{
+                ManifestError::Code::InvalidValue,
+                "git dependency subdir must be a relative path of '/'-separated names, with no '.' or '..'",
                 line_no,
             });
         }
@@ -535,6 +577,17 @@ void sort_native_targets(ManifestNative& native) {
     return {};
 }
 
+/// A native target's download location: https://, or file:// for a local
+/// mirror. The artifact's sha256 is checked whichever it is.
+[[nodiscard]] bool is_valid_sidecar_url(std::string_view url) {
+    if (!url.starts_with("https://") && !url.starts_with("file://")) return false;
+    for (const char c : url) {
+        const auto uc = static_cast<unsigned char>(c);
+        if (uc <= 0x20u || uc == 0x7fu) return false;
+    }
+    return url.size() > 8u;
+}
+
 [[nodiscard]] std::expected<void, ManifestError> validate_native_manifest(ManifestNative& native) {
     if (native.kind.empty()) {
         return std::unexpected(ManifestError{
@@ -618,6 +671,13 @@ void sort_native_targets(ManifestNative& native) {
                 0,
             });
         }
+        if (!target.url.empty() && !is_valid_sidecar_url(target.url)) {
+            return std::unexpected(ManifestError{
+                ManifestError::Code::InvalidValue,
+                "native target url must be https:// or file://, with no spaces: " + target.url,
+                0,
+            });
+        }
         if (!target_triples.insert(target.triple).second) {
             return std::unexpected(ManifestError{
                 ManifestError::Code::InvalidValue,
@@ -687,8 +747,17 @@ void sort_native_targets(ManifestNative& native) {
             out << "path = \"" << escape_string(dep.path.generic_string()) << "\"";
             break;
         case ManifestDependencyKind::Git:
-            out << "git = \"" << escape_string(dep.git) << "\", "
-                << "rev = \"" << escape_string(dep.rev) << "\"";
+            out << "git = \"" << escape_string(dep.git) << "\", ";
+            if (!dep.tag.empty()) {
+                out << "tag = \"" << escape_string(dep.tag) << "\"";
+            } else if (!dep.branch.empty()) {
+                out << "branch = \"" << escape_string(dep.branch) << "\"";
+            } else {
+                out << "rev = \"" << escape_string(dep.rev) << "\"";
+            }
+            if (!dep.subdir.empty()) {
+                out << ", subdir = \"" << escape_string(dep.subdir) << "\"";
+            }
             break;
         case ManifestDependencyKind::Tarball:
             out << "tarball = \"" << escape_string(dep.tarball) << "\", "
@@ -705,6 +774,9 @@ void sort_native_targets(ManifestNative& native) {
     out << "triple = \"" << escape_string(target.triple) << "\"\n";
     out << "artifact = \"" << escape_string(target.artifact.generic_string()) << "\"\n";
     out << "sha256 = \"" << escape_string(target.sha256) << "\"";
+    if (!target.url.empty()) {
+        out << "\nurl = \"" << escape_string(target.url) << "\"";
+    }
     return out.str();
 }
 
@@ -750,6 +822,7 @@ ManifestDocumentResult parse_manifest_document(std::string_view text,
         bool saw_triple{false};
         bool saw_artifact{false};
         bool saw_sha256{false};
+        bool saw_url{false};
     };
 
     Section current_section = Section::Root;
@@ -1103,6 +1176,18 @@ ManifestDocumentResult parse_manifest_document(std::string_view text,
                 if (!parsed) return std::unexpected(parsed.error());
                 target.sha256 = std::move(*parsed);
                 parse_state.saw_sha256 = true;
+            } else if (key == "url") {
+                if (parse_state.saw_url) {
+                    return std::unexpected(ManifestError{
+                        ManifestError::Code::ParseError,
+                        "duplicate key [[native.targets]].url",
+                        line_no,
+                    });
+                }
+                auto parsed = parse_quoted_string(value, line_no);
+                if (!parsed) return std::unexpected(parsed.error());
+                target.url = std::move(*parsed);
+                parse_state.saw_url = true;
             } else {
                 return std::unexpected(ManifestError{
                     ManifestError::Code::UnsupportedValue,
@@ -1257,10 +1342,18 @@ bool is_safe_git_url(std::string_view url) {
     if (url.empty() || url.front() == '-') return false;
     for (const char c : url) {
         const auto uc = static_cast<unsigned char>(c);
-        if (uc <= 0x20u || uc == 0x7fu) return false;
+        if (uc <= 0x20u || uc == 0x7fu || c == '?' || c == '#') return false;
     }
 
     std::string_view rest;
+    if (url.starts_with("file://")) {
+        /// Local repositories only on request: a test, or a mirror on a
+        /// machine without network access.
+        const char* allow = std::getenv("ETA_ALLOW_FILE_GIT");
+        if (allow == nullptr || std::string_view(allow) != "1") return false;
+        rest = url.substr(7u);
+        return rest.size() > 1u && rest.front() == '/';
+    }
     if (url.starts_with("https://")) {
         rest = url.substr(8u);
     } else if (url.starts_with("ssh://")) {

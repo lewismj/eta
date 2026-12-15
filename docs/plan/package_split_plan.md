@@ -106,6 +106,14 @@ What was done:
 
 ### Step 2: Package manager features (core CLI)
 
+**Status (2026-12-15): done. Built and tested: all CTest suites pass (Release).** Differences from the text below:
+
+- The lockfile source is `git+<url>[?tag=X|branch=X][&subdir=a/b]#<sha>`, so the query comes before the fragment and records the tag or branch. A `rev` at the repository root keeps the v1 form `git+url#sha`.
+- Downloaded sidecars are cached by sha256 in `<cache>/sidecars/<sha256>/`.
+- `file://` git urls need `ETA_ALLOW_FILE_GIT=1`, and `ETA_CACHE_DIR` moves the cache; the tests use both.
+- The end-to-end tests are in `eta/qa/cli_test`, the parsing tests in `eta/qa/pkg_test`. The end-to-end repository has one native package and one plain one.
+- A build on a fresh machine still needs the remote for git dependencies. `eta vendor` copies modules and sidecars, but not the git cache.
+
 1. **`tag` / `branch` on git dependencies.** Exactly one of `rev`, `tag` or `branch`. Resolve with `git ls-remote` to a SHA and store the SHA in `eta.lock`. `eta update` re-resolves; `eta build` with a lockfile never touches the network for that dependency.
 2. **`subdir` on git dependencies.**
    - It must be a relative path with no `..` component, and `eta.toml` must exist at `<checkout>/<subdir>`.

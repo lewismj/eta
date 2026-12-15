@@ -100,6 +100,47 @@ tar_dep = { tarball = "../dep.tar.gz", sha256 = "0123456789abcdef0123456789abcde
 
 `rev` must be a full 40-character git commit id. `sha256` must be a 64-character hex digest.
 
+### Git tags, branches and subdirectories
+
+A git dependency names exactly one of `rev`, `tag` or `branch`. `subdir`
+takes a package from a folder of the repository, so one repository can hold
+several packages:
+
+```toml
+[dependencies]
+eta-duckdb = { git = "https://github.com/lewismj/eta-packages", tag = "duckdb-v0.2.0", subdir = "duckdb" }
+eta-http   = { git = "https://github.com/lewismj/eta-packages", branch = "main", subdir = "http" }
+```
+
+- A tag or branch is resolved to a commit with `git ls-remote` the first
+  time, and `eta.lock` pins that commit. Later builds use the pinned commit
+  and do not go to the network; `eta update` asks the remote again and
+  rewrites `eta.lock`.
+- `subdir` is a relative path of `/`-separated names (no `.`, `..` or empty
+  parts), and must hold the package's `eta.toml`.
+- Packages taken from one repository at one commit share a single clone in
+  the cache.
+- `eta add <pkg> --git URL (--rev SHA | --tag NAME | --branch NAME) [--subdir PATH]`
+  writes the same entry.
+
+In `eta.lock`, a git source is `git+<url>#<commit>`, with `?tag=…` or
+`?branch=…` and `&subdir=…` before the `#` when the manifest has them.
+
+### Lockfile version
+
+`eta` writes `eta.lock` as `version = 2`, which adds `native_url` and the
+git source form above. It still reads version 1; the next `eta build` or
+`eta update` that writes the lockfile writes version 2.
+
+### Cache location
+
+Git clones, tarballs and downloaded sidecars are cached in
+`~/.eta/cache/modules`. Set `ETA_CACHE_DIR` to use `<ETA_CACHE_DIR>/modules`
+instead, for example a fresh cache on a build machine.
+
+`file://` git urls are refused unless `ETA_ALLOW_FILE_GIT=1` is set; they
+are meant for tests and local mirrors.
+
 ## Native sidecar metadata
 
 Package manifests can declare native sidecar artifacts:
@@ -123,6 +164,9 @@ Rules:
 - `kind`, `abi`, `id`, and `entry` are required.
 - Each `[[native.targets]]` row requires `triple`, relative `artifact`, and `sha256`.
 - Duplicate target triples in one package are rejected.
+- `url` is optional: where to download the artifact when it is not in the
+  package (see below). It must be `https://` (or `file://`, for tests and
+  local mirrors).
 - `primitives` is optional; see below.
 - `blocking` is optional, and names only declared primitives; see below.
 
@@ -222,6 +266,31 @@ When present, lockfile package rows may also include:
 `native_artifact_relpath`, and `native_sha256`.
 The resolver selects the `[[native.targets]]` row matching the current target
 triple when writing these lockfile fields.
+
+### Prebuilt sidecars
+
+A package taken from git or a tarball usually does not contain its built
+sidecar. When the artifact file is missing, `eta build` (and `eta run`,
+`eta install`, `eta vendor`) downloads it from the host target's `url`,
+checks it against `sha256`, and puts it at `artifact` in the package:
+
+```toml
+[[native.targets]]
+triple = "x86_64-pc-windows-msvc"
+artifact = "native/eta_duckdb.dll"
+sha256 = "…"
+url = "https://github.com/lewismj/eta-packages/releases/download/duckdb-v0.2.0/eta_duckdb.dll"
+```
+
+- Downloads use `curl -L --fail` with https only, redirects included.
+- A download that does not match `sha256` is deleted, and the build fails.
+- Downloads are cached by sha256 in `<cache>/sidecars/<sha256>/`, so a
+  second build does not download again.
+- A package with no `[[native.targets]]` row for the host, or whose row has
+  an all-zero `sha256`, fails with
+  *"eta-duckdb has no prebuilt sidecar for aarch64-apple-darwin"*.
+- `eta vendor` copies packages, sidecars included, so the vendored folder
+  works without the cache.
 
 ## Runtime sidecar loading
 

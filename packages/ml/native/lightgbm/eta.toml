@@ -40,7 +40,7 @@ blocking = [
 [[native.targets]]
 triple = "x86_64-pc-windows-msvc"
 artifact = "libs/amd64/eta_lightgbm.dll"
-sha256 = "4b2ae8ef307e9d994b3ed9f8f4084d3dd0ec86dc6ea2fedbc3d346e6bdde8195"
+sha256 = "6628cd8e5836ac0356489411c4589f74e88b6e5d199e57af8467026a2dac4de2"
 
 [[native.targets]]
 triple = "x86_64-unknown-linux-gnu"

@@ -90,7 +90,8 @@ void print_prof_usage(const char* program) {
 void print_add_usage(const char* program) {
     std::cerr
         << "Usage: " << program
-        << " add <pkg> [--path DIR|--git URL --rev SHA|--tarball PATH --sha256 HEX] [--dev]"
+        << " add <pkg> [--path DIR|--git URL (--rev SHA|--tag NAME|--branch NAME) [--subdir PATH]"
+        << "|--tarball PATH --sha256 HEX] [--dev]"
         << " [--workspace] [-p NAME] [--exclude NAME] [--manifest-path PATH]\n";
 }
 
@@ -101,7 +102,8 @@ void print_remove_usage(const char* program) {
 
 void print_update_usage(const char* program) {
     std::cerr << "Usage: " << program
-              << " update [<pkg>...] [--workspace] [-p NAME] [--exclude NAME] [--manifest-path PATH]\n";
+              << " update [<pkg>...] [--workspace] [-p NAME] [--exclude NAME] [--manifest-path PATH]\n"
+              << "Resolves git tags and branches again and rewrites eta.lock.\n";
 }
 
 void print_build_usage(const char* program) {
