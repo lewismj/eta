@@ -261,6 +261,21 @@ The order matters because each release pins the one before it.
 
 **Done when** the smoke test passes on Windows x64 and Linux x64.
 
+**Status (2026-12-15):**
+- Core `v0.4.0` for Windows is released: `eta-v0.4.0-win-x64.zip` and `eta-sdk-v0.4.0-win-x64.zip`.
+- `duckdb-v0.2.0`, `lightgbm-v0.2.0` and `http-v0.2.0` are released for Windows.
+  - Each sidecar is a single file. DuckDB is linked statically with its built-in extensions, and curl is built without zlib on Windows.
+  - A new project that depends on the three tags builds and runs a DuckDB query.
+- LightGBM still needs `vcomp140.dll`, which comes with the Visual C++ runtime. The Eta bundle should ship it: a core fix for 0.4.1.
+- Linux comes later, because Linux CI has failed since 2026-12-04:
+  - `eta_core_test` and `eta_stdlib_tests` crash (SEGFAULT);
+  - `eta_formatter_cli` fails;
+  - `eta_ui_visual_tests` has no Linux screenshot baselines.
+- Then, in this order:
+  - core `v0.4.1` with the Linux bundle and SDK;
+  - packages `0.2.1` with the Linux sidecars.
+- Until then, eta-packages' CI fails, because it runs on Ubuntu and downloads the Linux release.
+
 **Effort:** 1 day, plus build time.
 
 ### Step 7: eta-workbench uses released core and packages
