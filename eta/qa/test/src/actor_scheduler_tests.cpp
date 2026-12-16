@@ -5,6 +5,7 @@
 #include <chrono>
 #include <future>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -430,6 +431,97 @@ BOOST_AUTO_TEST_CASE(scheduler_shutdown_waits_for_a_stalled_thread) {
     BOOST_TEST(scheduler.stats_snapshot().stalled_threads == 0u);
     BOOST_TEST(!scheduler.enqueue(test_pid(3)));
     opener.join();
+}
+
+/**
+ * An exited actor's entry owns its whole runtime (heap, intern table, VM), so
+ * it must not be kept until the system shuts down. `owned` stands in for it.
+ */
+BOOST_AUTO_TEST_CASE(finished_actor_frees_what_its_entry_owns) {
+    using eta::runtime::actor::ActorSystem;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        BOOST_REQUIRE(system.register_current_thread_actor().has_value());
+        system.set_scheduler_mode(mode);
+
+        auto owned = std::make_shared<int>(1);
+        const std::weak_ptr<int> watch = owned;
+        auto pid = system.spawn(
+            [owned = std::move(owned)](const eta::runtime::types::Pid&) { (void)*owned; });
+        BOOST_REQUIRE(pid.has_value());
+
+        BOOST_TEST(wait_until([&] { return watch.expired(); }));
+
+        /// The small record stays: the actor is still known to have exited.
+        const auto info = system.process_info(*pid);
+        BOOST_REQUIRE(info.has_value());
+        BOOST_TEST((info->run_state == ActorSystem::RunState::Exited));
+        system.shutdown();
+    }
+}
+
+BOOST_AUTO_TEST_CASE(actor_killed_while_waiting_frees_what_its_entry_owns) {
+    using eta::runtime::actor::ActorSystem;
+
+    ActorSystem system;
+    BOOST_REQUIRE(system.register_current_thread_actor().has_value());
+    system.set_scheduler_mode(ActorSystem::SchedulerMode::Pool);
+
+    auto owned = std::make_shared<int>(1);
+    const std::weak_ptr<int> watch = owned;
+    auto pid = system.spawn(
+        [&system, owned = std::move(owned)](const eta::runtime::types::Pid&) {
+            (void)*owned;
+            /// The slice ends as a blocked receive does: the actor waits.
+            system.set_current_thread_last_yield_reason(ActorSystem::YieldReason::BlockedOnReceive);
+        });
+    BOOST_REQUIRE(pid.has_value());
+    BOOST_REQUIRE(wait_until([&] {
+        const auto info = system.process_info(*pid);
+        return info.has_value() && info->run_state == ActorSystem::RunState::Waiting;
+    }));
+    BOOST_TEST(!watch.expired());
+
+    ActorSystem::ExitReason killed;
+    killed.kind = ActorSystem::ExitReason::Kind::Killed;
+    BOOST_REQUIRE(system.signal_exit(std::nullopt, *pid, killed, /*untrappable=*/true));
+    BOOST_TEST(wait_until([&] { return watch.expired(); }));
+    system.shutdown();
+}
+
+/// A kill must not free a runtime its actor is still using on another thread.
+BOOST_AUTO_TEST_CASE(actor_killed_while_running_frees_its_entry_only_when_it_stops) {
+    using eta::runtime::actor::ActorSystem;
+
+    ActorSystem system;
+    BOOST_REQUIRE(system.register_current_thread_actor().has_value());
+    system.set_scheduler_mode(ActorSystem::SchedulerMode::Pool);
+
+    std::atomic<bool> started{false};
+    std::promise<void> gate;
+    auto opened = gate.get_future().share();
+    auto owned = std::make_shared<int>(1);
+    const std::weak_ptr<int> watch = owned;
+    auto pid = system.spawn(
+        [&started, opened, owned = std::move(owned)](const eta::runtime::types::Pid&) {
+            started.store(true, std::memory_order_release);
+            opened.wait();
+            (void)*owned;
+        });
+    BOOST_REQUIRE(pid.has_value());
+    BOOST_REQUIRE(wait_until([&] { return started.load(std::memory_order_acquire); }));
+
+    ActorSystem::ExitReason killed;
+    killed.kind = ActorSystem::ExitReason::Kind::Killed;
+    BOOST_TEST(system.signal_exit(std::nullopt, *pid, killed, /*untrappable=*/true));
+    BOOST_TEST(!system.pid_exists(*pid));
+    BOOST_TEST(!watch.expired());
+
+    gate.set_value();
+    BOOST_TEST(wait_until([&] { return watch.expired(); }));
+    system.shutdown();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

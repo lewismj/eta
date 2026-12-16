@@ -225,6 +225,14 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(ActorEntry entry) {
 
                 complete_actor(pid, reason);
                 unbind_current_thread_pid();
+
+                /// Only this thread runs the entry, and it has returned.
+                std::vector<RetiredActor> retired;
+                {
+                    std::lock_guard lock(mutex_);
+                    retire_actor_unsafe(*process, retired);
+                }
+                free_retired_actors(retired);
             });
     } catch (...) {
         std::lock_guard lock(mutex_);
@@ -685,6 +693,7 @@ bool ActorSystem::signal_exit(
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
     std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
     std::vector<RemoteMonitorSubscription> remote_demonitors;
+    std::vector<RetiredActor> retired;
     bool handled = false;
 
     {
@@ -708,7 +717,8 @@ bool ActorSystem::signal_exit(
                 std::move(reason),
                 outbox,
                 remote_down_signals,
-                remote_demonitors);
+                remote_demonitors,
+                retired);
             handled = true;
         }
     }
@@ -716,6 +726,7 @@ bool ActorSystem::signal_exit(
     apply_outbox_messages(outbox);
     apply_remote_demonitors(remote_demonitors);
     apply_remote_down_signals(remote_down_signals);
+    free_retired_actors(retired);
     return handled;
 }
 
@@ -723,6 +734,7 @@ void ActorSystem::complete_actor(const types::Pid& pid, ExitReason reason) {
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
     std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
     std::vector<RemoteMonitorSubscription> remote_demonitors;
+    std::vector<RetiredActor> retired;
     {
         std::lock_guard lock(mutex_);
         terminate_actor_chain_unsafe(
@@ -730,11 +742,13 @@ void ActorSystem::complete_actor(const types::Pid& pid, ExitReason reason) {
             std::move(reason),
             outbox,
             remote_down_signals,
-            remote_demonitors);
+            remote_demonitors,
+            retired);
     }
     apply_outbox_messages(outbox);
     apply_remote_demonitors(remote_demonitors);
     apply_remote_down_signals(remote_down_signals);
+    free_retired_actors(retired);
 }
 
 bool ActorSystem::current_actor_is_scheduled() const {
@@ -1152,6 +1166,7 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
 
     YieldReason yield_reason = YieldReason::None;
     bool alive = false;
+    std::vector<RetiredActor> retired;
     {
         std::lock_guard lock(mutex_);
         auto refreshed = lookup_process_unsafe(pid);
@@ -1159,10 +1174,13 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
             refreshed->in_dispatch.store(false, std::memory_order_release);
             alive = refreshed->alive.load(std::memory_order_acquire);
             yield_reason = refreshed->last_yield_reason.load(std::memory_order_relaxed);
+            /// Killed while its slice ran: the kill left the entry to us.
+            if (!alive) retire_actor_unsafe(*refreshed, retired);
         }
     }
 
     unbind_current_thread_pid();
+    free_retired_actors(retired);
 
     if (reason.kind == ExitReason::Kind::Error) {
         complete_actor(pid, reason);
@@ -1618,7 +1636,8 @@ void ActorSystem::terminate_actor_chain_unsafe(
     ExitReason reason,
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox,
     std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
-    std::vector<RemoteMonitorSubscription>& remote_demonitors) {
+    std::vector<RemoteMonitorSubscription>& remote_demonitors,
+    std::vector<RetiredActor>& retired) {
     std::deque<std::pair<types::Pid, ExitReason>> pending;
     pending.emplace_back(initial_pid, std::move(reason));
 
@@ -1633,6 +1652,17 @@ void ActorSystem::terminate_actor_chain_unsafe(
         process->alive.store(false, std::memory_order_release);
         process->run_state.store(RunState::Exited, std::memory_order_relaxed);
         process->mailbox->close();
+
+        /**
+         * A pool actor between slices will not run again, so its runtime can
+         * go now. One inside a slice (killed while running, or killing
+         * itself) is still using it: dispatch_pool_runnable retires it when
+         * the slice returns. An actor with its own thread is retired there.
+         */
+        if (process->managed_by_scheduler
+            && !process->in_dispatch.load(std::memory_order_acquire)) {
+            retire_actor_unsafe(*process, retired);
+        }
 
         if (!process->registered_name.empty()) {
             registry_by_name_.erase(process->registered_name);
@@ -1726,6 +1756,23 @@ void ActorSystem::terminate_actor_chain_unsafe(
             }
         }
     }
+}
+
+void ActorSystem::retire_actor_unsafe(
+    ActorProcess& process,
+    std::vector<RetiredActor>& retired) {
+    if (!process.entry) return;
+    retired.push_back(RetiredActor{
+        .entry = std::exchange(process.entry, nullptr),
+        .mailbox = process.mailbox});
+}
+
+void ActorSystem::free_retired_actors(std::vector<RetiredActor>& retired) {
+    for (auto& actor : retired) {
+        actor.entry = nullptr;
+        (void)actor.mailbox->erase_if([](const Mailbox::Message&) { return true; });
+    }
+    retired.clear();
 }
 
 bool ActorSystem::is_normal_exit(const ExitReason& reason) {

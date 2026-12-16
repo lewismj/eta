@@ -384,6 +384,13 @@ private:
         std::atomic<std::size_t> receive_seen_size{0};
     };
 
+    /// What an exited actor no longer needs: its entry, which owns the
+    /// actor's runtime (heap, intern table, VM), and its unread messages.
+    struct RetiredActor {
+        ActorEntry entry{};
+        std::shared_ptr<Mailbox> mailbox{};
+    };
+
     [[nodiscard]] types::Pid allocate_pid_unsafe();
     [[nodiscard]] std::shared_ptr<ActorProcess> lookup_process_unsafe(const types::Pid& pid) const;
     [[nodiscard]] bool enqueue_message_unsafe(
@@ -421,7 +428,16 @@ private:
         ExitReason reason,
         std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox,
         std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
-        std::vector<RemoteMonitorSubscription>& remote_demonitors);
+        std::vector<RemoteMonitorSubscription>& remote_demonitors,
+        std::vector<RetiredActor>& retired);
+    /**
+     * Take an exited actor's entry out of its record, which stays for
+     * monitors and process_info. The caller makes sure the entry is not
+     * running, and frees `retired` after releasing mutex_: destroying a heap
+     * is slow and runs destructors of native objects.
+     */
+    static void retire_actor_unsafe(ActorProcess& process, std::vector<RetiredActor>& retired);
+    static void free_retired_actors(std::vector<RetiredActor>& retired);
     static bool is_normal_exit(const ExitReason& reason);
     static ExitReason normalize_down_reason(const ExitReason& reason);
     static NodeTransport::RemoteDownReasonKind encode_remote_down_reason(
