@@ -296,6 +296,10 @@ elseif(UNIX)
     # RPATH = $ORIGIN/../lib makes the loader find them next to the binary.
     set_property(TARGET eta_jupyter APPEND PROPERTY
         INSTALL_RPATH "$ORIGIN/../lib")
+    # xeus-zmq is installed as built; it must find libzmq and xeus beside it.
+    if(_eta_xeus_zmq_tgt)
+        set_property(TARGET ${_eta_xeus_zmq_tgt} APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+    endif()
 
     # 1. In-tree targets: TARGET_FILE is the real file, TARGET_SONAME_FILE
     #    is the SONAME symlink (e.g. libxeus.so.6 -> libxeus.so.6.0.5).
