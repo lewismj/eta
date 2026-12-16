@@ -121,18 +121,15 @@ See [Quick Start](https://lewismj.github.io/eta/docs/quickstart/) and [Build You
 
 ---
 
-## Showcase: Risk Workbench
+## Showcase: Maui
 
-[![The risk workbench: book CVA under macro scenarios, attribution by driver, every counterparty under every scenario, and a solved reverse stress test](docs/featured/img/workbench-wwr.png)](docs/featured/risk-workbench.md)
+[![Maui playing an SPRT on seven boards at once, with the log likelihood ratio and the running result](docs/featured/img/playing.png)](https://github.com/lewismj/maui)
 
-A live risk app written entirely in Eta with `std.ui`. It prices a book's counterparty credit risk (CVA) under macro scenarios and **solves for the scenario** that takes CVA to a target (a reverse stress test, re-priced exactly). A second tab digs into wrong-way risk: the causal mechanism behind each number, torch calibrating the model, a DR-learner estimating a causal effect, and bounds on CVA under *every* possible dependence, re-checked in exact arithmetic. Load your own portfolio or scenarios from CSV; every panel explains itself and shows the Eta code behind it.
+[![Maui playing an SPRT: a live chess board with its moves and evaluations, the log likelihood ratio against its limits, and the running result](docs/featured/img/maui-board.png)](https://github.com/lewismj/maui)
 
-```console
-cd demo/risk-workbench
-eta run
-```
+[Maui](https://github.com/lewismj/maui) tests and tunes UCI chess engines, and shows the games live as they play. It runs several games at once and stops a match as soon as the evidence is enough to say whether the new engine is better (SPRT), or tunes an engine's parameters by playing it against itself (SPSA). Every finished pair of games is saved, so a run can be stopped and resumed.
 
-Read the [full walkthrough](docs/featured/risk-workbench.md).
+The app is written in Eta: `std.ui` for the live screen and DuckDB for saved runs, with a small native library for the rules of chess.
 
 
 *License: [LICENSE.txt](LICENSE.txt)*
