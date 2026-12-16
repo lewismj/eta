@@ -9,7 +9,8 @@
 #   ./scripts/build-release.sh /opt/eta                 # explicit dir
 #   ./scripts/build-release.sh -v v0.3.0 /opt/eta      # both
 #
-# Everything is built (there are no optional parts) and every test runs
+# Everything is built (there are no optional parts) and every test except the
+# screenshot tests runs
 # (ctest) before anything is packaged; a failing test stops the release.
 #
 # The bundle directory is named  eta-<version>-<platform>  by default
@@ -102,10 +103,11 @@ cmake -B "$BUILD_DIR" \
 echo "▸ [2/7] Building (${JOBS} parallel jobs)..."
 cmake --build "$BUILD_DIR" -j"$JOBS"
 
-# ── 3. Test: every test, no exclusions ───────────────────────────────
-# The std.ui screenshot tests need Microsoft Edge (Playwright's msedge).
-echo "▸ [3/7] Running every test (ctest)..."
-ctest --test-dir "$BUILD_DIR" --output-on-failure
+# ── 3. Test: all but the screenshot tests ───────────────────────────────
+# The std.ui screenshot tests (label "visual") only have Windows reference
+# images; the Windows release runs them.
+echo "▸ [3/7] Running all but the screenshot tests (ctest)..."
+ctest --test-dir "$BUILD_DIR" --output-on-failure -LE visual
 
 # ── 4. Install binaries + stdlib ─────────────────────────────────────
 echo "▸ [4/7] Installing to ${PREFIX}..."
