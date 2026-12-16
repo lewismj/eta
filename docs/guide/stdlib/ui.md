@@ -123,6 +123,59 @@ order), `'labels` and `'formats` (alists from column name), `'key`,
   'labels '((cva . "CVA")) 'formats '((cva . "usd")) 'title "CVA by sector")
 ```
 
+## Elements of your own
+
+Combine existing elements with a function; that needs nothing special. For an
+element that needs its own drawing, such as a chess board, a package supplies
+the JavaScript too. No build step or framework is needed.
+
+```scheme
+(module maui.ui
+  (import std.ui std.fs)
+  (export maui:board)
+  (begin
+    ;; board/board.js, in a folder beside this module's source
+    (ui:register-widget! 'maui/board
+      (fs:path-normalize
+        (fs:path-join (fs:module-source-path 'maui.ui) ".." "board" "board.js")))
+    (defun maui:board (position . args)
+      (apply ui:node 'maui/board 'position position args))))
+```
+
+The script's default export draws into an empty element:
+
+```js
+export default function mount(el, props, emit) {
+  const draw = (p) => { el.textContent = p.position; };
+  el.onclick = () => emit(props['on-move'], { from: 'e2', to: 'e4' });
+  draw(props);
+  return {
+    update(next) { props = next; draw(next); },
+    destroy() { /* stop timers, remove listeners on window */ },
+  };
+}
+```
+
+- The name has the form `package/name`, so packages cannot clash with each
+  other or with the built-in elements.
+- `props` is a plain object with the node's properties. Numeric vectors of 16
+  or more elements arrive as a `Float64Array`. Children are ignored.
+- `emit(handler, data)` calls a handler property; Eta reads the data with
+  `ui:event-ref`. It does nothing if the app gave no handler.
+- `update` is called when a property changes. Without it the element is
+  destroyed and mounted again. Both methods are optional.
+- `'width`, `'height` and `'flex` size the element as for a panel. Use the
+  theme's CSS variables (`var(--text-primary)`, `var(--accent)`, ...) so that
+  it follows light and dark.
+- The script can load scripts, styles, images and fonts from its own folder:
+  `import './pieces.js'`, `new URL('./king.svg', import.meta.url)`. Anyone who
+  can reach the app's port can fetch those files, so keep the folder for the
+  widget alone.
+- A script that fails to load, or throws, shows an error in its own place; the
+  rest of the page carries on.
+- The script can do anything the page can, including calling the app's
+  handlers. Use widgets only from packages you trust.
+
 ## Themes
 
 Apps use the Eta VS Code themes: **Eta Dark** by default, or **Eta Light**.

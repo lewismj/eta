@@ -594,10 +594,28 @@
             (fs:delete-file path)
             (assert-equal '() (ui:source path "tricky"))))))
 
+    (define test-register-widget
+      (make-test
+        "ui:register-widget! takes a package/name and an existing script"
+        (lambda ()
+          (let* ((dir (fs:temp-directory))
+                 (script (fs:path-join dir "board.js"))
+                 (failed? (lambda (r) (and (pair? r) (eq? (car r) 'runtime-error))))
+                 (out (open-output-file script)))
+            (write-string "export default () => {};" out)
+            (close-port out)
+            (assert-equal '() (ui:register-widget! 'demo/board script))
+            (assert-true (failed? (catch (ui:register-widget! 'board script))))
+            (assert-true (failed? (catch (ui:register-widget! 'demo/a/b script))))
+            (assert-true
+              (failed? (catch (ui:register-widget! 'demo/board (fs:path-join dir "missing.js")))))
+            (fs:delete-file script)))))
+
     (define suite
       (make-group
         "std.ui"
         (list
+          test-register-widget
           test-parse-props-and-children
           test-render-wire-shape
           test-render-handlers

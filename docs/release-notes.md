@@ -10,6 +10,15 @@
 
 - `process:read-line` reads a line from a spawned process with an optional
   timeout, so a process that hangs no longer blocks its actor for ever.
+- `ui:register-widget!` lets a package draw its own `std.ui` elements with a
+  JavaScript module. See "Elements of your own" in the `std.ui` guide.
+
+### Security
+
+- On Windows, the `std.ui` server could be asked for any file the user can
+  read, without the app's token, by anyone able to reach its port. That is
+  this computer only, unless the app ran with `--ui-host`. It now serves only
+  its own files.
 
 ### Changed
 

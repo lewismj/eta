@@ -14,6 +14,7 @@
  *   (%ui-stop)                 -> '()
  *   (%ui-client-count)         -> number of connected clients
  *   (%ui-window url title w h) -> #t if a native window opened (else #f)
+ *   (%ui-add-widget name path) -> '(); serves a package's own element
  *
  * `%ui-send` serialises an Eta value to the protocol frame itself, so large
  * trees never become interned strings. Vectors of numbers with at least
@@ -413,6 +414,19 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
             const int width = static_cast<int>(w.is_flonum() ? w.float_val : static_cast<double>(w.int_val));
             const int height = static_cast<int>(h.is_flonum() ? h.float_val : static_cast<double>(h.int_val));
             return open(u, std::string(title->view()), width, height) ? True : False;
+        });
+
+    env.register_builtin("%ui-add-widget", 2, false,
+        [rt](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& intern = rt.intern_table();
+            auto name = eta::runtime::StringView::try_from(args[0], intern);
+            auto path = eta::runtime::StringView::try_from(args[1], intern);
+            if (!name || !path) return ui_type_error("ui:register-widget!: expected a name and a file path");
+            const auto utf8 = path->view();
+            auto added = UiServer::instance().add_widget(
+                std::string(name->view()), fs::path(std::u8string(utf8.begin(), utf8.end())));
+            if (!added) return detail::ui_internal_error("ui:register-widget!: " + added.error());
+            return Nil;
         });
 }
 

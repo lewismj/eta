@@ -246,10 +246,28 @@ BOOST_AUTO_TEST_CASE(primitives_are_registered_in_seed_order) {
     BuiltinEnvironment env;
     ui::register_ui_primitives(env, v.heap, v.intern);
     const std::vector<std::string> expected{
-        "%ui-start", "%ui-send", "%ui-recv", "%ui-open", "%ui-stop", "%ui-client-count", "%ui-window"};
+        "%ui-start", "%ui-send", "%ui-recv", "%ui-open", "%ui-stop", "%ui-client-count", "%ui-window",
+        "%ui-add-widget"};
     BOOST_REQUIRE_EQUAL(env.specs().size(), expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         BOOST_TEST(env.specs()[i].name == expected[i]);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(request_paths_stay_inside_their_folder) {
+    BOOST_TEST(ui::contained_path("assets/app.js").has_value());
+    BOOST_TEST(ui::contained_path("").has_value());
+    for (const char* bad : {"../x", "a/../../x", "/etc/passwd", "C:/Windows/win.ini", "C:x",
+                            "a\\..\\b", "\\\\host\\share", "a/b.js:stream"}) {
+        BOOST_TEST(!ui::contained_path(bad).has_value(), bad);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(widget_names_have_a_package_prefix) {
+    BOOST_TEST(ui::is_widget_name("maui/board"));
+    BOOST_TEST(ui::is_widget_name("my-pkg/data_grid2"));
+    for (const char* bad : {"board", "/board", "maui/", "a/b/c", "maui/../x", "maui/bo ard", ""}) {
+        BOOST_TEST(!ui::is_widget_name(bad), bad);
     }
 }
 
@@ -402,6 +420,68 @@ BOOST_AUTO_TEST_CASE(serves_files_and_speaks_the_protocol) {
 
     server.stop();
     BOOST_TEST(!server.running());
+}
+
+BOOST_AUTO_TEST_CASE(files_outside_the_web_folder_are_not_served) {
+    TempUiHome home;
+    auto& server = ui::UiServer::instance();
+    server.stop();
+    const auto outside = home.root / "private.txt";
+    std::ofstream(outside) << "private-marker";
+
+    auto url = server.start("eta.tests.outside", home.web);
+    BOOST_REQUIRE(url.has_value());
+    const int port = parse_url(*url).port;
+    for (const std::string& path : {"/" + outside.generic_string(),
+                                    "//" + outside.generic_string(),
+                                    std::string("/../private.txt"),
+                                    std::string("/assets/../../private.txt")}) {
+        int status = 0;
+        const auto body = http_get(port, path, &status);
+        BOOST_TEST((!body || body->find("private-marker") == std::string::npos), path);
+    }
+    server.stop();
+}
+
+BOOST_AUTO_TEST_CASE(a_registered_widget_is_served_with_its_assets_only) {
+    TempUiHome home;
+    auto& server = ui::UiServer::instance();
+    server.stop();
+    const auto folder = home.root / "board";
+    fs::create_directories(folder / "img");
+    std::ofstream(folder / "board.js") << "export default () => {};";
+    std::ofstream(folder / "img" / "king.svg") << "<svg/>";
+    std::ofstream(folder / "settings.json") << "{\"key\":\"private-marker\"}";
+    std::ofstream(home.root / "other.js") << "private-marker";
+
+    BOOST_REQUIRE(server.add_widget("demo/board", folder / "board.js").has_value());
+    BOOST_TEST(!server.add_widget("board", folder / "board.js").has_value());
+    BOOST_TEST(!server.add_widget("demo/board", folder / "missing.js").has_value());
+    BOOST_TEST(!server.add_widget("demo/board", folder / "settings.json").has_value());
+
+    auto url = server.start("eta.tests.widget", home.web);
+    BOOST_REQUIRE(url.has_value());
+    const int port = parse_url(*url).port;
+    int status = 0;
+    const auto script = http_get(port, "/widgets/demo/board/", &status);
+    BOOST_TEST(status == 200);
+    BOOST_REQUIRE(script.has_value());
+    BOOST_TEST(script->find("export default") != std::string::npos);
+    const auto image = http_get(port, "/widgets/demo/board/img/king.svg", &status);
+    BOOST_TEST(status == 200);
+    BOOST_REQUIRE(image.has_value());
+    BOOST_TEST(*image == "<svg/>");
+
+    for (const std::string& path : {std::string("/widgets/demo/board/settings.json"),
+                                    std::string("/widgets/demo/board/../other.js"),
+                                    "/widgets/demo/board/" + (home.root / "other.js").generic_string(),
+                                    std::string("/widgets/demo/clock/"),
+                                    std::string("/widgets/demo")}) {
+        const auto body = http_get(port, path, &status);
+        BOOST_TEST((!body || body->find("private-marker") == std::string::npos), path);
+        BOOST_TEST(status != 200, path);
+    }
+    server.stop();
 }
 
 BOOST_AUTO_TEST_CASE(rerun_reuses_port_and_token) {

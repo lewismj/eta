@@ -9,6 +9,7 @@
  *
  * The Eta process serves its own front end:
  *   - HTTP  GET /...        static files of the front-end bundle (web root)
+ *   - HTTP  GET /widgets/<package>/<name>/...  a package's own element
  *   - WS    /ws?t=<token>   the Eta UI protocol
  *
  * Built on the NNG already linked into the runtime: an `nng_stream_listener`
@@ -34,6 +35,7 @@
 #include <nng/nng.h>
 #include <nng/supplemental/http/http.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -262,6 +264,42 @@ inline std::string_view mime_type_for(const fs::path& p) {
     if (ext == ".wasm") return "application/wasm";
     if (ext == ".txt") return "text/plain; charset=utf-8";
     return "application/octet-stream";
+}
+
+/**
+ * The part of a request path after its leading '/', as a path that stays
+ * inside whatever folder it is appended to; nullopt if it would not. A drive
+ * or root ("C:/x", "/x") must be refused, not just "..": appending one to a
+ * folder replaces the folder.
+ */
+inline std::optional<fs::path> contained_path(std::string_view request) {
+    if (request.find_first_of(":\\") != std::string_view::npos) return std::nullopt;
+    if (request.find("..") != std::string_view::npos) return std::nullopt;
+    fs::path rel = fs::path(request).lexically_normal();
+    if (rel.has_root_path()) return std::nullopt;
+    return rel;
+}
+
+/// "package/name": the type of an element that a package draws itself.
+inline bool is_widget_name(std::string_view name) {
+    const auto slash = name.find('/');
+    if (slash == std::string_view::npos) return false;
+    const auto part_ok = [](std::string_view part) {
+        if (part.empty() || part.size() > 64) return false;
+        return std::ranges::all_of(part, [](const char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '-' || c == '_';
+        });
+    };
+    return part_ok(name.substr(0, slash)) && part_ok(name.substr(slash + 1));
+}
+
+/// Files a widget may load from its folder: scripts, styles, images, fonts.
+/// Not data or text files, which a folder may hold for other reasons.
+inline bool is_widget_asset(const fs::path& p) {
+    const auto mime = mime_type_for(p);
+    return mime.starts_with("text/javascript") || mime.starts_with("text/css")
+        || mime.starts_with("image/") || mime.starts_with("font/") || mime == "application/wasm";
 }
 
 /// True if `url` uses only characters that can appear in a URL this server
@@ -515,6 +553,34 @@ public:
     [[nodiscard]] std::size_t client_count() const {
         std::lock_guard lock(mu_);
         return clients_.size();
+    }
+
+    /**
+     * @brief Serve `script`, and the assets in its folder, as the element
+     * type `name` ("package/name"). May be called before start(); the same
+     * name again replaces the script.
+     */
+    std::expected<void, std::string> add_widget(const std::string& name, const fs::path& script) {
+        if (!is_widget_name(name)) {
+            return std::unexpected("widget name must be package/name (letters, digits, - and _): " + name);
+        }
+        /// path::string() throws on Windows for names outside the code page.
+        const auto shown = [&script] {
+            const auto utf8 = script.u8string();
+            return std::string(utf8.begin(), utf8.end());
+        };
+        const auto ext = script.extension();
+        if (ext != ".js" && ext != ".mjs") {
+            return std::unexpected("widget script must be a .js or .mjs file: " + shown());
+        }
+        std::error_code ec;
+        auto full = fs::absolute(script, ec);
+        if (ec || !fs::is_regular_file(full, ec)) {
+            return std::unexpected("widget script not found: " + shown());
+        }
+        std::lock_guard lock(mu_);
+        widgets_.insert_or_assign(name, std::move(full));
+        return {};
     }
 
     /// Queue `frame` for every connected client. When `retain` is set the
@@ -842,13 +908,15 @@ private:
         }
         if (root.empty()) return std::nullopt;
         if (path.empty() || path == "/") path = "/index.html";
-        if (path.find("..") != std::string::npos) return std::nullopt;
-
-        fs::path rel = fs::path(path.substr(1)).lexically_normal();
-        fs::path full = root / rel;
+        if (path.starts_with(kWidgetRoute)) {
+            return load_widget_file(std::string_view(path).substr(kWidgetRoute.size()));
+        }
+        const auto rel = contained_path(std::string_view(path).substr(1));
+        if (!rel) return std::nullopt;
+        fs::path full = root / *rel;
         std::error_code ec;
         if (!fs::is_regular_file(full, ec)) {
-            if (rel.has_extension()) return std::nullopt;
+            if (rel->has_extension()) return std::nullopt;
             full = root / "index.html";
         }
         auto text = read_text_file(full);
@@ -856,11 +924,42 @@ private:
         return std::make_pair(std::move(*text), mime_type_for(full));
     }
 
+    /// `request` is "<package>/<name>/" for the widget's script, or that
+    /// followed by the path of another file in the script's folder.
+    std::optional<std::pair<std::string, std::string_view>> load_widget_file(std::string_view request) {
+        const auto package_end = request.find('/');
+        if (package_end == std::string_view::npos) return std::nullopt;
+        const auto name_end = request.find('/', package_end + 1);
+        const std::string name(request.substr(0, name_end));
+        const auto file = name_end == std::string_view::npos
+            ? std::string_view{}
+            : request.substr(name_end + 1);
+        fs::path full;
+        {
+            std::lock_guard lock(mu_);
+            const auto it = widgets_.find(name);
+            if (it == widgets_.end()) return std::nullopt;
+            full = it->second;
+        }
+        if (!file.empty()) {
+            const auto rel = contained_path(file);
+            if (!rel || !is_widget_asset(*rel)) return std::nullopt;
+            full = full.parent_path() / *rel;
+        }
+        auto text = read_text_file(full);
+        if (!text) return std::nullopt;
+        return std::make_pair(std::move(*text), mime_type_for(full));
+    }
+
+    static constexpr std::string_view kWidgetRoute = "/widgets/";
+
     mutable std::mutex mu_;
     nng_stream_listener* listener_{nullptr};
     nng_aio* accept_aio_{nullptr};
     nng_http_server* http_{nullptr};
     fs::path web_root_;
+    /// Script of each registered widget, by "package/name".
+    std::unordered_map<std::string, fs::path> widgets_;
     std::string app_id_;
     std::string token_;
     std::string url_;

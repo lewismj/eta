@@ -64,6 +64,7 @@ page after a rebuild.
 | `src/protocol.ts` | WebSocket framing, binary Float64 buffers, reconnect |
 | `src/main.tsx` | App shell, store (keyed reconcile by node id), toasts |
 | `src/nodes.tsx` | Element registry: row, column, panel, stat, kv, button, ... |
+| `src/widget.tsx` | Elements from packages (`ui:register-widget!`): loading, and the public `mount`/`update`/`destroy` interface |
 | `src/chart/Plot.tsx` | Plot frame: canvas, SVG grid, HTML ticks, tooltip, picking |
 | `src/chart/engine.ts` | GPU engine: instanced marks, keyed transitions on the GPU |
 | `src/chart/scale.ts` | Domains, nice ticks, easing |

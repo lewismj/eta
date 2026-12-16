@@ -689,6 +689,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%ui-stop",         0, false);
     r("%ui-client-count", 0, false);
     r("%ui-window",       4, false);
+    r("%ui-add-widget",   2, false);
 }
 
 } // namespace detail

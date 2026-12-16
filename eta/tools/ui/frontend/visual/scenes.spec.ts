@@ -68,6 +68,20 @@ test.describe('std.ui visual regression', () => {
     await expect(page).toHaveScreenshot('crosshair.png');
   });
 
+  test('a package widget loads from its own folder', async ({ page }) => {
+    await page.route('**/widgets/demo/board/**', (route) => {
+      const js = { contentType: 'text/javascript' };
+      return new URL(route.request().url()).pathname.endsWith('/pieces.js')
+        ? route.fulfill({ ...js, body: "export const king = 'K';" })
+        : route.fulfill({
+            ...js,
+            body: "import { king } from './pieces.js';\nexport default (el, p) => { el.textContent = king + p.square; };",
+          });
+    });
+    await show(page, { t: 'window', id: 'r', p: { title: 'W' }, c: [{ t: 'demo/board', id: 'r/0', p: { square: 'e1' }, c: [] }] });
+    await expect(page.locator('.widget-host')).toHaveText('Ke1');
+  });
+
   test('theme toggle is hidden when the host sets the theme', async ({ page }) => {
     await show(page, scatterScene());
     await expect(page.locator('.theme-toggle')).toHaveCount(0);

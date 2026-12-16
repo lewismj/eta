@@ -29,6 +29,7 @@
   (export
   ;; nodes
   ui:node
+    ui:register-widget!
     ui:node?
     ui:node-type
     ui:node-props
@@ -116,6 +117,19 @@
     ;; (ui:node 'panel 'width 240 (ui:text "hello"))
     (defun ui:node (type . args)
       (let ((pc (%ui-parse-args args))) (%make-ui-node type (car pc) (cdr pc))))
+
+    ;;@doc (ui:register-widget! name script)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Let a package draw its own element. `name` is the node type, of the
+    ;; form 'package/name; `script` is the path of a JavaScript module whose
+    ;; default export is mount(el, props, emit). Pages can load scripts,
+    ;; styles, images and fonts from that script's folder, so give it a folder
+    ;; of its own. The script can do anything the page can.
+    ;;@example
+    ;; (ui:register-widget! 'maui/board "web/board.js")
+    (defun ui:register-widget! (name script)
+      (%ui-add-widget (if (symbol? name) (symbol->string name) name) script))
 
     ;;@doc (ui:prop node name [default])
     ;;@category UI

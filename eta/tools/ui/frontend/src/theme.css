@@ -344,6 +344,18 @@ body {
   margin: 0;
 }
 
+/* An element drawn by a package (widget.tsx). */
+.widget {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.widget-host {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
 .text {
   color: var(--text-secondary);
   margin: 0;
