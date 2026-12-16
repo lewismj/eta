@@ -600,12 +600,9 @@
         loop
         ((x v) (acc '()))
         (let ((d (%deref x)))
-          (cond ((null? d) (string-append "[" (%join (reverse acc) ", ") "]"))
+          (cond ((null? d) (string-append "[" (join-with (reverse acc) ", ") "]"))
             ((pair? d) (loop (cdr d) (cons (%write (car d) 999 names) acc)))
-            (else (string-append "[" (%join (reverse acc) ", ") "|" (%write d 999 names) "]"))))))
-
-    (defun %join (strs sep)
-      (if (null? strs) "" (foldl (lambda (acc s) (string-append acc sep s)) (car strs) (cdr strs))))
+            (else (string-append "[" (join-with (reverse acc) ", ") "|" (%write d 999 names) "]"))))))
 
     (defun %write-compound (v max-prec names)
       (let* ((f (functor v))
@@ -635,7 +632,7 @@
             (string-append
               (%atom->string f)
               "("
-              (%join (map* (lambda (a) (%write a 999 names)) (%args v)) ", ")
+              (join-with (map* (lambda (a) (%write a 999 names)) (%args v)) ", ")
               ")")))))
 
     ;;@doc (prolog:term->string t)

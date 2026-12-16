@@ -24,6 +24,8 @@
 
 - Output from spawned processes is read in blocks instead of one byte at a
   time.
+- `join-with` no longer copies, and keeps, every partial result, so joining
+  thousands of strings is much faster and uses far less memory.
 - A network socket that an actor leaves open closes when the actor exits. It
   used to stay open until the program ended.
 

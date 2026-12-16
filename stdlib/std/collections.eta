@@ -166,15 +166,20 @@
     ;;@category Collections
     ;;@module std.collections
     ;;@example
-    ;; (join-with 'x 'x)
+    ;; (join-with '("a" "b" "c") ", ")  ; => "a, b, c"
     ;; Join a list of strings with a separator.
     (defun join-with (parts sep)
       (if (null? parts)
         ""
-        (let
-          loop
-          ((rest (cdr parts)) (acc (car parts)))
-          (if (null? rest) acc (loop (cdr rest) (string-append acc sep (car rest)))))))
+        ;; Appending piece by piece would copy, and keep, every partial result.
+        (let ((out (open-output-string)))
+          (write-string (car parts) out)
+          (let
+            loop
+            ((rest (cdr parts)))
+            (if (null? rest)
+              (get-output-string out)
+              (begin (write-string sep out) (write-string (car rest) out) (loop (cdr rest))))))))
 
     ;;@doc (zip xs ys)
     ;;@category Collections

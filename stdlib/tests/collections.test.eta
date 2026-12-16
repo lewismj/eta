@@ -16,6 +16,25 @@
         "std.collections"
         (list
 
+          ;; -- join-with ----------------------------------------------
+          (make-group
+            "join-with"
+            (list
+              (make-test
+                "puts the separator between items only"
+                (lambda ()
+                  (assert-equal "" (join-with '() ", "))
+                  (assert-equal "a" (join-with '("a") ", "))
+                  (assert-equal "a, b, c" (join-with '("a" "b" "c") ", "))
+                  (assert-equal ",é," (join-with '("" "é" "") ","))))
+              (make-test
+                "rejects items and separators that are not strings"
+                (lambda ()
+                  (let ((failed? (lambda (r) (and (pair? r) (eq? (car r) 'runtime-error)))))
+                    (assert-true (failed? (catch (join-with '(1) ","))))
+                    (assert-true (failed? (catch (join-with '("a" 1) ","))))
+                    (assert-true (failed? (catch (join-with '("a" "b") 1)))))))))
+
           ;; -- filter -------------------------------------------------
           (make-group
             "filter"

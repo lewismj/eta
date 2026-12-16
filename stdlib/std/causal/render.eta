@@ -378,20 +378,6 @@
     (defun %id-of (id-map node)
       (let ((entry (assq node id-map))) (if entry (cdr entry) (error 'unknown-variable node))))
 
-    ;;@doc (%join-strings xs sep)
-    ;;@category Causal
-    ;;@module std.causal.render
-    ;; Compute `%join-strings`.
-    ;;@example
-    ;; (%join-strings '() 'x)
-    (defun %join-strings (xs sep)
-      (if (null? xs)
-        ""
-        (let
-          loop
-          ((rest (cdr xs)) (acc (car xs)))
-          (if (null? rest) acc (loop (cdr rest) (string-append acc sep (car rest)))))))
-
     ;;@doc (%latex-node s)
     ;;@category Causal
     ;;@module std.causal.render
@@ -527,7 +513,7 @@
              (pieces (map* %latex-edge graph)))
         (if (null? pieces)
           "\\[\n\\mathcal{G} = \\emptyset\n\\]"
-          (string-append "\\[\n\\mathcal{G} = \\{ " (%join-strings pieces ",\\; ") " \\}\n\\]"))))
+          (string-append "\\[\n\\mathcal{G} = \\{ " (join-with pieces ",\\; ") " \\}\n\\]"))))
 
     ;; -- Validation helper ----------------------------------------------
 
