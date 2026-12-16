@@ -143,7 +143,8 @@
     ;; Child entries: #(id spec pid monitor-ref restart-count)
     ;; ------------------------------------------------------------------
 
-    (defun %make-entry (spec pid ref restarts) (vector (%spec-ref spec 'id #f) spec pid ref restarts))
+    (defun %make-entry (spec pid ref restarts)
+      (vector (%spec-ref spec 'id #f) spec pid ref restarts))
 
     (defun %entry-id (entry) (vector-ref entry 0))
     (defun %entry-spec (entry) (vector-ref entry 1))
@@ -255,8 +256,7 @@
     ;; Stopping children
     ;; ------------------------------------------------------------------
 
-    (defun %down-for (ref)
-      (lambda (msg) (and (%down-message? msg) (equal? (%down-ref msg) ref))))
+    (defun %down-for (ref) (lambda (msg) (and (%down-message? msg) (equal? (%down-ref msg) ref))))
 
     ;; Drop an EXIT from `pid` that was queued before the unlink took effect.
     (defun %flush-exit (pid)
@@ -273,9 +273,7 @@
                     (if ref
                       (receive-match (%down-for ref) (if (eq? shutdown 'infinity) 'wait shutdown))
                       #t)))
-              (unless down
-                (kill pid)
-                (receive-match (%down-for ref) 5000)))
+              (unless down (kill pid) (receive-match (%down-for ref) 5000)))
             (%flush-exit pid)))
         (vector-set! entry 2 #f)
         (vector-set! entry 3 #f)))
@@ -290,10 +288,7 @@
         ((i start))
         (when (<= i end)
           (let ((entry (vector-ref children i)))
-            (vector-set!
-              children
-              i
-              (%start-one (%entry-spec entry) (+ (%entry-restarts entry) 1))))
+            (vector-set! children i (%start-one (%entry-spec entry) (+ (%entry-restarts entry) 1))))
           (loop (+ i 1)))))
 
     (defun %restart-range! (children start end)
@@ -449,15 +444,15 @@
               ((and (eq? op 'terminate-child) (pair? (cdr request)))
                (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
                  (if idx
-                   (begin (%stop-entry! (vector-ref children idx)) (%log! st 'stop id 'requested) #t)
+                   (begin
+                     (%stop-entry! (vector-ref children idx))
+                     (%log! st 'stop id 'requested)
+                     #t)
                    #f)))
               ((and (eq? op 'restart-child) (pair? (cdr request)))
                (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
                  (if idx
-                   (begin
-                     (%restart-range! children idx idx)
-                     (%log! st 'restart id 'requested)
-                     #t)
+                   (begin (%restart-range! children idx idx) (%log! st 'restart id 'requested) #t)
                    #f)))
               ((and (eq? op 'delete-child) (pair? (cdr request)))
                (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
@@ -475,10 +470,7 @@
     ;; ------------------------------------------------------------------
 
     ;; Shut every child down, then exit with `reason`. Returns its reason.
-    (defun %give-up (st reason)
-      (%shutdown-all! (%st-children st))
-      (exit (self) reason)
-      reason)
+    (defun %give-up (st reason) (%shutdown-all! (%st-children st)) (exit (self) reason) reason)
 
     ;; A child exited (its monitor fired). Restart it as the strategy says,
     ;; unless restarts are too frequent: then give up.
@@ -510,7 +502,10 @@
                ;; is being torn down.
                (if (alive? (self)) (%supervisor-loop st) 'stopped))
           ((%control-message? msg)
-           (%reply (%control-from msg) (%control-ref msg) (%handle-request! st (%control-request msg)))
+           (%reply
+             (%control-from msg)
+             (%control-ref msg)
+             (%handle-request! st (%control-request msg)))
            (%supervisor-loop st))
           ((%down-message? msg)
            (let ((idx (%find-index-by-ref (%st-children st) (%down-ref msg))))
@@ -522,9 +517,7 @@
            ;; Children's exits are handled through their monitors. An exit
            ;; from the parent takes the whole subtree down.
            (if (and (%st-parent st) (equal? (%exit-from msg) (%st-parent st)))
-             (begin
-               (%log! st 'parent-exit #f (%exit-reason msg))
-               (%give-up st (%exit-reason msg)))
+             (begin (%log! st 'parent-exit #f (%exit-reason msg)) (%give-up st (%exit-reason msg)))
              (%supervisor-loop st)))
           (else (%supervisor-loop st)))))
 
@@ -536,7 +529,17 @@
              (max-seconds (%plist-get options 'max-seconds 5))
              (name (%plist-get options 'name #f))
              (specs (map* %normalize-spec (%plist-get options 'children '())))
-             (st (vector (vector) strategy max-restarts (* max-seconds 1000) '() '() parent name max-seconds)))
+             (st
+               (vector
+                 (vector)
+                 strategy
+                 max-restarts
+                 (* max-seconds 1000)
+                 '()
+                 '()
+                 parent
+                 name
+                 max-seconds)))
         (vector-set! st 0 (%start-children specs))
         (let ((children (%st-children st)))
           (let
@@ -562,8 +565,7 @@
         (%run parent (cons key (cons value rest)))))
 
     (defun %spawn-supervisor (link? options)
-      (let* ((parent (if link? (self) #f))
-             (pid (spawn (lambda () (%run parent options)))))
+      (let* ((parent (if link? (self) #f)) (pid (spawn (lambda () (%run parent options)))))
         (when link? (link pid))
         pid))
 

@@ -33,11 +33,9 @@
     ;; the process table.
     ;; ------------------------------------------------------------------
 
-    (defun busy (k)
-      (let loop ((i 0) (acc 0)) (if (< i k) (loop (+ i 1) (+ acc i)) acc)))
+    (defun busy (k) (let loop ((i 0) (acc 0)) (if (< i k) (loop (+ i 1) (+ acc i)) acc)))
 
-    (defun send-to (name message)
-      (let ((pid (whereis name))) (when pid (send pid message))))
+    (defun send-to (name message) (let ((pid (whereis name))) (when pid (send pid message))))
 
     (defun worker (name work pause-ms)
       (lambda ()
@@ -61,7 +59,11 @@
 
     (define platform-children
       (list
-        (child-spec 'market-data (market-data) 'doc "Streams quotes to the calibrator and the engines.")
+        (child-spec
+          'market-data
+          (market-data)
+          'doc
+          "Streams quotes to the calibrator and the engines.")
         (supervisor-spec
           'pricing
           'strategy
@@ -74,9 +76,17 @@
           "Pricing engines that share the calibrated curve, so they restart together."
           'children
           (list
-            (child-spec 'calibrator (engine 'calibrator 1200) 'doc "Calibrates the hazard curve to market quotes.")
+            (child-spec
+              'calibrator
+              (engine 'calibrator 1200)
+              'doc
+              "Calibrates the hazard curve to market quotes.")
             (child-spec 'cva-engine (engine 'cva-engine 3000) 'doc "Prices CVA for the book.")
-            (child-spec 'pfe-engine (engine 'pfe-engine 2500) 'doc "Simulates potential future exposure.")))
+            (child-spec
+              'pfe-engine
+              (engine 'pfe-engine 2500)
+              'doc
+              "Simulates potential future exposure.")))
         (supervisor-spec
           'reporting
           'strategy
@@ -140,7 +150,8 @@
     ;; Crash the calibrator four times, each time after its restart: more
     ;; than pricing's 3 restarts in 5 s.
     (defun restart-storm! (s)
-      (let loop
+      (let
+        loop
         ((i 0))
         (when (< i 4)
           (let ((pid (whereis 'calibrator))) (when pid (exit pid 'crash)))
@@ -192,11 +203,16 @@
             (actor:node-details (ui:get s 'snap) (ui:get s 'selected))
             (ui:text "Click an actor in the tree." 'muted #t))
           (ui:row
-            (ui:button "Crash" 'variant "primary" 'disabled (not live) 'on-click (lambda (ev) (crash-selected! s)))
+            (ui:button
+              "Crash"
+              'variant
+              "primary"
+              'disabled
+              (not live)
+              'on-click
+              (lambda (ev) (crash-selected! s)))
             (ui:button "Kill" 'disabled (not live) 'on-click (lambda (ev) (kill-selected! s))))
-          (if (and row (not (cdr (assoc 'alive row))))
-            (ui:text "Stopped." 'muted #t)
-            #f))))
+          (if (and row (not (cdr (assoc 'alive row)))) (ui:text "Stopped." 'muted #t) #f))))
 
     (defun scenarios (s)
       (ui:panel
@@ -236,7 +252,12 @@
                   'title
                   "Supervision tree"
                   (ui:text "The platform has stopped." 'tone "critical")
-                  (ui:button "Start it again" 'variant "primary" 'on-click (lambda (ev) (restart-platform! s)))))
+                  (ui:button
+                    "Start it again"
+                    'variant
+                    "primary"
+                    'on-click
+                    (lambda (ev) (restart-platform! s)))))
               (ui:panel
                 'title
                 "Actors"

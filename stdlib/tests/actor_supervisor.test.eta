@@ -121,7 +121,9 @@
                              (lambda ()
                                (trap-exit! #t)
                                (send parent (list tag 'w (self)))
-                               (let ((m (receive-match (lambda (m) (and (pair? m) (eq? (car m) 'EXIT))))))
+                               (let ((m
+                                       (receive-match
+                                         (lambda (m) (and (pair? m) (eq? (car m) 'EXIT))))))
                                  (send parent (list tag 'cleaned-up (car (cdr (cdr m)))))))
                              'restart
                              'transient))))

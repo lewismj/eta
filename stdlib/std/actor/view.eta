@@ -53,7 +53,12 @@
             (cons 'mailbox (%get info 'message-queue-len 0))
             (cons 'reductions (%get info 'reductions 0))
             (cons 'last-yield (%get info 'last-yield-reason 'none)))
-          (list (cons 'state 'exited) (cons 'state-text "exited") (cons 'mailbox 0) (cons 'reductions 0) (cons 'last-yield 'none)))))
+          (list
+            (cons 'state 'exited)
+            (cons 'state-text "exited")
+            (cons 'mailbox 0)
+            (cons 'reductions 0)
+            (cons 'last-yield 'none)))))
 
     ;; The newest restart event of a supervisor, as (time-ms strategy
     ;; child-id), when it is recent.
@@ -126,7 +131,9 @@
               (loop
                 (cdr cs)
                 (+ i 1)
-                (append acc (%flatten (car cs) path (+ depth 1) (%restarted? restart children i) now))))))))
+                (append
+                  acc
+                  (%flatten (car cs) path (+ depth 1) (%restarted? restart children i) now))))))))
 
     ;; Every supervisor's events, tagged with its path, newest first.
     (defun %collect-events (rows tree now)
@@ -137,7 +144,16 @@
                  (map*
                    (lambda (e)
                      (list
-                       (cons 'key (string-append path "#" (number->string (car e)) "#" (%str (car (cdr e))) "#" (%str (car (cdr (cdr e))))))
+                       (cons
+                         'key
+                         (string-append
+                           path
+                           "#"
+                           (number->string (car e))
+                           "#"
+                           (%str (car (cdr e)))
+                           "#"
+                           (%str (car (cdr (cdr e))))))
                        (cons 'time-ms (car e))
                        (cons 'ago (/ (- now (car e)) 1000.0))
                        (cons 'supervisor path)
@@ -177,7 +193,11 @@
             (list
               (cons 'root tree)
               (cons 'nodes rows)
-              (cons 'events (sort (lambda (a b) (> (%get a 'time-ms 0) (%get b 'time-ms 0))) (%collect-events rows tree now)))
+              (cons
+                'events
+                (sort
+                  (lambda (a b) (> (%get a 'time-ms 0) (%get b 'time-ms 0)))
+                  (%collect-events rows tree now)))
               (cons 'time-ms now))))))
 
     (defun actor:snapshot-nodes (snapshot) (%get snapshot 'nodes '()))
@@ -236,7 +256,9 @@
             (cons 'label (%get row 'label ""))
             (cons 'value restarts)
             (cons 'format "int")
-            (cons 'group (cond ((not alive) "latent") ((eq? kind 'supervisor) "control") (else "driver")))
+            (cons
+              'group
+              (cond ((not alive) "latent") ((eq? kind 'supervisor) "control") (else "driver")))
             (cons 'note (%note row)))
           (if badge (list (cons 'badge badge)) '())
           (if (%get row 'recently-restarted #f) (list (cons 'mark "intervened")) '()))))
@@ -268,7 +290,11 @@
     ;; (actor:tree-graph snap 'title "Supervision tree")
     (defun actor:tree-graph (snapshot . props)
       (let ((rows (actor:snapshot-nodes snapshot)))
-        (apply chart:dag (map* %graph-node rows) (%graph-edges rows) (append (list 'arrows #t) props))))
+        (apply
+          chart:dag
+          (map* %graph-node rows)
+          (%graph-edges rows)
+          (append (list 'arrows #t) props))))
 
     ;;@doc (actor:process-table snapshot . props)
     ;;@category Actor
@@ -303,7 +329,11 @@
       (apply
         ui:table
         (actor:snapshot-events snapshot)
-        '((ago "Seconds ago" "num") (supervisor "Supervisor") (event "Event") (child "Child") (detail "Detail"))
+        '((ago "Seconds ago" "num")
+          (supervisor "Supervisor")
+          (event "Event")
+          (child "Child")
+          (detail "Detail"))
         (append (list 'key 'key) props)))
 
     ;;@doc (actor:node-details snapshot path)
