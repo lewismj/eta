@@ -3,16 +3,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -27,6 +30,7 @@
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -633,6 +637,136 @@ private:
     NativePipeHandle handle_{kInvalidPipeHandle};
 };
 
+using PipeDeadline = std::optional<std::chrono::steady_clock::time_point>;
+
+PipeDeadline deadline_after(const std::optional<std::int64_t> timeout_ms) {
+    if (!timeout_ms.has_value()) return std::nullopt;
+    return std::chrono::steady_clock::now()
+        + std::chrono::milliseconds((std::min)(*timeout_ms, static_cast<std::int64_t>(0x7fffffff)));
+}
+
+/// Whole milliseconds left, rounded up, so a wait does not end early and spin.
+int milliseconds_until(const std::chrono::steady_clock::time_point deadline) {
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+    return static_cast<int>((std::max)(left.count(), static_cast<decltype(left.count())>(0)));
+}
+
+struct PipeRead {
+    enum class Status {
+        Data,
+        Eof,
+        TimedOut,
+        Failed,
+    };
+    Status status{Status::Eof};
+    std::size_t size{0};
+    std::string error{};
+};
+
+/**
+ * Read what the pipe has, up to @p size bytes, waiting until @p deadline (for
+ * ever without one) for the first byte. Nothing is lost on a timeout. On
+ * Windows the handle must be overlapped (see create_output_pipe).
+ */
+PipeRead read_pipe(
+    const NativePipeHandle handle,
+    std::uint8_t* buffer,
+    const std::size_t size,
+    const PipeDeadline deadline) {
+#ifdef _WIN32
+    ScopedPipeHandle event(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!event.valid()) {
+        return {.status = PipeRead::Status::Failed, .error = win32_error_message(::GetLastError())};
+    }
+    while (true) {
+        OVERLAPPED overlapped{};
+        overlapped.hEvent = event.get();
+        if (!::ReadFile(handle, buffer, static_cast<DWORD>(size), nullptr, &overlapped)) {
+            const DWORD err = ::GetLastError();
+            if (err == ERROR_BROKEN_PIPE) return {.status = PipeRead::Status::Eof};
+            if (err != ERROR_IO_PENDING) {
+                return {.status = PipeRead::Status::Failed, .error = win32_error_message(err)};
+            }
+            const DWORD wait_ms = deadline.has_value()
+                ? static_cast<DWORD>(milliseconds_until(*deadline))
+                : INFINITE;
+            if (::WaitForSingleObject(event.get(), wait_ms) != WAIT_OBJECT_0) {
+                (void)::CancelIoEx(handle, &overlapped);
+            }
+        }
+        /// After a cancel this waits for the read to stop using `buffer`. Bytes
+        /// that arrived just before the cancel are still returned.
+        DWORD count = 0;
+        if (!::GetOverlappedResult(handle, &overlapped, &count, TRUE)) {
+            const DWORD err = ::GetLastError();
+            if (err == ERROR_BROKEN_PIPE) return {.status = PipeRead::Status::Eof};
+            if (err == ERROR_OPERATION_ABORTED) return {.status = PipeRead::Status::TimedOut};
+            return {.status = PipeRead::Status::Failed, .error = win32_error_message(err)};
+        }
+        /// No bytes is a child's empty write, not the end of its output.
+        if (count > 0) return {.status = PipeRead::Status::Data, .size = count};
+    }
+#else
+    while (true) {
+        if (deadline.has_value()) {
+            pollfd waiting{.fd = handle, .events = POLLIN, .revents = 0};
+            const int ready = ::poll(&waiting, 1, milliseconds_until(*deadline));
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready < 0) return {.status = PipeRead::Status::Failed, .error = std::strerror(errno)};
+            if (ready == 0) return {.status = PipeRead::Status::TimedOut};
+        }
+        const ssize_t count = ::read(handle, buffer, size);
+        if (count > 0) {
+            return {.status = PipeRead::Status::Data, .size = static_cast<std::size_t>(count)};
+        }
+        if (count == 0) return {.status = PipeRead::Status::Eof};
+        if (errno == EINTR) continue;
+        return {.status = PipeRead::Status::Failed, .error = std::strerror(errno)};
+    }
+#endif
+}
+
+#ifndef _WIN32
+/**
+ * Writing to a process that has exited raises SIGPIPE, which ends Eta unless
+ * something handles it. While this lives, the write fails with EPIPE instead.
+ */
+class SigpipeBlock {
+public:
+    SigpipeBlock() {
+        sigset_t pending;
+        sigemptyset(&pending);
+        ::sigpending(&pending);
+        already_pending_ = sigismember(&pending, SIGPIPE) == 1;
+        sigemptyset(&sigpipe_);
+        sigaddset(&sigpipe_, SIGPIPE);
+        blocked_ = ::pthread_sigmask(SIG_BLOCK, &sigpipe_, &previous_) == 0;
+    }
+
+    SigpipeBlock(const SigpipeBlock&) = delete;
+    SigpipeBlock& operator=(const SigpipeBlock&) = delete;
+
+    ~SigpipeBlock() {
+        if (!blocked_) return;
+        if (!already_pending_) {
+            sigset_t pending;
+            sigemptyset(&pending);
+            ::sigpending(&pending);
+            int taken = 0;
+            if (sigismember(&pending, SIGPIPE) == 1) (void)::sigwait(&sigpipe_, &taken);
+        }
+        (void)::pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
+    }
+
+private:
+    sigset_t sigpipe_{};
+    sigset_t previous_{};
+    bool already_pending_{false};
+    bool blocked_{false};
+};
+#endif
+
 class NativePipePort final : public BytePort {
 public:
     enum class Direction {
@@ -686,23 +820,39 @@ public:
 
     std::optional<std::uint8_t> read_byte() override {
         if (direction_ != Direction::Input || !open_) return std::nullopt;
-#ifdef _WIN32
-        std::uint8_t byte = 0;
-        DWORD read = 0;
-        if (!::ReadFile(handle_, &byte, 1, &read, nullptr) || read == 0) {
+        if (next_ == buffer_.size() && fill(std::nullopt) != PipeRead::Status::Data) {
             return std::nullopt;
         }
-        return byte;
-#else
-        std::uint8_t byte = 0;
+        return static_cast<std::uint8_t>(buffer_[next_++]);
+    }
+
+    struct LineRead {
+        /// Data: `line` is set. Eof: no more lines. TimedOut: no whole line yet.
+        PipeRead::Status status{PipeRead::Status::Eof};
+        std::string line{};
+    };
+
+    /**
+     * The next line, without its newline and any carriage returns, as
+     * `read-line` gives it. After a timeout the part of a line that has
+     * arrived stays in the buffer for the next read of any kind.
+     */
+    LineRead read_line(const PipeDeadline deadline) {
+        if (direction_ != Direction::Input || !open_) return {};
+        std::size_t searched = next_;
         while (true) {
-            const ssize_t n = ::read(handle_, &byte, 1);
-            if (n == 1) return byte;
-            if (n == 0) return std::nullopt;
-            if (errno == EINTR) continue;
-            return std::nullopt;
+            const auto newline = buffer_.find('\n', searched);
+            if (newline != std::string::npos) return take_line(newline, newline + 1);
+            /// fill() may drop what was already read from the front.
+            const std::size_t unread = buffer_.size() - next_;
+            const auto status = fill(deadline);
+            if (status == PipeRead::Status::TimedOut) return {.status = status};
+            if (status != PipeRead::Status::Data) {
+                if (next_ == buffer_.size()) return {};
+                return take_line(buffer_.size(), buffer_.size());
+            }
+            searched = next_ + unread;
         }
-#endif
     }
 
     std::expected<void, RuntimeError> write_byte(std::uint8_t byte) override {
@@ -734,6 +884,27 @@ public:
     }
 
 private:
+    static constexpr std::size_t kReadChunk = 16u * 1024u;
+
+    /// Add what the pipe has to the buffer, waiting until @p deadline for it.
+    PipeRead::Status fill(const PipeDeadline deadline) {
+        buffer_.erase(0, next_);
+        next_ = 0;
+        std::array<std::uint8_t, kReadChunk> chunk;
+        const auto read = read_pipe(handle_, chunk.data(), chunk.size(), deadline);
+        if (read.status == PipeRead::Status::Data) {
+            buffer_.append(reinterpret_cast<const char*>(chunk.data()), read.size);
+        }
+        return read.status;
+    }
+
+    LineRead take_line(const std::size_t end, const std::size_t next) {
+        LineRead out{.status = PipeRead::Status::Data, .line = buffer_.substr(next_, end - next_)};
+        std::erase(out.line, '\r');
+        next_ = next;
+        return out;
+    }
+
     std::expected<void, RuntimeError> write_raw(const std::uint8_t* data, std::size_t size) {
         if (direction_ != Direction::Output || !open_) {
             return std::unexpected(RuntimeError{
@@ -753,6 +924,7 @@ private:
         }
         return {};
 #else
+        const SigpipeBlock sigpipe_block;
         std::size_t offset = 0;
         while (offset < size) {
             const ssize_t n = ::write(handle_, data + offset, size - offset);
@@ -771,6 +943,9 @@ private:
     NativePipeHandle handle_{kInvalidPipeHandle};
     Direction direction_{Direction::Input};
     bool open_{false};
+    /// Bytes read from the pipe; those before next_ have been consumed.
+    std::string buffer_{};
+    std::size_t next_{0};
 };
 
 struct SpawnResult {
@@ -786,11 +961,62 @@ struct SpawnResult {
 };
 
 #ifdef _WIN32
+/**
+ * A pipe for a child's output. CreatePipe's handles cannot be read with a
+ * time limit, so this is a named pipe whose reading end is overlapped. The
+ * name is used once, by this process: only the child's end, opened here, can
+ * connect.
+ */
+std::expected<void, RuntimeError> create_output_pipe(
+    ScopedPipeHandle& parent_end,
+    ScopedPipeHandle& child_end,
+    const char* who) {
+    static std::atomic<std::uint64_t> next_pipe{0};
+    const std::wstring name = L"\\\\.\\pipe\\eta-process-"
+        + std::to_wstring(::GetCurrentProcessId()) + L"-"
+        + std::to_wstring(::GetTickCount64()) + L"-"
+        + std::to_wstring(next_pipe.fetch_add(1, std::memory_order_relaxed));
+
+    constexpr DWORD kPipeBuffer = 64u * 1024u;
+    const HANDLE read_end = ::CreateNamedPipeW(
+        name.c_str(),
+        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1,
+        kPipeBuffer,
+        kPipeBuffer,
+        0,
+        nullptr);
+    if (read_end == INVALID_HANDLE_VALUE) {
+        return prefixed_error(kSpawnFailedPrefix, std::string(who) + ": CreateNamedPipe failed");
+    }
+    parent_end.reset(read_end);
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    const HANDLE write_end = ::CreateFileW(
+        name.c_str(),
+        GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+        0,
+        &sa,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (write_end == INVALID_HANDLE_VALUE) {
+        return prefixed_error(kSpawnFailedPrefix, std::string(who) + ": failed to open pipe");
+    }
+    child_end.reset(write_end);
+    return {};
+}
+
 std::expected<void, RuntimeError> create_pipe_pair(
     ScopedPipeHandle& parent_end,
     ScopedPipeHandle& child_end,
     bool parent_reads,
     const char* who) {
+    if (parent_reads) return create_output_pipe(parent_end, child_end, who);
+
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = nullptr;
@@ -802,13 +1028,8 @@ std::expected<void, RuntimeError> create_pipe_pair(
         return prefixed_error(kSpawnFailedPrefix, std::string(who) + ": CreatePipe failed");
     }
 
-    if (parent_reads) {
-        parent_end.reset(read_end);
-        child_end.reset(write_end);
-    } else {
-        parent_end.reset(write_end);
-        child_end.reset(read_end);
-    }
+    parent_end.reset(write_end);
+    child_end.reset(read_end);
 
     if (!::SetHandleInformation(parent_end.get(), HANDLE_FLAG_INHERIT, 0)) {
         return prefixed_error(kSpawnFailedPrefix, std::string(who) + ": SetHandleInformation failed");
@@ -854,13 +1075,36 @@ std::expected<ScopedPipeHandle, RuntimeError> open_null_handle(const DWORD acces
     return ScopedPipeHandle(handle);
 }
 #else
+/// Close-on-exec, so that no other child inherits it: a child holding another
+/// one's pipe hides its end-of-file. (dup2 gives the child its own copy.)
+/// Above stdio, so that the child's dup2 calls cannot overwrite it.
+int above_stdio(const int fd) {
+    if (fd < 0 || fd > STDERR_FILENO) return fd;
+    const int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    ::close(fd);
+    return moved;
+}
+
+bool open_cloexec_pipe(int (&fds)[2]) {
+#ifdef __linux__
+    if (::pipe2(fds, O_CLOEXEC) != 0) return false;
+#else
+    if (::pipe(fds) != 0) return false;
+    for (const int fd : fds) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+    for (int& fd : fds) fd = above_stdio(fd);
+    if (fds[0] >= 0 && fds[1] >= 0) return true;
+    for (int& fd : fds) close_pipe_handle(fd);
+    return false;
+}
+
 std::expected<void, RuntimeError> create_pipe_pair(
     ScopedPipeHandle& parent_end,
     ScopedPipeHandle& child_end,
     bool parent_reads,
     const char* who) {
     int fds[2] = {-1, -1};
-    if (::pipe(fds) != 0) {
+    if (!open_cloexec_pipe(fds)) {
         return prefixed_error(kSpawnFailedPrefix, std::string(who) + ": pipe() failed");
     }
     if (parent_reads) {
@@ -874,7 +1118,7 @@ std::expected<void, RuntimeError> create_pipe_pair(
 }
 
 std::expected<ScopedPipeHandle, RuntimeError> open_null_handle(const int flags, const char* who) {
-    const int fd = ::open("/dev/null", flags);
+    const int fd = above_stdio(::open("/dev/null", flags | O_CLOEXEC));
     if (fd < 0) {
         return prefixed_error(kSpawnFailedPrefix, std::string(who) + ": failed to open /dev/null");
     }
@@ -965,12 +1209,43 @@ std::expected<SpawnResult, RuntimeError> spawn_child_process(
     std::vector<wchar_t> cmdline_buf(cmdline.begin(), cmdline.end());
     cmdline_buf.push_back(L'\0');
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = child_stdin_handle.get();
-    si.hStdOutput = child_stdout_handle.get();
-    si.hStdError = child_stderr_handle.get();
+    /**
+     * The child inherits these three handles only. With bInheritHandles alone
+     * it would get every inheritable handle in the process, such as the pipes
+     * of another child being started at the same time, whose end-of-file
+     * would then not arrive until this child exits too.
+     */
+    std::array<HANDLE, 3> inherited{
+        child_stdin_handle.get(), child_stdout_handle.get(), child_stderr_handle.get()};
+    SIZE_T attributes_size = 0;
+    (void)::InitializeProcThreadAttributeList(nullptr, 1, 0, &attributes_size);
+    std::vector<std::uint8_t> attributes_storage(attributes_size);
+    auto* attributes =
+        reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes_storage.data());
+    if (!::InitializeProcThreadAttributeList(attributes, 1, 0, &attributes_size)) {
+        return prefixed_error(kSpawnFailedPrefix, win32_error_message(::GetLastError()));
+    }
+    const std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>,
+                          decltype(&::DeleteProcThreadAttributeList)>
+        attributes_guard(attributes, &::DeleteProcThreadAttributeList);
+    if (!::UpdateProcThreadAttribute(
+            attributes,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherited.data(),
+            sizeof(inherited),
+            nullptr,
+            nullptr)) {
+        return prefixed_error(kSpawnFailedPrefix, win32_error_message(::GetLastError()));
+    }
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = inherited[0];
+    si.StartupInfo.hStdOutput = inherited[1];
+    si.StartupInfo.hStdError = inherited[2];
+    si.lpAttributeList = attributes;
 
     PROCESS_INFORMATION pi{};
     const BOOL created = ::CreateProcessW(
@@ -979,10 +1254,10 @@ std::expected<SpawnResult, RuntimeError> spawn_child_process(
         nullptr,
         nullptr,
         TRUE,
-        CREATE_UNICODE_ENVIRONMENT,
+        CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
         env_ptr,
         cwd_ptr,
-        &si,
+        &si.StartupInfo,
         &pi);
     if (!created) {
         const DWORD err = ::GetLastError();
@@ -1033,16 +1308,11 @@ std::expected<SpawnResult, RuntimeError> spawn_child_process(
     }
 
     int err_pipe[2] = {-1, -1};
-    if (::pipe(err_pipe) != 0) {
+    if (!open_cloexec_pipe(err_pipe)) {
         return prefixed_error(kSpawnFailedPrefix, "failed to create spawn error pipe");
     }
     ScopedPipeHandle err_read(err_pipe[0]);
     ScopedPipeHandle err_write(err_pipe[1]);
-
-    const int cloexec_flags = ::fcntl(err_write.get(), F_GETFD);
-    if (cloexec_flags >= 0) {
-        ::fcntl(err_write.get(), F_SETFD, cloexec_flags | FD_CLOEXEC);
-    }
 
     const auto env_storage = build_posix_environment(options);
     const std::string env_path = lookup_env_path(env_storage);
@@ -1410,42 +1680,16 @@ std::expected<void, RuntimeError> read_pipe_to_buffer(
     if (!scoped.valid()) return {};
 
     std::array<std::uint8_t, 4096> buffer{};
-
-#ifdef _WIN32
     while (true) {
-        DWORD bytes_read = 0;
-        const BOOL ok = ::ReadFile(
-            scoped.get(),
-            buffer.data(),
-            static_cast<DWORD>(buffer.size()),
-            &bytes_read,
-            nullptr);
-        if (ok) {
-            if (bytes_read == 0) break;
-            out.insert(out.end(), buffer.data(), buffer.data() + bytes_read);
-            continue;
+        const auto read = read_pipe(scoped.get(), buffer.data(), buffer.size(), std::nullopt);
+        if (read.status == PipeRead::Status::Failed) {
+            return prefixed_error(
+                kWaitFailedPrefix,
+                std::string("failed to read ") + stream_name + ": " + read.error);
         }
-
-        const DWORD err = ::GetLastError();
-        if (err == ERROR_BROKEN_PIPE) break;
-        return prefixed_error(
-            kWaitFailedPrefix,
-            std::string("failed to read ") + stream_name + ": " + win32_error_message(err));
+        if (read.status != PipeRead::Status::Data) break;
+        out.insert(out.end(), buffer.data(), buffer.data() + read.size);
     }
-#else
-    while (true) {
-        const ssize_t n = ::read(scoped.get(), buffer.data(), buffer.size());
-        if (n > 0) {
-            out.insert(out.end(), buffer.data(), buffer.data() + static_cast<std::size_t>(n));
-            continue;
-        }
-        if (n == 0) break;
-        if (errno == EINTR) continue;
-        return prefixed_error(
-            kWaitFailedPrefix,
-            std::string("failed to read ") + stream_name + ": " + std::strerror(errno));
-    }
-#endif
 
     return {};
 }
@@ -1477,6 +1721,7 @@ std::expected<void, RuntimeError> write_pipe_from_buffer(
         offset += written;
     }
 #else
+    const SigpipeBlock sigpipe_block;
     while (offset < data.size()) {
         const ssize_t n = ::write(scoped.get(), data.data() + offset, data.size() - offset);
         if (n > 0) {
@@ -1857,6 +2102,46 @@ void register_process_primitives(BuiltinEnvironment& env,
         auto process_obj = require_process_handle_object(heap, args[0], "%process-stderr-port");
         if (!process_obj) return std::unexpected(process_obj.error());
         return ((*process_obj)->handle->stderr_port == Nil) ? False : (*process_obj)->handle->stderr_port;
+    });
+
+    env.register_builtin("%process-read-line", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto& intern_table = rt.intern_table();
+        if (args.size() > 2) {
+            return invalid_arity("%process-read-line: expected handle-or-port [timeout-ms]");
+        }
+
+        /// A handle means its stdout; stderr is read through its port.
+        LispVal source = args[0];
+        if (ops::is_boxed(source) && ops::tag(source) == Tag::HeapObject) {
+            if (auto* obj = heap.try_get_as<ObjectKind::ProcessHandle, types::ProcessHandleObject>(
+                    ops::payload(source)); obj && obj->handle) {
+                source = obj->handle->stdout_port;
+            }
+        }
+        std::shared_ptr<NativePipePort> port;
+        if (ops::is_boxed(source) && ops::tag(source) == Tag::HeapObject) {
+            if (auto* obj = heap.try_get_as<ObjectKind::Port, types::PortObject>(ops::payload(source))) {
+                port = std::dynamic_pointer_cast<NativePipePort>(obj->port);
+            }
+        }
+        if (!port || !port->is_input()) {
+            return type_error(
+                "%process-read-line: expected a process with piped stdout, or a process output port");
+        }
+
+        std::optional<std::int64_t> timeout_ms;
+        if (args.size() == 2) {
+            auto parsed_timeout = require_non_negative_int(heap, args[1], "%process-read-line", "timeout-ms");
+            if (!parsed_timeout) return std::unexpected(parsed_timeout.error());
+            timeout_ms = *parsed_timeout;
+        }
+
+        const auto read = port->read_line(deadline_after(timeout_ms));
+        if (read.status == PipeRead::Status::TimedOut) return make_symbol(intern_table, "timeout");
+        if (read.status != PipeRead::Status::Data) return False;
+        return make_string(heap, intern_table, decode_utf8_lossy(std::span(
+            reinterpret_cast<const std::uint8_t*>(read.line.data()), read.line.size())));
     });
 }
 

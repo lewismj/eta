@@ -4,6 +4,32 @@
 
 ---
 
+## 0.4.3 (unreleased)
+
+### Added
+
+- `process:read-line` reads a line from a spawned process with an optional
+  timeout, so a process that hangs no longer blocks its actor for ever.
+
+### Changed
+
+- Output from spawned processes is read in blocks instead of one byte at a
+  time.
+- A network socket that an actor leaves open closes when the actor exits. It
+  used to stay open until the program ended.
+
+### Fixed
+
+- **A finished actor kept its memory until the program exited.** Its heap,
+  VM and unread messages are now freed when it exits.
+- A spawned process could hold another one's pipes open, so the end of a
+  crashed process's output, or of its input, was not seen until the other
+  process exited too. Each process now gets only its own pipes.
+- On Linux and macOS, writing to a process that had exited ended Eta. It is
+  now an error that can be caught.
+
+---
+
 ## 0.4.2 (2026-12-16)
 
 ### Fixed

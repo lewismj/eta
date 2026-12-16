@@ -13,6 +13,7 @@
     process:stdin-port
     process:stdout-port
     process:stderr-port
+    process:read-line
     process:run-string)
   (begin
 
@@ -34,6 +35,18 @@
     (define process:stdin-port %process-stdin-port)
     (define process:stdout-port %process-stdout-port)
     (define process:stderr-port %process-stderr-port)
+
+    ;;@doc (process:read-line handle-or-port [timeout-ms])
+    ;;@category Process
+    ;;@module std.process
+    ;; The next line of a spawned process's stdout (or of the given stdout or
+    ;; stderr port), without its line ending. #f at the end of the output, and
+    ;; the symbol `timeout` when no whole line arrives within timeout-ms; the
+    ;; part that did arrive is kept for the next read. Waits for ever without
+    ;; a timeout.
+    ;;@example
+    ;; (process:read-line handle 5000)
+    (define process:read-line %process-read-line)
 
     ;;@doc (process:run-string program args . rest)
     ;;@category Process

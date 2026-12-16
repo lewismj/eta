@@ -23,6 +23,7 @@ namespace eta::runtime {
  *   - %process-stdin-port
  *   - %process-stdout-port
  *   - %process-stderr-port
+ *   - %process-read-line
  */
 void register_process_primitives(BuiltinEnvironment& env,
                                  memory::heap::Heap& heap,

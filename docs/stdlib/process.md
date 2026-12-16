@@ -35,4 +35,5 @@ Common options: `'stdin`, `'stdout`, `'stderr`, `'env`, `'cwd`.
 | `(process:stdin-port handle)` | Writable port to child stdin. |
 | `(process:stdout-port handle)` | Readable port from child stdout. |
 | `(process:stderr-port handle)` | Readable port from child stderr. |
+| `(process:read-line handle-or-port [timeout-ms])` | Next line of output; `#f` at the end, `'timeout` if none arrives in time. |
 

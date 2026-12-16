@@ -133,6 +133,42 @@
         (process:cmd "cmd" '("/c" "echo %ETA_PROCESS_STDLIB%"))
         (process:cmd "/bin/sh" '("-c" "printf '%s' \"$ETA_PROCESS_STDLIB\""))))
 
+    ;;@doc (process:silent-cmd)
+    ;;@category Tests
+    ;;@module process.tests
+    ;; A process that writes no whole line for about ten seconds. Not run
+    ;; through a shell, so that killing it leaves no child holding its pipes.
+    ;;@example
+    ;; (process:silent-cmd)
+    (defun process:silent-cmd ()
+      (if (process:windows?)
+        (process:cmd "waitfor" '("/t" "10" "EtaProcessTestNeverSent"))
+        (process:cmd "sleep" '("10"))))
+
+    ;;@doc (process:half-line-cmd)
+    ;;@category Tests
+    ;;@module process.tests
+    ;; Writes "half", waits two seconds, then ends the line with "done".
+    ;;@example
+    ;; (process:half-line-cmd)
+    (defun process:half-line-cmd ()
+      (if (process:windows?)
+        (process:cmd "cmd" '("/c" "<nul set /p =half& ping -n 3 127.0.0.1 >nul& echo done"))
+        (process:cmd "/bin/sh" '("-c" "printf half; sleep 2; echo done"))))
+
+    ;;@doc (process:many-lines-cmd)
+    ;;@category Tests
+    ;;@module process.tests
+    ;; Writes the lines "line 1" to "line 5000".
+    ;;@example
+    ;; (process:many-lines-cmd)
+    (defun process:many-lines-cmd ()
+      (if (process:windows?)
+        (process:cmd "cmd" '("/c" "for /L %i in (1,1,5000) do @echo line %i"))
+        (process:cmd
+          "/bin/sh"
+          '("-c" "i=1; while [ $i -le 5000 ]; do echo line $i; i=$((i+1)); done"))))
+
     (define suite
       (make-group
         "std.process"
@@ -177,6 +213,56 @@
                 (close-port (process:stdin-port h))
                 (process:kill h)
                 (assert-true (number? (process:wait h 3000))))))
+          (make-test
+            "process:read-line times out on a silent process, which can then be killed"
+            (lambda ()
+              (let* ((cmd (process:silent-cmd))
+                     (h (process:spawn (process:program cmd) (process:args cmd))))
+                (assert-equal 'timeout (process:read-line h 200))
+                (assert-true (process:alive? h))
+                (process:kill h)
+                (assert-equal #f (process:read-line h 5000))
+                (assert-true (number? (process:wait h 3000))))))
+          (make-test
+            "process:read-line keeps half a line after a timeout"
+            (lambda ()
+              (let* ((cmd (process:half-line-cmd))
+                     (h (process:spawn (process:program cmd) (process:args cmd))))
+                (assert-equal 'timeout (process:read-line h 500))
+                (let ((line (process:read-line h 10000)))
+                  (assert-true (string? line))
+                  (assert-true (process:test-contains? line "half"))
+                  (assert-true (process:test-contains? line "done")))
+                (assert-equal #f (process:read-line h 5000))
+                (assert-equal 0 (process:wait h 3000)))))
+          (make-test
+            "process:read-line reads every line of a long output in order"
+            (lambda ()
+              (let* ((cmd (process:many-lines-cmd))
+                     (h (process:spawn (process:program cmd) (process:args cmd)))
+                     (read-all
+                       (lambda ()
+                         (let
+                           loop
+                           ((n 0))
+                           (let ((line (process:read-line h 20000)))
+                             (cond ((not line) n)
+                               ((equal? line (string-append "line " (number->string (+ n 1))))
+                                (loop (+ n 1)))
+                               (else (list 'unexpected n line))))))))
+                (assert-equal 5000 (read-all)))))
+          (make-test
+            "writing to a process that has exited is an error, not the end of Eta"
+            (lambda ()
+              (let* ((cmd (process:echo-cmd))
+                     (h (process:spawn (process:program cmd) (process:args cmd))))
+                (assert-true (number? (process:wait h 5000)))
+                (let ((r
+                        (catch
+                          'runtime.error
+                          (begin (display "still there?" (process:stdin-port h)) 'written))))
+                  (assert-true (pair? r))
+                  (assert-equal 'runtime-error (car r))))))
           (make-test
             "process:wait returns #f on timeout"
             (lambda ()

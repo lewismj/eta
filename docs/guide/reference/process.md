@@ -62,6 +62,7 @@ Arguments are passed as a list of strings with no shell interpolation.
 | `process:stdin-port` | `(handle) -> port or #f` | Writable child stdin pipe when configured. |
 | `process:stdout-port` | `(handle) -> port or #f` | Readable child stdout pipe when configured. |
 | `process:stderr-port` | `(handle) -> port or #f` | Readable child stderr pipe when configured. |
+| `process:read-line` | `(handle-or-port [timeout-ms]) -> string, #f or 'timeout` | Next line of stdout, or of the given output port. `#f` at the end of the output. |
 
 ---
 
@@ -91,6 +92,20 @@ Arguments are passed as a list of strings with no shell interpolation.
                '((timeout-ms . 250))))
 ```
 
+### Talk to a process that may hang
+
+```scheme
+(let ((h (process:spawn "engine" '())))
+  (write-string "uci\n" (process:stdin-port h))
+  (let ((line (process:read-line h 5000)))
+    (cond ((eq? line 'timeout) (process:kill h))   ;; nothing for 5 s
+          ((not line) (process:wait h))            ;; it exited
+          (else (println line)))))
+```
+
+A line that had only partly arrived at the timeout is not lost: the next read
+returns all of it.
+
 ### Pipe two spawned processes
 
 ```scheme
@@ -116,5 +131,7 @@ Operational failures raise runtime errors with stable prefixes:
 ## Notes
 
 - Process handles are GC-tracked heap objects and keep stdio ports alive.
+- A process handle cannot be sent to another actor, so the actor that reads
+  from a process should use `process:read-line` with a timeout.
 - Captured text output uses UTF-8 decoding with replacement for malformed input.
 - `std.process` is opt-in and is not re-exported by `std.prelude`.

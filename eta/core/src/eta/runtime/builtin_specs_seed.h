@@ -492,6 +492,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%process-stdin-port",   1, false);
     r("%process-stdout-port",  1, false);
     r("%process-stderr-port",  1, false);
+    r("%process-read-line",    1, true);
 
     /**
      * time_primitives.h  (must match registration order exactly)

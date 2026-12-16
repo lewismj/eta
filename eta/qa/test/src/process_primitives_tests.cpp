@@ -21,6 +21,13 @@
 #include <eta/runtime/types/types.h>
 #include <eta/runtime/vm/vm.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 using namespace eta::runtime;
 using namespace eta::runtime::error;
 using namespace eta::runtime::memory::factory;
@@ -289,6 +296,7 @@ BOOST_AUTO_TEST_CASE(registers_expected_builtins) {
              "%process-stdin-port",
              "%process-stdout-port",
              "%process-stderr-port",
+             "%process-read-line",
          }) {
         BOOST_TEST(env.lookup(name).has_value());
     }
@@ -463,5 +471,73 @@ BOOST_AUTO_TEST_CASE(process_run_respects_cwd_and_env_options) {
     std::error_code ec;
     fs::remove_all(temp_dir, ec);
 }
+
+/**
+ * A process started later must not hold an earlier one's pipes: its stdin
+ * would never end, nor would a crashed process's output.
+ */
+BOOST_AUTO_TEST_CASE(a_later_process_does_not_hold_an_earlier_ones_stdin_open) {
+    const auto cat = run_cat_command();
+    const LispVal cat_program = make_str(heap, intern_table, cat.program);
+    const LispVal cat_args = make_string_list(heap, intern_table, cat.args);
+    auto reader = call_builtin(env, "%process-spawn", {cat_program, cat_args});
+    BOOST_REQUIRE(reader.has_value());
+
+#ifdef _WIN32
+    const LispVal later_program = make_str(heap, intern_table, "waitfor");
+    const LispVal later_args = make_string_list(
+        heap, intern_table, {"/t", "20", "EtaProcessTestNeverSent2"});
+#else
+    const LispVal later_program = make_str(heap, intern_table, "sleep");
+    const LispVal later_args = make_string_list(heap, intern_table, {"20"});
+#endif
+    auto later = call_builtin(env, "%process-spawn", {later_program, later_args});
+    BOOST_REQUIRE(later.has_value());
+
+    auto stdin_port = call_builtin(env, "%process-stdin-port", {*reader});
+    BOOST_REQUIRE(stdin_port.has_value());
+    BOOST_REQUIRE(call_builtin(env, "close-port", {*stdin_port}).has_value());
+
+    auto waited = call_builtin(env, "%process-wait", {*reader, make_int(5000)});
+    BOOST_REQUIRE(waited.has_value());
+    BOOST_TEST(*waited != False);
+
+    (void)call_builtin(env, "%process-kill", {*reader});
+    (void)call_builtin(env, "%process-kill", {*later});
+    (void)call_builtin(env, "%process-wait", {*later, make_int(3000)});
+}
+
+#ifdef _WIN32
+/**
+ * Stands in for two processes being started at the same moment: the pipe
+ * here is inheritable, as the first one's is while the second starts.
+ */
+BOOST_AUTO_TEST_CASE(a_process_inherits_only_its_own_handles) {
+    SECURITY_ATTRIBUTES inheritable{};
+    inheritable.nLength = sizeof(inheritable);
+    inheritable.bInheritHandle = TRUE;
+    HANDLE read_end = nullptr;
+    HANDLE write_end = nullptr;
+    BOOST_REQUIRE(::CreatePipe(&read_end, &write_end, &inheritable, 0));
+
+    const LispVal program = make_str(heap, intern_table, "waitfor");
+    const LispVal args = make_string_list(
+        heap, intern_table, {"/t", "20", "EtaProcessTestNeverSent3"});
+    auto child = call_builtin(env, "%process-spawn", {program, args});
+    ::CloseHandle(write_end);
+    BOOST_REQUIRE(child.has_value());
+
+    /// With our copy closed the pipe is broken, unless the child has one too.
+    DWORD available = 0;
+    const BOOL open = ::PeekNamedPipe(read_end, nullptr, 0, nullptr, &available, nullptr);
+    const DWORD error = open ? ERROR_SUCCESS : ::GetLastError();
+    ::CloseHandle(read_end);
+    BOOST_TEST(!open);
+    BOOST_TEST(error == static_cast<DWORD>(ERROR_BROKEN_PIPE));
+
+    (void)call_builtin(env, "%process-kill", {*child});
+    (void)call_builtin(env, "%process-wait", {*child, make_int(3000)});
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
