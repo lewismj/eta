@@ -4,9 +4,8 @@
 # Called by eta/CMakeLists.txt to fetch the required nng dependency.
 # Downloads nng from GitHub and makes the `nng` target available.
 #
-# On Windows/MSVC nng is built as a SHARED library (DLL) to avoid
-# persistent __declspec(dllimport) / static-lib linker mismatches.
-# On Linux/macOS it stays static (no issues there).
+# nng is a SHARED library on every platform. The host and each native sidecar
+# use it, and a socket opened through one copy of nng is unknown to another.
 # ──────────────────────────────────────────────────────────────────────────
 
 include(FetchContent)
@@ -39,24 +38,13 @@ FetchContent_Declare(
 set(NNG_TESTS OFF CACHE BOOL "" FORCE)
 set(NNG_TOOLS OFF CACHE BOOL "" FORCE)
 
-# On Windows, build nng as a shared library (DLL) so the default
-# __declspec(dllimport) decorations in nng.h match the import library.
 # Save/restore BUILD_SHARED_LIBS so we don't affect other FetchContent targets.
-if(WIN32)
-    set(_eta_old_BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS}")
-    set(BUILD_SHARED_LIBS ON)
-endif()
+set(_eta_old_BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS}")
+set(BUILD_SHARED_LIBS ON)
 
 FetchContent_MakeAvailable(nng)
 
-if(WIN32)
-    set(BUILD_SHARED_LIBS "${_eta_old_BUILD_SHARED_LIBS}")
-endif()
-
-# Linux/macOS sidecar modules link static nng; require PIC objects.
-if(NOT WIN32 AND TARGET nng)
-    set_target_properties(nng PROPERTIES POSITION_INDEPENDENT_CODE ON)
-endif()
+set(BUILD_SHARED_LIBS "${_eta_old_BUILD_SHARED_LIBS}")
 
 if(MSVC AND TARGET nng)
     # nng triggers C4022 in win_tcpconn.c on CancelIoEx calls.

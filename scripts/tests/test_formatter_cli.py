@@ -161,7 +161,7 @@ class FormatterCli(unittest.TestCase):
         isolated = self.directory / "isolated-bin"
         isolated.mkdir()
         binary = isolated / BINARY.name
-        shutil.copyfile(BINARY, binary)
+        shutil.copy(BINARY, binary)  # copy, not copyfile: keeps the executable bit
         for dependency in BINARY.parent.glob("*.dll"):
             shutil.copyfile(dependency, isolated / dependency.name)
         environment = dict(os.environ)

@@ -20,6 +20,9 @@
   skipped without an error.
 - **A module-level call such as `((make-handler) x)` never ran.** Any form
   directly in a `module` that did not start with a symbol was dropped.
+- On Linux, a spawned actor that called a builtin crashed. Native sidecars
+  there ran on the host's copy of the runtime; they now have their own, as on
+  Windows and macOS.
 - `clp:<=` and `clp:>=` were checked only when posted, so a solution could
   break them. They now hold for as long as the variables live.
 - Unifying two unbound variables lost the first one's CLP and `dif`

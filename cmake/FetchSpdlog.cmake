@@ -16,16 +16,9 @@ set(SPDLOG_BUILD_EXAMPLE_HO OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_BENCH OFF CACHE BOOL "" FORCE)
 set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
 set(SPDLOG_FMT_EXTERNAL OFF CACHE BOOL "" FORCE)
-# Linux/macOS sidecar modules link static spdlog; build with PIC so the archive
-# can be linked into shared objects.
-if(NOT WIN32)
-    set(SPDLOG_BUILD_PIC ON CACHE BOOL "" FORCE)
-endif()
-
-# On Windows, build shared so the runtime DLL can be copied/installed beside executables.
-if(WIN32)
-    set(SPDLOG_BUILD_SHARED ON CACHE BOOL "" FORCE)
-endif()
+# Shared on every platform, like nng: the host and the sidecars then use one
+# spdlog, with one registry of loggers.
+set(SPDLOG_BUILD_SHARED ON CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     spdlog
@@ -36,10 +29,6 @@ FetchContent_Declare(
 )
 
 FetchContent_MakeAvailable(spdlog)
-
-# Ensure spdlog's static library is compiled with -fPIC so it can be linked
-# into shared libraries (e.g. native sidecar .so targets).
-set_target_properties(spdlog PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(NOT TARGET spdlog::spdlog)
     message(FATAL_ERROR "spdlog fetch failed: spdlog::spdlog target missing")

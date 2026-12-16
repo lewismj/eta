@@ -126,7 +126,17 @@ else
     ls "${lib_dir}/"libzmq.*"${libext}"* >/dev/null 2>&1 || missing_jupyter_libs+=("libzmq.${libext}")
 fi
 
+# The executables and the stdlib sidecars share these.
+missing_runtime_libs=()
+for lib in libnng libspdlog; do
+    ls "${lib_dir}/${lib}."*"${libext}"* >/dev/null 2>&1 || missing_runtime_libs+=("${lib}.${libext}")
+done
+
 ok=1
+if [ ${#missing_runtime_libs[@]} -gt 0 ]; then
+    ok=0
+    echo "[FAIL] Missing runtime libraries in ${lib_dir}: ${missing_runtime_libs[*]}" >&2
+fi
 if [ ${#missing_bins[@]} -gt 0 ]; then
     ok=0
     echo "[FAIL] Missing executables: ${missing_bins[*]}" >&2

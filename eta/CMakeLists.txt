@@ -119,8 +119,8 @@ if(NOT TARGET Eigen3::Eigen)
 endif()
 
 # ── Utility: copy nng DLL next to a target (Windows only) ────────────
-# On Windows, nng is built as a shared library; the DLL must sit beside
-# each executable.  On Linux/macOS nng is static — this is a no-op.
+# nng is a shared library; on Windows the DLL must sit beside each
+# executable.  On Linux/macOS the RPATH finds it, so this is a no-op.
 # Usage: eta_copy_nng_dlls(<target>)
 function(eta_copy_nng_dlls target)
     if(WIN32 AND TARGET nng)
@@ -191,14 +191,17 @@ function(eta_link_sidecar_builtin_runtime target)
             /wd4267
         )
     endif()
+endfunction()
 
-    # Linux sidecars are dlopen'd MODULE libraries that resolve eta_core
-    # references from the host process; executable hosts must export symbols.
+# A sidecar has its own copy of eta_core on every platform and reaches the host
+# only through the native API (eta/native/sdk.h), as packages built with the SDK
+# do. So no executable may export eta_core's symbols (-rdynamic): on Linux they
+# would replace the sidecar's copy.
+function(eta_link_sidecar_core target)
+    target_link_libraries(${target} PRIVATE eta_core)
     if(UNIX AND NOT APPLE)
-        get_target_property(_eta_target_type ${target} TYPE)
-        if(_eta_target_type STREQUAL "EXECUTABLE")
-            target_link_options(${target} PRIVATE -rdynamic)
-        endif()
+        # An undefined symbol is a link error, as it is on Windows and macOS.
+        target_link_options(${target} PRIVATE -Wl,-z,defs)
     endif()
 endfunction()
 
@@ -258,12 +261,12 @@ function(eta_add_stdlib_native_sidecar target_name output_name package_dir)
         ${ETA_CORE_DIR}/src
         ${Boost_INCLUDE_DIRS}
     )
-    if(WIN32 OR APPLE)
-        target_link_libraries(${target_name} PRIVATE eta_core)
-    else()
-        target_link_options(${target_name} PRIVATE
-            -Wl,--allow-shlib-undefined
-        )
+    eta_link_sidecar_core(${target_name})
+    if(UNIX AND NOT APPLE)
+        # Installed as built, from stdlib/native/<pkg>/native/<platform>/:
+        # find nng and spdlog in the bundle's lib/.
+        set_target_properties(${target_name} PROPERTIES
+            BUILD_RPATH "$ORIGIN/../../../../../lib")
     endif()
     eta_link_sidecar_builtin_runtime(${target_name})
     target_compile_definitions(${target_name} PRIVATE
@@ -330,7 +333,12 @@ endif()
 # JS-related runs at run time).
 set(ETA_UI_FRONTEND_DIR "${ETA_LAYOUT_ROOT_DIR}/tools/ui/frontend")
 block()
-    find_program(ETA_NPM_EXECUTABLE NAMES npm.cmd npm)
+    # npm.cmd only on Windows: under WSL it would find the Windows one on PATH.
+    if(WIN32)
+        find_program(ETA_NPM_EXECUTABLE NAMES npm.cmd npm)
+    else()
+        find_program(ETA_NPM_EXECUTABLE NAMES npm)
+    endif()
     if(NOT ETA_NPM_EXECUTABLE)
         message(FATAL_ERROR "npm not found: the std.ui front end is part of the release "
                             "and needs Node.js and npm to build. Install Node.js.")
@@ -493,12 +501,12 @@ if(EXISTS "${ETA_STDLIB_NATIVE_DIR}")
         DESTINATION "stdlib/native")
 endif()
 
-# Install nng DLL on Windows
-if(WIN32 AND TARGET nng)
-    install(FILES $<TARGET_FILE:nng> DESTINATION bin)
-endif()
-
+# Install the nng and spdlog shared libraries.
 eta_spdlog_target(_eta_install_spdlog_target)
-if(WIN32 AND _eta_install_spdlog_target)
-    install(FILES $<TARGET_FILE:${_eta_install_spdlog_target}> DESTINATION bin)
-endif()
+foreach(_lib IN ITEMS nng ${_eta_install_spdlog_target})
+    if(WIN32)
+        install(FILES $<TARGET_FILE:${_lib}> DESTINATION bin)
+    else()
+        install(FILES $<TARGET_FILE:${_lib}> $<TARGET_SONAME_FILE:${_lib}> DESTINATION lib)
+    endif()
+endforeach()
