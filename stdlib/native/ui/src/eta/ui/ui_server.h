@@ -28,6 +28,12 @@
  * (relative to the start of the frame), letting the browser view them as
  * Float64Array without copying.
  *
+ * Two ways to serve:
+ *   - shared (ui:run): one inbox, and every frame goes to every client.
+ *   - sessions (ui:serve): each browser tab sends a random key (`&s=<32 hex>`)
+ *     and gets a session with its own events and its own page. The key finds
+ *     the session again after a reload. An actor owns each session.
+ *
  * The server is a process-wide singleton that is deliberately never
  * destroyed: NNG callbacks may still be running during static destruction.
  */
@@ -57,6 +63,8 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace eta::ui {
@@ -316,6 +324,43 @@ inline bool is_shell_safe_url(std::string_view url) {
     return !url.empty();
 }
 
+/// The value of `name` in the query of `uri`, or an empty view.
+inline std::string_view query_value(std::string_view uri, std::string_view name) {
+    const auto q = uri.find('?');
+    if (q == std::string_view::npos) return {};
+    uri.remove_prefix(q + 1);
+    while (!uri.empty()) {
+        const auto amp = uri.find('&');
+        const auto part = uri.substr(0, amp);
+        if (part.size() > name.size() && part.starts_with(name) && part[name.size()] == '=') {
+            return part.substr(name.size() + 1);
+        }
+        if (amp == std::string_view::npos) break;
+        uri.remove_prefix(amp + 1);
+    }
+    return {};
+}
+
+/// A session key as the front end makes it: 32 lower-case hex digits.
+inline bool is_session_key(std::string_view key) {
+    return key.size() == 32 && std::ranges::all_of(key, [](const char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+/// An HTTP header name: letters, digits and '-'.
+inline bool is_header_name(std::string_view name) {
+    return !name.empty() && name.size() <= 64 && std::ranges::all_of(name, [](const char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+    });
+}
+
+/// A message frame without buffers: {"type": type, "message": message}.
+inline Frame make_notice(std::string_view type, std::string_view message) {
+    return make_frame("{\"buffers\":[],\"body\":{\"type\":" + json_quote(type)
+                      + ",\"message\":" + json_quote(message) + "}}", std::string{});
+}
+
 /// Open `url` with the platform's default browser. Returns false if the
 /// launcher command could not be run.
 inline bool open_in_browser(const std::string& url) {
@@ -393,8 +438,54 @@ inline WindowHooks& window_hooks() {
 // UiServer
 // ---------------------------------------------------------------------------
 
+/// How ui:serve runs the server.
+struct ServeOptions {
+    /// 0: the port remembered for the app, or a random one.
+    int port{0};
+    std::size_t max_sessions{200};
+    /// Request header that names the signed-in person, set by the proxy in
+    /// front; empty for none.
+    std::string user_header;
+};
+
+/// One browser tab of ui:serve.
+struct Session {
+    std::string key;
+    std::string user;
+    /// Its connection; 0 while the browser is away.
+    std::uint64_t client{0};
+    std::chrono::steady_clock::time_point away_since{};
+    std::deque<std::string> events;
+    std::size_t event_bytes{0};
+    /// The newest page, for a browser that reconnects.
+    Frame page;
+};
+
+/// A frame waiting to be sent to one client.
+struct OutgoingFrame {
+    Frame frame;
+    bool page{false};
+};
+
 class UiServer {
 public:
+    /// A browser that says nothing for this long is sent a "ping" message,
+    /// which the page ignores. NNG never completes a receive that starts just
+    /// after the connection closed, but sending on it does fail, so this is
+    /// what notices that the browser has gone.
+    static constexpr nng_duration kQuietMs = 10000;
+
+    /// Limits for each session, so that one browser cannot use up memory.
+    static constexpr std::size_t kMaxSessionMessage = std::size_t{4} << 20;
+    static constexpr std::size_t kMaxQueuedEvents = 512;
+    static constexpr std::size_t kMaxQueuedEventBytes = std::size_t{8} << 20;
+    static constexpr std::size_t kMaxQueuedFrames = 64;
+    static constexpr nng_duration kSessionSendTimeoutMs = 60000;
+
+    /// What next_ready() returns besides a session id.
+    static constexpr std::int64_t kStopped = 0;
+    static constexpr std::int64_t kNothingReady = -1;
+
     static UiServer& instance() {
         static UiServer* server = new UiServer();  // intentionally leaked
         return *server;
@@ -411,12 +502,30 @@ public:
      * reconnects to the new process. If the remembered port is busy, a
      * random one is used instead.
      *
+     * With `serve`, each browser gets a session of its own. Then a previous
+     * run is never asked to quit, and a busy fixed port is an error.
+     *
      * @return the page URL (including the token).
      */
     std::expected<std::string, std::string> start(std::string_view app_id,
-                                                  const fs::path& web_root) {
+                                                  const fs::path& web_root,
+                                                  std::optional<ServeOptions> serve = std::nullopt) {
         std::lock_guard lock(mu_);
-        if (listener_ != nullptr) return url_;
+        if (listener_ != nullptr) {
+            if (serve || serve_) return std::unexpected(std::string("ui: an app is already running"));
+            return url_;
+        }
+        if (serve) {
+            if (serve->port < 0 || serve->port > 65535) {
+                return std::unexpected(std::string("ui: the port must be between 1 and 65535"));
+            }
+            if (serve->max_sessions == 0) {
+                return std::unexpected(std::string("ui: max-sessions must be at least 1"));
+            }
+            if (!serve->user_header.empty() && !is_header_name(serve->user_header)) {
+                return std::unexpected("ui: not a header name: " + serve->user_header);
+            }
+        }
 
         auto host = configured_ui_host();
         if (!host) return std::unexpected("ui: " + host.error());
@@ -476,10 +585,17 @@ public:
         };
 
         int port = 0;
-        if (preferred_port > 0) {
+        if (serve && serve->port > 0) {
+            port = serve->port;
+            rv = try_listen(port);
+            if (rv != 0) {
+                return std::unexpected("ui: cannot listen on " + *host + " port "
+                                       + std::to_string(port) + ": " + nng_strerror(rv));
+            }
+        } else if (preferred_port > 0) {
             port = preferred_port;
             rv = try_listen(port);
-            if (rv == NNG_EADDRINUSE && request_previous_run_quit(*host, port, previous_token)) {
+            if (rv == NNG_EADDRINUSE && !serve && request_previous_run_quit(*host, port, previous_token)) {
                 // Give the previous run time to shut down and release the port.
                 for (int i = 0; i < 30 && rv == NNG_EADDRINUSE; ++i) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -524,6 +640,14 @@ public:
 
         if ((rv = nng_aio_alloc(&accept_aio_, &UiServer::on_accept, this)) != 0) {
             return fail_start(std::string("ui: aio: ") + nng_strerror(rv));
+        }
+        // Before the first browser can be accepted.
+        serve_ = std::move(serve);
+        {
+            std::lock_guard inbox_lock(inbox_mu_);
+            ready_.clear();
+            ready_ids_.clear();
+            serving_ = serve_.has_value();
         }
         nng_stream_listener_accept(listener_, accept_aio_);
 
@@ -583,6 +707,92 @@ public:
         return {};
     }
 
+    /// Whether each browser has a session of its own (ui:serve).
+    [[nodiscard]] bool serving() const {
+        std::lock_guard lock(mu_);
+        return serve_.has_value();
+    }
+
+    [[nodiscard]] std::size_t session_count() const {
+        std::lock_guard lock(mu_);
+        return sessions_.size();
+    }
+
+    /// Wait up to `timeout_ms` for a session with something new: a browser
+    /// that came or went, or an event. Returns its id, kNothingReady, or
+    /// kStopped once the server has stopped.
+    std::int64_t next_ready(std::int64_t timeout_ms) {
+        std::unique_lock lock(inbox_mu_);
+        inbox_cv_.wait_for(lock, std::chrono::milliseconds(std::max<std::int64_t>(0, timeout_ms)),
+                           [this] { return !serving_ || !ready_.empty(); });
+        if (!serving_) return kStopped;
+        if (ready_.empty()) return kNothingReady;
+        const auto id = ready_.front();
+        ready_.pop_front();
+        ready_ids_.erase(id);
+        return static_cast<std::int64_t>(id);
+    }
+
+    /// The session's oldest event (JSON text), without waiting.
+    std::optional<std::string> session_recv(std::uint64_t id) {
+        std::lock_guard lock(mu_);
+        const auto it = sessions_.find(id);
+        if (it == sessions_.end() || it->second.events.empty()) return std::nullopt;
+        std::string event = std::move(it->second.events.front());
+        it->second.events.pop_front();
+        it->second.event_bytes -= event.size();
+        return event;
+    }
+
+    /// Send to the session's browser alone. A page is also kept, for when the
+    /// browser reconnects; anything else is lost while it is away.
+    /// Returns false if the session has ended.
+    bool session_send(std::uint64_t id, const Frame& frame, bool page) {
+        std::lock_guard lock(mu_);
+        const auto it = sessions_.find(id);
+        if (it == sessions_.end()) return false;
+        if (page) it->second.page = frame;
+        // Under mu_, so that a reconnecting browser cannot get pages out of order.
+        if (const auto c = clients_.find(it->second.client); c != clients_.end()) {
+            c->second->enqueue(frame, page);
+        }
+        return true;
+    }
+
+    /// How long the session has had no browser: 0 if it has one, otherwise at
+    /// least 1 ms; nullopt if the session has ended.
+    [[nodiscard]] std::optional<std::int64_t> session_away_ms(std::uint64_t id) const {
+        std::lock_guard lock(mu_);
+        const auto it = sessions_.find(id);
+        if (it == sessions_.end()) return std::nullopt;
+        return away_ms(it->second);
+    }
+
+    /// The person named by the user header, empty if none was sent; nullopt
+    /// if the session has ended.
+    [[nodiscard]] std::optional<std::string> session_user(std::uint64_t id) const {
+        std::lock_guard lock(mu_);
+        const auto it = sessions_.find(id);
+        if (it == sessions_.end()) return std::nullopt;
+        return it->second.user;
+    }
+
+    /// End a session, showing `reason` in its browser if it has one. With
+    /// `min_away_ms` above 0, only if it has had no browser for that long:
+    /// one that has just come back keeps its session. Returns whether it ended.
+    bool session_end(std::uint64_t id, std::string_view reason, std::int64_t min_away_ms) {
+        std::shared_ptr<Client> client;
+        {
+            std::lock_guard lock(mu_);
+            const auto it = sessions_.find(id);
+            if (it == sessions_.end()) return false;
+            if (min_away_ms > 0 && away_ms(it->second) < min_away_ms) return false;
+            client = remove_session_locked(it);
+        }
+        if (client) client->finish_with(make_notice("ended", reason));
+        return true;
+    }
+
     /// Queue `frame` for every connected client. When `retain` is set the
     /// frame also becomes the snapshot replayed to clients that connect later.
     std::size_t broadcast(const Frame& frame, bool retain) {
@@ -634,7 +844,17 @@ public:
             url_.clear();
             for (auto& [id, c] : clients_) victims.push_back(c);
             clients_.clear();
+            sessions_.clear();
+            session_by_key_.clear();
+            serve_.reset();
         }
+        {
+            std::lock_guard lock(inbox_mu_);
+            serving_ = false;
+            ready_.clear();
+            ready_ids_.clear();
+        }
+        inbox_cv_.notify_all();
         for (auto& c : victims) c->close();
         if (listener) nng_stream_listener_close(listener);
         if (accept_aio) nng_aio_stop(accept_aio);
@@ -650,6 +870,9 @@ private:
     struct Client : std::enable_shared_from_this<Client> {
         UiServer* server{nullptr};
         std::uint64_t id{0};
+        /// The session it belongs to; 0 when all clients share one page.
+        std::uint64_t session{0};
+        std::size_t max_message{std::size_t{16} << 20};
         nng_stream* stream{nullptr};
         nng_aio* rx_aio{nullptr};
         nng_aio* tx_aio{nullptr};
@@ -657,9 +880,11 @@ private:
         std::string rx_acc;
 
         std::mutex mu;
-        std::deque<Frame> txq;
+        std::deque<OutgoingFrame> txq;
         std::size_t tx_off{0};
         bool tx_busy{false};
+        /// Close once everything queued has been sent.
+        bool finishing{false};
         bool closed{false};
 
         // Self references held while an asynchronous operation is pending.
@@ -687,11 +912,36 @@ private:
             nng_stream_recv(stream, rx_aio);
         }
 
-        void enqueue(const Frame& frame) {
+        /// Queue a frame. In a session a new `page` replaces one still
+        /// waiting, so a slow browser skips pages instead of falling behind
+        /// and using ever more memory.
+        void enqueue(const Frame& frame, bool page = false) {
             std::lock_guard lock(mu);
-            if (closed) return;
-            txq.push_back(frame);
+            if (closed || finishing) return;
+            if (page) {
+                drop_waiting_pages_locked();
+            } else if (session != 0 && txq.size() >= kMaxQueuedFrames) {
+                return;
+            }
+            txq.push_back(OutgoingFrame{frame, page});
             if (!tx_busy) send_next_locked();
+        }
+
+        /// Send a last frame, then close.
+        void finish_with(const Frame& frame) {
+            std::lock_guard lock(mu);
+            if (closed || finishing) return;
+            drop_waiting_pages_locked();
+            finishing = true;
+            txq.push_back(OutgoingFrame{frame, false});
+            if (!tx_busy) send_next_locked();
+        }
+
+        /// The first frame stays if it is being sent.
+        void drop_waiting_pages_locked() {
+            const auto first = txq.begin() + ((tx_busy && !txq.empty()) ? 1 : 0);
+            txq.erase(std::remove_if(first, txq.end(), [](const OutgoingFrame& o) { return o.page; }),
+                      txq.end());
         }
 
         void send_next_locked() {
@@ -701,7 +951,7 @@ private:
             }
             tx_busy = true;
             tx_hold = shared_from_this();
-            const Frame& f = txq.front();
+            const Frame& f = txq.front().frame;
             nng_iov iov{const_cast<char*>(f->data()) + tx_off, f->size() - tx_off};
             nng_aio_set_iov(tx_aio, 1, &iov);
             nng_stream_send(stream, tx_aio);
@@ -721,6 +971,15 @@ private:
             auto* self = static_cast<Client*>(arg);
             auto hold = std::move(self->rx_hold);
             const int rv = nng_aio_result(self->rx_aio);
+            if (rv == NNG_ETIMEDOUT) {
+                {
+                    std::lock_guard lock(self->mu);
+                    if (self->closed) return;
+                }
+                self->enqueue(make_notice("ping", ""));
+                self->start_recv();
+                return;
+            }
             if (rv != 0) {
                 self->server->drop_client(self->id);
                 return;
@@ -731,12 +990,12 @@ private:
             std::size_t pos = 0;
             while (self->rx_acc.size() - pos >= 4) {
                 const std::uint32_t len = get_u32_le(self->rx_acc.data() + pos);
-                if (len > (16u << 20)) {  // protocol violation
+                if (len > self->max_message) {  // protocol violation
                     self->server->drop_client(self->id);
                     return;
                 }
                 if (self->rx_acc.size() - pos - 4 < len) break;
-                self->server->push_inbox(self->rx_acc.substr(pos + 4, len));
+                self->server->receive_from(*self, self->rx_acc.substr(pos + 4, len));
                 pos += 4 + len;
             }
             self->rx_acc.erase(0, pos);
@@ -751,28 +1010,145 @@ private:
             auto* self = static_cast<Client*>(arg);
             auto hold = std::move(self->tx_hold);
             const int rv = nng_aio_result(self->tx_aio);
-            if (rv != 0) {
+            bool finished = rv != 0;
+            if (!finished) {
+                std::lock_guard lock(self->mu);
+                if (self->closed || self->txq.empty()) {
+                    self->tx_busy = false;
+                    return;
+                }
+                self->tx_off += nng_aio_count(self->tx_aio);
+                if (self->tx_off >= self->txq.front().frame->size()) {
+                    self->txq.pop_front();
+                    self->tx_off = 0;
+                }
+                finished = self->finishing && self->txq.empty();
+                self->send_next_locked();
+            }
+            if (finished) {
+                // A finishing client is no longer in clients_, so dropping it
+                // would not close it.
+                self->close();
                 self->server->drop_client(self->id);
-                return;
             }
-            std::lock_guard lock(self->mu);
-            if (self->closed || self->txq.empty()) {
-                self->tx_busy = false;
-                return;
-            }
-            self->tx_off += nng_aio_count(self->tx_aio);
-            if (self->tx_off >= self->txq.front()->size()) {
-                self->txq.pop_front();
-                self->tx_off = 0;
-            }
-            self->send_next_locked();
         }
     };
+
+    using Sessions = std::unordered_map<std::uint64_t, Session>;
+
+    static std::int64_t away_ms(const Session& session) {
+        if (session.client != 0) return 0;
+        const auto away = std::chrono::steady_clock::now() - session.away_since;
+        return std::max<std::int64_t>(
+            1, std::chrono::duration_cast<std::chrono::milliseconds>(away).count());
+    }
+
+    /// Forget a session; returns its client, if connected, for the caller to
+    /// close after releasing mu_.
+    std::shared_ptr<Client> remove_session_locked(Sessions::const_iterator it) {
+        std::shared_ptr<Client> client;
+        if (const auto c = clients_.find(it->second.client); c != clients_.end()) {
+            client = c->second;
+            clients_.erase(c);
+        }
+        if (const auto k = session_by_key_.find(it->second.key);
+            k != session_by_key_.end() && k->second == it->first) {
+            session_by_key_.erase(k);
+        }
+        sessions_.erase(it);
+        return client;
+    }
+
+    /// Tell next_ready() about a session, once until it is taken.
+    void mark_ready(std::uint64_t session) {
+        {
+            std::lock_guard lock(inbox_mu_);
+            if (!serving_ || !ready_ids_.insert(session).second) return;
+            ready_.push_back(session);
+        }
+        inbox_cv_.notify_one();
+    }
+
+    /// A message from a page: to its session, or to the shared inbox.
+    void receive_from(const Client& client, std::string msg) {
+        if (client.session == 0) {
+            push_inbox(std::move(msg));
+            return;
+        }
+        {
+            std::lock_guard lock(mu_);
+            const auto it = sessions_.find(client.session);
+            if (it == sessions_.end() || it->second.client != client.id) return;
+            auto& session = it->second;
+            session.event_bytes += msg.size();
+            session.events.push_back(std::move(msg));
+            // An app that is busy for long loses the oldest events, not the newest.
+            while (session.events.size() > kMaxQueuedEvents
+                   || (session.event_bytes > kMaxQueuedEventBytes && session.events.size() > 1)) {
+                session.event_bytes -= session.events.front().size();
+                session.events.pop_front();
+            }
+        }
+        mark_ready(client.session);
+    }
+
+    /// Give a new connection its session: the one its key names, or a new one.
+    void admit_to_session(const std::shared_ptr<Client>& client,
+                          const std::string& key,
+                          const std::string& user) {
+        std::shared_ptr<Client> replaced;
+        std::uint64_t ended = 0;
+        bool full = false;
+        {
+            std::lock_guard lock(mu_);
+            if (!serve_) return;  // stopping
+            client->max_message = kMaxSessionMessage;
+            client->id = ++next_client_id_;
+            auto it = sessions_.end();
+            if (const auto k = session_by_key_.find(key); k != session_by_key_.end()) {
+                it = sessions_.find(k->second);
+            }
+            if (it != sessions_.end() && it->second.user != user) {
+                // Someone else has signed in: nothing of the last person's stays.
+                ended = it->first;
+                replaced = remove_session_locked(it);
+                it = sessions_.end();
+            }
+            if (it == sessions_.end() && sessions_.size() >= serve_->max_sessions) {
+                full = true;
+            } else {
+                if (it == sessions_.end()) {
+                    const auto id = ++next_session_id_;
+                    it = sessions_.emplace(id, Session{}).first;
+                    it->second.key = key;
+                    it->second.user = user;
+                    session_by_key_.emplace(key, id);
+                } else if (const auto old = clients_.find(it->second.client); old != clients_.end()) {
+                    // A connection that died without saying so.
+                    replaced = old->second;
+                    clients_.erase(old);
+                }
+                client->session = it->first;
+                it->second.client = client->id;
+                clients_.emplace(client->id, client);
+                if (it->second.page) client->enqueue(it->second.page, true);
+            }
+        }
+        if (replaced) replaced->close();
+        if (ended != 0) mark_ready(ended);
+        if (full) {
+            client->finish_with(make_notice("busy", "Too many people are using this at the moment."));
+            return;
+        }
+        client->start_recv();
+        mark_ready(client->session);
+    }
 
     UiServer() = default;
 
     std::unexpected<std::string> fail_start(std::string message) {
         // Called with mu_ held.
+        serve_.reset();
         if (http_) {
             nng_http_server_release(http_);
             http_ = nullptr;
@@ -803,8 +1179,17 @@ private:
             victim = it->second;
             clients_.erase(it);
             remaining = clients_.size();
+            if (const auto s = sessions_.find(victim->session);
+                s != sessions_.end() && s->second.client == id) {
+                s->second.client = 0;
+                s->second.away_since = std::chrono::steady_clock::now();
+            }
         }
         victim->close();
+        if (victim->session != 0) {
+            mark_ready(victim->session);
+            return;
+        }
         push_inbox("{\"type\":\"disconnected\",\"client\":" + std::to_string(id)
                    + ",\"clients\":" + std::to_string(remaining) + "}");
     }
@@ -832,10 +1217,20 @@ private:
     void admit(nng_stream* stream) {
         // Check the session token in the request URI.
         bool authorised = false;
+        std::string session_key;
+        std::optional<ServeOptions> serve;
+        {
+            std::lock_guard lock(mu_);
+            serve = serve_;
+        }
         char* uri = nullptr;
         if (nng_stream_get_string(stream, "ws:request-uri", &uri) == 0 && uri != nullptr) {
             const std::string_view u(uri);
             authorised = u.find("t=" + token_) != std::string_view::npos;
+            if (serve) {
+                session_key = std::string(query_value(u, "s"));
+                authorised = authorised && is_session_key(session_key);
+            }
             nng_strfree(uri);
         }
         if (!authorised) {
@@ -851,6 +1246,21 @@ private:
             || nng_aio_alloc(&client->tx_aio, &Client::on_send, client.get()) != 0) {
             nng_stream_close(stream);
             return;  // ~Client frees what was allocated
+        }
+        nng_aio_set_timeout(client->rx_aio, kQuietMs);
+
+        if (serve) {
+            std::string user;
+            char* value = nullptr;
+            if (!serve->user_header.empty()
+                && nng_stream_get_string(stream, ("ws:request-header:" + serve->user_header).c_str(),
+                                         &value) == 0 && value != nullptr) {
+                user = value;
+                nng_strfree(value);
+            }
+            nng_aio_set_timeout(client->tx_aio, kSessionSendTimeoutMs);
+            admit_to_session(client, session_key, user);
+            return;
         }
 
         Frame retained;
@@ -968,9 +1378,19 @@ private:
     std::unordered_map<std::uint64_t, std::shared_ptr<Client>> clients_;
     Frame retained_;
 
+    /// Set while ui:serve runs; the sessions below are used only then.
+    std::optional<ServeOptions> serve_;
+    std::uint64_t next_session_id_{0};
+    Sessions sessions_;
+    std::unordered_map<std::string, std::uint64_t> session_by_key_;
+
+    /// Taken after mu_ when both are needed, never before it.
     std::mutex inbox_mu_;
     std::condition_variable inbox_cv_;
     std::deque<std::string> inbox_;
+    bool serving_{false};
+    std::deque<std::uint64_t> ready_;
+    std::unordered_set<std::uint64_t> ready_ids_;
 };
 
 } // namespace eta::ui

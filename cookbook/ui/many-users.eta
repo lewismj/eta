@@ -1,0 +1,156 @@
+;;; many-users.eta -- one std.ui app for many people at once (ui:serve).
+;;;
+;;; Eight made-up games are played by one service actor. Each browser tab has
+;;; an actor of its own, so everyone chooses their own game and has their own
+;;; counter. A page subscribes to one game, and the service sends it only that
+;;; game's board.
+;;;
+;;; Run:  etai cookbook/ui/many-users.eta
+;;;       then open the printed URL in two tabs, or two browsers.
+;;;
+;;; Environment, for measuring (see eta/qa/bench/ui_serve):
+;;;   BOARD_MS=1000    time between moves; 0 for none
+;;;   BOARD_PORT=0     port; 0 for one that is remembered for the app
+;;;   BOARD_PAGES=200  the most pages at once
+
+(module many-users
+  (import std.actor std.chart std.collections std.os std.time std.ui)
+  (begin
+
+    (defun setting (name default)
+      (let ((n (string->number (or (os:getenv name) "")))) (if n n default)))
+
+    (define board-ms (setting "BOARD_MS" 1000))
+    (define game-count 8)
+
+    ;; ------------------------------------------------------------------
+    ;; The service: plays the games, and tells the pages that watch
+    ;; ------------------------------------------------------------------
+
+    (define service 'many-users-games)
+
+    ;; 64 numbers that change with every move.
+    (defun board (game move)
+      (let ((cells (make-vector 64 0)) (n (+ move (* 7 game) 3)))
+        (let
+          loop
+          ((i 0))
+          (if (= i 64) cells (begin (vector-set! cells i (modulo (* (+ i 1) n) 13)) (loop (+ i 1)))))))
+
+    ;; A watcher is (page pid ref game); `page` is the number of its session.
+    (defun others (page watchers) (filter (lambda (w) (not (= page (car w)))) watchers))
+
+    (defun watch (message move watchers)
+      (let* ((page (list-ref message 1))
+             (game (list-ref message 2))
+             (pid (list-ref message 3))
+             (known (filter (lambda (w) (= page (car w))) watchers))
+             (ref (if (pair? known) (list-ref (car known) 2) (monitor pid))))
+        (send pid (list 'board move (board game move)))
+        (cons (list page pid ref game) (others page watchers))))
+
+    (defun send-boards (move watchers)
+      (let ((boards (map (lambda (game) (board game move)) (range 0 game-count))))
+        (for-each
+          (lambda (w) (send (list-ref w 1) (list 'board move (list-ref boards (list-ref w 3)))))
+          watchers)))
+
+    (defun play (watchers move next)
+      (let* ((wait (if (> board-ms 0) (exact (floor (max 0 (- next (time:monotonic-ms))))) 'wait))
+             (m (receive-after wait)))
+        (cond ((not m)
+               (send-boards (+ move 1) watchers)
+               (play watchers (+ move 1) (+ next board-ms)))
+          ((eq? (car m) 'watch) (play (watch m move watchers) move next))
+          ((eq? (car m) 'DOWN)
+           (play (filter (lambda (w) (not (= (list-ref w 2) (list-ref m 1)))) watchers) move next))
+          (else (play watchers move next)))))
+
+    ;; ------------------------------------------------------------------
+    ;; A page
+    ;; ------------------------------------------------------------------
+
+    (defun choose-game! (s game)
+      (ui:set! s 'game game)
+      (send service (list 'watch (ui:get s 'page) game (self))))
+
+    ;; Runs in the page's own actor, so (self) is where its boards are sent.
+    (defun new-page (who)
+      (let ((s
+              (ui:state
+                'page
+                (ui:event-ref who "id")
+                'game
+                0
+                'clicks
+                0
+                'move
+                0
+                'cells
+                (make-vector 64 0))))
+        (choose-game! s 0)
+        s))
+
+    (defun on-message (s m)
+      (when (and (pair? m) (eq? (car m) 'board))
+        (ui:set! s 'move (list-ref m 1))
+        (ui:set! s 'cells (list-ref m 2))))
+
+    (define game-names
+      (map
+        (lambda (g) (cons (number->string g) (string-append "Game " (number->string (+ g 1)))))
+        (range 0 game-count)))
+
+    (defun view (s)
+      (ui:window
+        "Many users"
+        (ui:row
+          (ui:column
+            'width
+            260
+            (ui:panel
+              'title
+              "Only yours"
+              (ui:select
+                "Game"
+                game-names
+                'value
+                (number->string (ui:get s 'game))
+                'on-change
+                (lambda (v) (choose-game! s (string->number v))))
+              (ui:stat "Clicks" (ui:get s 'clicks) 'format "int")
+              (ui:button
+                "Add one"
+                'on-click
+                (lambda (ev) (ui:update! s 'clicks (lambda (n) (+ n 1)))))))
+          (ui:column
+            (ui:panel
+              'title
+              "The same for everyone who watches this game"
+              (ui:stat "Move" (ui:get s 'move) 'format "int")
+              (chart:heatmap
+                '("8" "7" "6" "5" "4" "3" "2" "1")
+                '("a" "b" "c" "d" "e" "f" "g" "h")
+                (ui:get s 'cells)
+                'scale
+                "sequential"
+                'min
+                0
+                'max
+                12
+                'height
+                480))))))
+
+    (register service (spawn (lambda () (play '() 0 (time:monotonic-ms)))))
+
+    (ui:serve
+      view
+      new-page
+      'id
+      "eta.cookbook.many-users"
+      'port
+      (setting "BOARD_PORT" 0)
+      'max-sessions
+      (setting "BOARD_PAGES" 200)
+      'on-message
+      on-message)))

@@ -12,6 +12,7 @@
 #include "eta/util/json.h"
 #include "eta/interpreter/module_path.h"
 #include "eta/reader/parser.h"
+#include "eta/runtime/builtin_env.h"
 #include "eta/cst/source.h"
 
 namespace eta::lsp {
@@ -245,6 +246,26 @@ private:
         const std::filesystem::path& importer_dir,
         std::filesystem::path* source_path);
 
+    /// A file read because the checked document imports it, at first or second
+    /// hand. The spans of the n-th one, from 0, have the file id n + 1; the
+    /// document itself has 0.
+    struct ImportedFile {
+        std::string module_name;
+        std::filesystem::path path;
+        /// The document's import clause that led to it.
+        eta::reader::parser::Span imported_at;
+    };
+
+    /**
+     * Add the primitives that packages declare in `[native].primitives`: those
+     * of the document, the imported files and the module search path. The
+     * runtime registers the same names, without loading the libraries.
+     */
+    void register_package_primitives(
+        runtime::BuiltinEnvironment& builtins,
+        const std::filesystem::path& importer_dir,
+        const std::vector<ImportedFile>& imported_files) const;
+
     /**
      * Recursively load all imported module files into all_forms so the linker
      * can resolve cross-module references.  seen_modules must already contain
@@ -256,6 +277,7 @@ private:
         std::vector<eta::reader::parser::SExprPtr>& all_forms,
         std::unordered_set<std::string>& seen_modules,
         std::unordered_map<std::string, std::vector<std::string>>& compiled_module_exports,
+        std::vector<ImportedFile>& imported_files,
         const std::filesystem::path& importer_dir);
 
     /**

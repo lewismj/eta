@@ -5,7 +5,8 @@
 Declarative interactive applications. A program describes its interface as a
 tree of nodes built from its state; `ui:run` serves the front end from the Eta
 process itself, sends the tree to every connected page, runs event handlers
-and re-renders when the state changes.
+and re-renders when the state changes. For an app with a separate screen for
+each visitor, see [Many users](#many-users).
 
 ```scheme
 (import std.ui)
@@ -199,12 +200,61 @@ validated palette.
 | --- | --- |
 | `(ui:run view state)` | Serve the app and block until its last page or window closes. Returns the final state. |
 | `(ui:run view state 'on-tick f 'tick-ms n)` | Also call `(f state)` about every `n` ms (default 100) between events: animation and incremental work such as training a model a few epochs at a time. A tick that changes the state re-renders; one that does not costs nothing. A tick that raises an error is reported once and stops the timer. |
+| `(ui:serve view make-state 'id "app-id" ...)` | Serve many people, each with a state of their own. See [Many users](#many-users). |
+| `(ui:stop)` | Stop the running app: its pages close and `ui:serve` returns. |
 | `(ui:url)` | URL of the running app. |
 | `(ui:render node)` | The wire form of a tree plus its handler table (for tests). |
 
 **Rerun behaviour.** Each app keeps the same port and token between runs. A
 page left open reconnects to the next run and animates to the new data; if a
 previous run still holds the port, the new run asks it to quit.
+
+## Many users
+
+With `ui:run` there is one state, and everyone sees the same page. With
+`ui:serve` each browser tab has its own state, page and handlers, in an actor of
+its own:
+
+```scheme
+(ui:serve view (lambda (who) (ui:state 'count 0)) 'id "eta.app.counter" 'port 8080)
+```
+
+- `make-state` runs in the new actor, so `(self)` there is the page's own
+  address. It is given a hash map with `"id"`, a number, and `"user"`, the
+  signed-in person or `#f`.
+- A slow or failing handler holds up only its own page. A `view` that fails ends
+  that page with a short message; the details are printed by the program.
+- `ui:download` and handler errors go only to the browser that caused them.
+- `ui:serve` opens no browser, keeps running when nobody is connected, and
+  ignores requests to quit. It returns after `ui:stop`.
+
+| Option | Description |
+| --- | --- |
+| `'id "app-id"` | Names the app. Required. |
+| `'port n` | The port. Without it, one is chosen and remembered. If `n` is in use, `ui:serve` raises an error. |
+| `'max-sessions n` | The most pages at once (default 200). Others see that the app is full, and keep trying. |
+| `'on-message f` | Call `(f state message)` for each message sent to the page's actor. |
+| `'on-tick f`, `'tick-ms n` | As for `ui:run`. Each page then wakes every `n` ms, so prefer `'on-message` where you can. |
+| `'grace-ms n` | How long a page that closed or lost its connection can take to come back to its state (default 10000). |
+| `'idle-ms n` | End a page after this long without an event from its browser (default an hour; `#f` for never). |
+| `'user-header "Name"` | The request header in which a proxy names the signed-in person. |
+
+**Shared data.** Actors share no memory. Keep what is common to everyone in one
+actor, and let each page ask it for what is on its screen, as
+[`cookbook/ui/many-users.eta`](../../../cookbook/ui/many-users.eta) does. `view`,
+`make-state` and the functions in the options are copied to each actor with
+everything they refer to. They cannot refer to database connections or other
+native handles, and a change to a module-level vector in one page is not seen by
+another.
+
+**Memory.** Each actor keeps every different string it meets until it ends, as
+all Eta actors do. `'idle-ms` limits that for pages left open.
+
+**On a network.** Put a proxy with HTTPS in front, such as Caddy, and leave the
+app on `127.0.0.1`. The URL's token lets a browser in but does not say who it
+is. Use `'user-header` only behind a proxy that always sets or removes that
+header itself, or anyone could claim to be anyone. If a different person comes
+back in the same tab, they get a new state.
 
 ---
 

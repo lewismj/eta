@@ -403,17 +403,21 @@ void LspServer::preload_module_deps(
         std::vector<eta::reader::parser::SExprPtr>& all_forms,
         std::unordered_set<std::string>& seen_modules,
         std::unordered_map<std::string, std::vector<std::string>>& compiled_module_exports,
+        std::vector<ImportedFile>& imported_files,
         const std::filesystem::path& importer_dir) {
     using namespace reader::utils;
 
     struct PendingImport {
         std::string name;
         std::filesystem::path importer_dir;
+        reader::parser::Span imported_at;
     };
 
-    /// Collect imported module names from a form list
+    /// Collect imported module names from a form list. `via` is the document's
+    /// import that led to these forms, or null for the document's own.
     auto collect_imports = [&](const std::vector<eta::reader::parser::SExprPtr>& forms,
                                 const std::filesystem::path& source_dir,
+                                const reader::parser::Span* via,
                                 std::vector<PendingImport>& out) {
         for (const auto& f : forms) {
             const auto* mod = as_list(f);
@@ -437,7 +441,7 @@ void LspServer::preload_module_deps(
                         }
                     }
                     if (!mod_name.empty() && !seen_modules.count(mod_name)) {
-                        out.push_back(PendingImport{mod_name, source_dir});
+                        out.push_back(PendingImport{mod_name, source_dir, via ? *via : clause->span()});
                     }
                 }
             }
@@ -445,7 +449,7 @@ void LspServer::preload_module_deps(
     };
 
     std::vector<PendingImport> to_load;
-    collect_imports(all_forms, importer_dir, to_load);
+    collect_imports(all_forms, importer_dir, nullptr, to_load);
 
     while (!to_load.empty()) {
         std::vector<PendingImport> next_load;
@@ -472,7 +476,8 @@ void LspServer::preload_module_deps(
                 continue;
             }
 
-            reader::lexer::Lexer lex(0, *src);
+            imported_files.push_back(ImportedFile{pending.name, resolved_path, pending.imported_at});
+            reader::lexer::Lexer lex(static_cast<reader::lexer::FileId>(imported_files.size()), *src);
             reader::parser::Parser parser(lex);
             auto parsed = parser.parse_toplevel();
             if (!parsed) continue;
@@ -482,12 +487,38 @@ void LspServer::preload_module_deps(
             if (!expanded) continue;
 
             /// Collect transitive imports before moving forms
-            collect_imports(*expanded, resolved_path.parent_path(), next_load);
+            collect_imports(*expanded, resolved_path.parent_path(), &pending.imported_at, next_load);
 
             for (auto& f : *expanded) all_forms.push_back(std::move(f));
         }
         to_load = std::move(next_load);
     }
+}
+
+void LspServer::register_package_primitives(
+        runtime::BuiltinEnvironment& builtins,
+        const std::filesystem::path& importer_dir,
+        const std::vector<ImportedFile>& imported_files) const {
+    std::unordered_set<std::string> seen_dirs;
+    std::unordered_set<std::string> seen_manifests;
+    std::unordered_set<std::string> names;
+    for (const auto& spec : builtins.specs()) names.insert(spec.name);
+
+    const auto add_package_of = [&](const std::filesystem::path& dir) {
+        if (dir.empty() || !seen_dirs.insert(dir.string()).second) return;
+        const auto manifest_path = find_manifest_path(dir);
+        if (!manifest_path || !seen_manifests.insert(manifest_path->string()).second) return;
+        const auto manifest = eta::package::read_manifest(*manifest_path);
+        if (!manifest || !manifest->native) return;
+        for (const auto& primitive : manifest->native->primitives) {
+            if (!names.insert(primitive.name).second) continue;
+            builtins.register_builtin(primitive.name, primitive.arity, primitive.has_rest, {});
+        }
+    };
+
+    add_package_of(importer_dir);
+    for (const auto& file : imported_files) add_package_of(file.path.parent_path());
+    for (const auto& dir : resolver_.dirs()) add_package_of(dir);
 }
 
 /**

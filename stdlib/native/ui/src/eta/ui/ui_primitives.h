@@ -16,6 +16,15 @@
  *   (%ui-window url title w h) -> #t if a native window opened (else #f)
  *   (%ui-add-widget name path) -> '(); serves a package's own element
  *
+ * For ui:serve, where each browser has a session (a number from 1):
+ *   (%ui-serve-start app-id port max-sessions user-header) -> url string
+ *   (%ui-serve-next timeout-ms)       -> session with something new, #f, or 0 once stopped
+ *   (%ui-session-recv id)             -> its next event (JSON string) or #f; never waits
+ *   (%ui-session-send id value page?) -> #f if the session has ended
+ *   (%ui-session-away-ms id)          -> 0 with a browser, else ms without; #f if ended
+ *   (%ui-session-user id)             -> name from the user header, or #f
+ *   (%ui-session-end id reason min-away-ms) -> whether it ended
+ *
  * `%ui-send` serialises an Eta value to the protocol frame itself, so large
  * trees never become interned strings. Vectors of numbers with at least
  * kMinBufferLength elements are sent as binary Float64 buffers and appear in
@@ -353,6 +362,10 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
             detail::FrameWriter writer(heap, intern);
             auto ok = writer.write(args[0]);
             if (!ok) return std::unexpected(ok.error());
+            if (UiServer::instance().serving()) {
+                // Never send to every browser what was meant for one.
+                return ui_type_error("std.ui: under ui:serve, call this from a page's own actor");
+            }
             const auto n = UiServer::instance().broadcast(writer.finish(), retain);
             return eta::runtime::memory::factory::make_fixnum(heap, static_cast<std::int64_t>(n));
         });
@@ -427,6 +440,99 @@ inline void register_ui_primitives(BuiltinEnvironment& env,
                 std::string(name->view()), fs::path(std::u8string(utf8.begin(), utf8.end())));
             if (!added) return detail::ui_internal_error("ui:register-widget!: " + added.error());
             return Nil;
+        });
+
+    env.register_builtin("%ui-serve-start", 4, false,
+        [rt, module_search_path, etai_path](UiArgs args)
+            -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto& intern = rt.intern_table();
+            auto app_id = eta::runtime::StringView::try_from(args[0], intern);
+            const auto port = eta::runtime::classify_numeric(args[1], heap);
+            const auto sessions = eta::runtime::classify_numeric(args[2], heap);
+            auto header = eta::runtime::StringView::try_from(args[3], intern);
+            if (!app_id || !header) return ui_type_error("ui:serve: 'id and 'user-header must be strings");
+            if (!port.is_fixnum() || port.int_val < 0 || port.int_val > 65535) {
+                return ui_type_error("ui:serve: 'port must be a whole number up to 65535");
+            }
+            if (!sessions.is_fixnum() || sessions.int_val < 1) {
+                return ui_type_error("ui:serve: 'max-sessions must be a whole number, at least 1");
+            }
+            const auto web_root = detail::find_web_root(module_search_path, etai_path);
+            if (web_root.empty()) {
+                return ui_type_error(
+                    "ui:serve: front-end bundle not found. Build it (see "
+                    "eta/tools/ui/frontend/README.md) or set ETA_UI_DEV_DIR to its output directory");
+            }
+            ServeOptions options;
+            options.port = static_cast<int>(port.int_val);
+            options.max_sessions = static_cast<std::size_t>(sessions.int_val);
+            options.user_header = std::string(header->view());
+            auto url = UiServer::instance().start(app_id->view(), web_root, std::move(options));
+            if (!url) return detail::ui_internal_error(url.error());
+            return eta::runtime::memory::factory::make_string(heap, intern, *url);
+        });
+
+    env.register_builtin("%ui-serve-next", 1, false,
+        [rt](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            const auto t = eta::runtime::classify_numeric(args[0], heap);
+            if (!t.is_fixnum()) return ui_type_error("%ui-serve-next: timeout must be whole milliseconds");
+            const auto id = UiServer::instance().next_ready(t.int_val);
+            if (id == UiServer::kNothingReady) return False;
+            return eta::runtime::memory::factory::make_fixnum(heap, id);
+        });
+
+    // The session number in `v`; 0, which no session has, for anything else.
+    const auto session_id = [](LispVal v, Heap& heap) -> std::uint64_t {
+        const auto n = eta::runtime::classify_numeric(v, heap);
+        return n.is_fixnum() && n.int_val > 0 ? static_cast<std::uint64_t>(n.int_val) : 0;
+    };
+
+    env.register_builtin("%ui-session-recv", 1, false,
+        [rt, session_id](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto event = UiServer::instance().session_recv(session_id(args[0], heap));
+            if (!event) return False;
+            return eta::runtime::memory::factory::make_string(heap, rt.intern_table(), *event);
+        });
+
+    env.register_builtin("%ui-session-send", 3, false,
+        [rt, session_id](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            detail::FrameWriter writer(heap, rt.intern_table());
+            auto ok = writer.write(args[1]);
+            if (!ok) return std::unexpected(ok.error());
+            return UiServer::instance().session_send(
+                session_id(args[0], heap), writer.finish(), args[2] != False) ? True : False;
+        });
+
+    env.register_builtin("%ui-session-away-ms", 1, false,
+        [rt, session_id](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            const auto away = UiServer::instance().session_away_ms(session_id(args[0], heap));
+            if (!away) return False;
+            return eta::runtime::memory::factory::make_fixnum(heap, *away);
+        });
+
+    env.register_builtin("%ui-session-user", 1, false,
+        [rt, session_id](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            const auto user = UiServer::instance().session_user(session_id(args[0], heap));
+            if (!user || user->empty()) return False;
+            return eta::runtime::memory::factory::make_string(heap, rt.intern_table(), *user);
+        });
+
+    env.register_builtin("%ui-session-end", 3, false,
+        [rt, session_id](UiArgs args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto reason = eta::runtime::StringView::try_from(args[1], rt.intern_table());
+            const auto away = eta::runtime::classify_numeric(args[2], heap);
+            if (!reason || !away.is_fixnum()) {
+                return ui_type_error("%ui-session-end: expected a session, a string and whole milliseconds");
+            }
+            return UiServer::instance().session_end(
+                session_id(args[0], heap), reason->view(), away.int_val) ? True : False;
         });
 }
 

@@ -219,6 +219,27 @@ body {
   animation: pulse 1.2s ease-in-out infinite;
 }
 
+/* Why an app has stopped for this page, or that it is full. */
+.app-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex: none;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+.app-notice button {
+  padding: 4px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  cursor: pointer;
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.35;

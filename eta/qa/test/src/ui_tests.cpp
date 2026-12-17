@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <limits>
 #include <optional>
@@ -247,7 +248,8 @@ BOOST_AUTO_TEST_CASE(primitives_are_registered_in_seed_order) {
     ui::register_ui_primitives(env, v.heap, v.intern);
     const std::vector<std::string> expected{
         "%ui-start", "%ui-send", "%ui-recv", "%ui-open", "%ui-stop", "%ui-client-count", "%ui-window",
-        "%ui-add-widget"};
+        "%ui-add-widget", "%ui-serve-start", "%ui-serve-next", "%ui-session-recv", "%ui-session-send",
+        "%ui-session-away-ms", "%ui-session-user", "%ui-session-end"};
     BOOST_REQUIRE_EQUAL(env.specs().size(), expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         BOOST_TEST(env.specs()[i].name == expected[i]);
@@ -261,6 +263,20 @@ BOOST_AUTO_TEST_CASE(request_paths_stay_inside_their_folder) {
                             "a\\..\\b", "\\\\host\\share", "a/b.js:stream"}) {
         BOOST_TEST(!ui::contained_path(bad).has_value(), bad);
     }
+}
+
+BOOST_AUTO_TEST_CASE(query_values_and_session_keys) {
+    BOOST_TEST(ui::query_value("/ws?t=abc&s=def", "s") == "def");
+    BOOST_TEST(ui::query_value("/ws?t=abc&s=def", "t") == "abc");
+    BOOST_TEST(ui::query_value("/ws?ts=abc", "s").empty());
+    BOOST_TEST(ui::query_value("/ws", "s").empty());
+    BOOST_TEST(ui::is_session_key(std::string(32, 'a')));
+    BOOST_TEST(!ui::is_session_key(std::string(31, 'a')));
+    BOOST_TEST(!ui::is_session_key(std::string(32, 'A')));
+    BOOST_TEST(!ui::is_session_key(""));
+    BOOST_TEST(ui::is_header_name("X-Forwarded-User"));
+    BOOST_TEST(!ui::is_header_name("X User"));
+    BOOST_TEST(!ui::is_header_name(""));
 }
 
 BOOST_AUTO_TEST_CASE(widget_names_have_a_package_prefix) {
@@ -597,6 +613,299 @@ BOOST_AUTO_TEST_CASE(recv_times_out_with_nothing_queued) {
     const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0).count();
     BOOST_TEST(waited >= 40);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ===========================================================================
+
+/// ui:serve: each browser has a session of its own.
+BOOST_AUTO_TEST_SUITE(ui_session_tests)
+
+namespace {
+
+const std::string kKeyA(32, 'a');
+const std::string kKeyB(32, 'b');
+
+struct SessionServer {
+    TempUiHome home;
+    ui::UiServer& server = ui::UiServer::instance();
+    ParsedUrl at;
+
+    explicit SessionServer(ui::ServeOptions options = {}) {
+        server.stop();
+        auto url = server.start("eta.tests.sessions", home.web, std::move(options));
+        BOOST_REQUIRE_MESSAGE(url.has_value(), (url ? std::string{} : url.error()));
+        at = parse_url(*url);
+    }
+    ~SessionServer() { server.stop(); }
+
+    [[nodiscard]] std::string query(const std::string& key) const {
+        return "?t=" + at.token + "&s=" + key;
+    }
+
+    /// The next session with something new.
+    std::uint64_t next() {
+        const auto id = server.next_ready(5000);
+        BOOST_REQUIRE_GT(id, 0);
+        return static_cast<std::uint64_t>(id);
+    }
+
+    bool wait(const std::function<bool()>& done) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > end) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return true;
+    }
+
+    std::string event(std::uint64_t id) {
+        std::optional<std::string> got;
+        BOOST_REQUIRE(wait([&] { got = server.session_recv(id); return got.has_value(); }));
+        return *got;
+    }
+};
+
+std::string type_of(const std::optional<std::string>& frame) {
+    BOOST_REQUIRE(frame.has_value());
+    return decode(*frame).body()["type"].as_string();
+}
+
+std::string text_of(const std::optional<std::string>& frame) {
+    BOOST_REQUIRE(frame.has_value());
+    return decode(*frame).body()["message"].as_string();
+}
+
+}  // namespace
+
+BOOST_AUTO_TEST_CASE(each_browser_has_its_own_events_and_pages) {
+    SessionServer s;
+    WsClient a(s.at.port, s.query(kKeyA));
+    BOOST_REQUIRE(a.connected());
+    const auto sa = s.next();
+    WsClient b(s.at.port, s.query(kKeyB));
+    BOOST_REQUIRE(b.connected());
+    const auto sb = s.next();
+    BOOST_TEST(sa != sb);
+    BOOST_TEST(s.server.session_count() == 2u);
+
+    // "quit" is only another message here: nothing stops.
+    BOOST_REQUIRE(a.send_json("{\"type\":\"quit\"}"));
+    BOOST_REQUIRE(b.send_json("{\"type\":\"event\",\"h\":\"b\"}"));
+    BOOST_TEST(s.event(sa).find("quit") != std::string::npos);
+    BOOST_TEST(s.event(sb).find("\"b\"") != std::string::npos);
+    BOOST_TEST(!s.server.session_recv(sa).has_value());
+    BOOST_TEST(s.server.running());
+
+    BOOST_TEST(s.server.session_send(sa, ui::make_notice("page", "for a"), true));
+    BOOST_TEST(s.server.session_send(sb, ui::make_notice("page", "for b"), true));
+    BOOST_TEST(text_of(a.read_frame()) == "for a");
+    BOOST_TEST(text_of(b.read_frame()) == "for b");
+}
+
+BOOST_AUTO_TEST_CASE(a_session_needs_a_token_and_a_key) {
+    SessionServer s;
+    for (const std::string& query : {"?t=" + s.at.token, "?t=" + s.at.token + "&s=short",
+                                     "?t=deadbeef&s=" + kKeyA}) {
+        WsClient client(s.at.port, query);
+        if (client.connected()) BOOST_TEST(!client.read_frame().has_value(), query);
+    }
+    BOOST_TEST(s.server.session_count() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(a_reload_finds_its_session_and_page) {
+    SessionServer s;
+    std::uint64_t id = 0;
+    {
+        WsClient first(s.at.port, s.query(kKeyA));
+        BOOST_REQUIRE(first.connected());
+        id = s.next();
+        BOOST_TEST(s.server.session_away_ms(id).value() == 0);
+        BOOST_TEST(s.server.session_send(id, ui::make_notice("page", "old"), true));
+        BOOST_TEST(text_of(first.read_frame()) == "old");
+        // While it has a browser it does not end as one that was left.
+        BOOST_TEST(!s.server.session_end(id, "", 1));
+    }
+    BOOST_REQUIRE(s.wait([&] { return s.server.session_away_ms(id).value() > 0; }));
+    BOOST_TEST(s.server.session_send(id, ui::make_notice("page", "new"), true));
+
+    WsClient again(s.at.port, s.query(kKeyA));
+    BOOST_REQUIRE(again.connected());
+    BOOST_TEST(text_of(again.read_frame()) == "new");
+    BOOST_TEST(s.server.session_count() == 1u);
+    BOOST_TEST(s.server.session_away_ms(id).value() == 0);
+}
+
+BOOST_AUTO_TEST_CASE(browsers_that_leave_at_once_are_noticed) {
+    SessionServer s;
+    constexpr int kBrowsers = 60;
+    for (int i = 0; i < kBrowsers; ++i) {
+        std::string key(32, '0');
+        key[0] = static_cast<char>('a' + i / 10);
+        key[1] = static_cast<char>('0' + i % 10);
+        WsClient client(s.at.port, s.query(key));
+        BOOST_REQUIRE(client.connected());
+        // The close comes right behind a message, while the server handles it.
+        BOOST_REQUIRE(client.send_json("{\"type\":\"event\"}"));
+    }
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+    while (s.server.client_count() != 0 && std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    BOOST_TEST(s.server.client_count() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(a_quiet_browser_stays_connected) {
+    SessionServer s;
+    WsClient client(s.at.port, s.query(kKeyA));
+    BOOST_REQUIRE(client.connected());
+    const auto id = s.next();
+    std::this_thread::sleep_for(std::chrono::milliseconds(ui::UiServer::kQuietMs + 1000));
+    BOOST_TEST(type_of(client.read_frame()) == "ping");
+    BOOST_TEST(s.server.session_away_ms(id).value() == 0);
+    BOOST_REQUIRE(client.send_json("{\"type\":\"event\"}"));
+    BOOST_TEST(s.event(id).find("event") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(an_ended_session_tells_its_browser_and_closes) {
+    SessionServer s;
+    WsClient client(s.at.port, s.query(kKeyA));
+    BOOST_REQUIRE(client.connected());
+    const auto id = s.next();
+    BOOST_TEST(s.server.session_end(id, "because", 0));
+    const auto frame = client.read_frame();
+    BOOST_TEST(type_of(frame) == "ended");
+    BOOST_TEST(text_of(frame) == "because");
+    BOOST_TEST(!client.read_frame().has_value());
+    BOOST_TEST(!s.server.session_away_ms(id).has_value());
+    BOOST_TEST(!s.server.session_send(id, ui::make_notice("page", "x"), true));
+    BOOST_TEST(!s.server.session_end(id, "", 0));
+}
+
+BOOST_AUTO_TEST_CASE(a_full_app_turns_browsers_away) {
+    ui::ServeOptions options;
+    options.max_sessions = 1;
+    SessionServer s(options);
+    WsClient first(s.at.port, s.query(kKeyA));
+    BOOST_REQUIRE(first.connected());
+    const auto id = s.next();
+    {
+        WsClient second(s.at.port, s.query(kKeyB));
+        BOOST_REQUIRE(second.connected());
+        BOOST_TEST(type_of(second.read_frame()) == "busy");
+        BOOST_TEST(!second.read_frame().has_value());
+    }
+    BOOST_TEST(s.server.session_end(id, "", 0));
+    WsClient third(s.at.port, s.query(kKeyB));
+    BOOST_REQUIRE(third.connected());
+    BOOST_TEST(s.next() != id);
+    BOOST_TEST(s.server.session_count() == 1u);
+}
+
+BOOST_AUTO_TEST_CASE(a_slow_browser_skips_pages) {
+    SessionServer s;
+    WsClient client(s.at.port, s.query(kKeyA));
+    BOOST_REQUIRE(client.connected());
+    const auto id = s.next();
+    constexpr int kPages = 200;
+    const std::string padding(1 << 19, 'x');
+    for (int i = 1; i <= kPages; ++i) {
+        const auto type = i == kPages ? std::string("last") : std::string("page");
+        BOOST_REQUIRE(s.server.session_send(id, ui::make_notice(type, padding), true));
+    }
+    // It has read nothing yet. Most pages were replaced before they were sent.
+    int received = 0;
+    std::string type;
+    while (type != "last" && received <= kPages) {
+        type = type_of(client.read_frame());
+        ++received;
+    }
+    BOOST_TEST(type == "last");
+    BOOST_TEST(received < kPages / 2);
+}
+
+BOOST_AUTO_TEST_CASE(waiting_events_are_limited) {
+    SessionServer s;
+    WsClient client(s.at.port, s.query(kKeyA));
+    BOOST_REQUIRE(client.connected());
+    const auto id = s.next();
+    const int sent = static_cast<int>(ui::UiServer::kMaxQueuedEvents) + 100;
+    for (int i = 0; i < sent; ++i) BOOST_REQUIRE(client.send_json("{\"n\":" + std::to_string(i) + "}"));
+    // All of them have arrived when the last one has; it is the one kept.
+    std::string last;
+    int kept = 0;
+    const std::string want = "{\"n\":" + std::to_string(sent - 1) + "}";
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    while (last != want) {
+        last = s.event(id);
+        ++kept;
+    }
+    BOOST_TEST(kept <= static_cast<int>(ui::UiServer::kMaxQueuedEvents));
+}
+
+BOOST_AUTO_TEST_CASE(another_person_never_gets_the_session) {
+    ui::ServeOptions options;
+    options.user_header = "X-Test-User";
+    SessionServer s(options);
+    std::uint64_t ann = 0;
+    {
+        WsClient client(s.at.port, s.query(kKeyA), "X-Test-User: ann\r\n");
+        BOOST_REQUIRE(client.connected());
+        ann = s.next();
+        BOOST_TEST(s.server.session_user(ann).value() == "ann");
+        BOOST_TEST(s.server.session_send(ann, ui::make_notice("page", "ann's"), true));
+        BOOST_TEST(text_of(client.read_frame()) == "ann's");
+    }
+    WsClient bob(s.at.port, s.query(kKeyA), "X-Test-User: bob\r\n");
+    BOOST_REQUIRE(bob.connected());
+    BOOST_REQUIRE(s.wait([&] { return !s.server.session_away_ms(ann).has_value(); }));
+    std::uint64_t id = ann;
+    while (id == ann) id = s.next();
+    BOOST_TEST(s.server.session_user(id).value() == "bob");
+    BOOST_TEST(s.server.session_send(id, ui::make_notice("page", "bob's"), true));
+    BOOST_TEST(text_of(bob.read_frame()) == "bob's");
+}
+
+BOOST_AUTO_TEST_CASE(a_fixed_port_is_used_or_refused) {
+    int port = 0;
+    {
+        SessionServer s;
+        port = s.at.port;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    ui::ServeOptions options;
+    options.port = port;
+    {
+        SessionServer s(options);
+        BOOST_TEST(s.at.port == port);
+        // One app at a time.
+        BOOST_TEST(!s.server.start("eta.tests.second", s.home.web, options).has_value());
+        BOOST_TEST(!s.server.start("eta.tests.second", s.home.web).has_value());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    nng_stream_listener* taken = nullptr;
+    const std::string url = "tcp://127.0.0.1:" + std::to_string(port);
+    BOOST_REQUIRE_EQUAL(nng_stream_listener_alloc(&taken, url.c_str()), 0);
+    BOOST_REQUIRE_EQUAL(nng_stream_listener_listen(taken), 0);
+    TempUiHome home;
+    auto& server = ui::UiServer::instance();
+    BOOST_TEST(!server.start("eta.tests.sessions", home.web, options).has_value());
+    BOOST_TEST(!server.running());
+    BOOST_TEST(!server.serving());
+    nng_stream_listener_close(taken);
+    nng_stream_listener_free(taken);
+}
+
+BOOST_AUTO_TEST_CASE(stopping_releases_whoever_waits) {
+    SessionServer s;
+    std::int64_t got = -2;
+    std::thread waiting([&] { got = s.server.next_ready(30000); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    s.server.stop();
+    waiting.join();
+    BOOST_TEST(got == ui::UiServer::kStopped);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

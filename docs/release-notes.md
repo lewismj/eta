@@ -4,6 +4,25 @@
 
 ---
 
+## Unreleased
+
+### Added
+
+- `ui:serve` serves one `std.ui` app to many people, each with their own state
+  and page in an actor of their own. `ui:stop` stops an app from its own code.
+  See "Many users" in the `std.ui` guide.
+
+### Fixed
+
+- A page that closed just after sending an event could go unnoticed, so that a
+  `std.ui` app did not exit when its last page closed.
+- The language server knows the native functions that packages declare in their
+  `eta.toml`, so it no longer reports them as undefined.
+- The language server shows an error in an imported file on the `import`, with
+  the file and line, rather than on an unrelated line of the open file.
+
+---
+
 ## 0.4.4 (2026-12-17)
 
 ### Added

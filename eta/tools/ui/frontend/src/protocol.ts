@@ -14,7 +14,7 @@
  * are treated as byte streams with explicit lengths.
  */
 
-export type Status = 'connecting' | 'live' | 'reconnecting';
+export type Status = 'connecting' | 'live' | 'reconnecting' | 'ended';
 
 export interface Message {
   type: string;
@@ -120,16 +120,22 @@ export class Connection {
     this.open();
   }
 
-  static fromLocation(opts: ConnectionOptions): Connection {
+  /** `session` is this tab's key, for apps that give each tab its own state. */
+  static fromLocation(session: string, opts: ConnectionOptions): Connection {
     const params = new URLSearchParams(location.search);
     const token = params.get('t') ?? '';
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-    return new Connection(`${scheme}://${location.host}/ws?t=${encodeURIComponent(token)}`, opts);
+    return new Connection(`${scheme}://${location.host}/ws?t=${encodeURIComponent(token)}&s=${session}`, opts);
   }
 
   send(msg: Message): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(encodeClientMessage(msg));
+  }
+
+  /** The app is full: wait this long before the next try. */
+  slowDown(ms = 10000): void {
+    this.retryMs = ms;
   }
 
   close(): void {
@@ -157,6 +163,7 @@ export class Connection {
       if (this.closed) return;
       this.opts.onStatus(this.everConnected ? 'reconnecting' : 'connecting');
       setTimeout(() => this.open(), this.retryMs);
+      // A wait set by slowDown() is for one try.
       this.retryMs = Math.min(this.retryMs * 1.5, 2000);
     };
     ws.onerror = () => ws.close();

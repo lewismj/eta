@@ -5,6 +5,7 @@ import { For, Show, createEffect } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { render } from 'solid-js/web';
 import { Connection, Message, Status } from './protocol';
+import { sessionKey } from './session';
 import { downloadText } from './download';
 import type { UiNode } from './model';
 import { setSender, str } from './model';
@@ -22,6 +23,8 @@ interface AppState {
   tree: UiNode | null;
   rev: number;
   status: Status;
+  /** Why the app has stopped for this page, or that it is full. */
+  notice: { kind: 'ended' | 'busy'; message: string } | null;
   toasts: Toast[];
 }
 
@@ -29,6 +32,7 @@ const [state, setState] = createStore<AppState>({
   tree: null,
   rev: 0,
   status: 'connecting',
+  notice: null,
   toasts: [],
 });
 
@@ -50,9 +54,12 @@ function readStoredTheme(): string | null {
   }
 }
 
+let connection: Connection | null = null;
+
 function onMessage(msg: Message): void {
   switch (msg.type) {
     case 'render': {
+      if (state.notice) setState('notice', null);
       const tree = msg.tree as UiNode;
       // The app's own 'theme applies once, unless the host or viewer chose.
       if (!appThemeApplied) {
@@ -67,6 +74,18 @@ function onMessage(msg: Message): void {
     }
     case 'error':
       pushToast('Handler error', String(msg.message ?? ''));
+      break;
+    // Both only under ui:serve. The connection keeps trying while the app is
+    // full, but a page whose session has ended starts again only when asked.
+    case 'busy':
+      connection?.slowDown();
+      setState('notice', { kind: 'busy', message: String(msg.message ?? '') });
+      break;
+    case 'ended':
+      connection?.close();
+      sessionKey.forget();
+      setState('notice', { kind: 'ended', message: String(msg.message ?? '') });
+      setState('status', 'ended');
       break;
     case 'download':
       downloadText(String(msg.text ?? ''), String(msg.filename ?? ''), String(msg.mime ?? ''));
@@ -91,17 +110,19 @@ if (window.__ETA_FIXTURE__) {
   // Tests send later messages (an update after the first frame) through this.
   window.__ETA_SEND__ = onMessage;
 } else {
-  const connection = Connection.fromLocation({
+  const live = Connection.fromLocation(sessionKey.value, {
     onMessage,
     onStatus: (s) => setState('status', s),
   });
-  setSender((m) => connection.send(m));
+  connection = live;
+  setSender((m) => live.send(m));
 }
 
 const statusLabel: Record<Status, string> = {
   connecting: 'Connecting…',
   live: 'Live',
   reconnecting: 'Waiting for Eta…',
+  ended: 'Stopped',
 };
 
 function App() {
@@ -147,6 +168,18 @@ function App() {
           {statusLabel[state.status]}
         </span>
       </header>
+      <Show when={state.notice}>
+        {(n) => (
+          <div class="app-notice" role="alert">
+            <span>{n().message || 'This page has stopped.'}</span>
+            <Show when={n().kind === 'ended'} fallback={<span>Trying again…</span>}>
+              <button type="button" onClick={() => location.reload()}>
+                Reload
+              </button>
+            </Show>
+          </div>
+        )}
+      </Show>
       <main class="app-body">
         <Show when={state.tree} fallback={<div class="app-empty">Waiting for the Eta program…</div>}>
           {(tree) => <Children node={tree()} />}

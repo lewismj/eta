@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
@@ -582,6 +583,249 @@ BOOST_AUTO_TEST_CASE(workbench_opens_on_scenarios_and_solves_a_reverse_stress_te
     app.event(handler_id(*add, "on-click"));
     auto added = app.next_render();
     BOOST_TEST(find_one(added["tree"], "bars")->operator[]("p")["categories"].as_array().size() == 8u);
+}
+
+// ---------------------------------------------------------------------------
+// ui:serve: many browsers, each with an actor of its own
+// ---------------------------------------------------------------------------
+
+namespace {
+
+const char* const kServeApp = R"eta(
+(module serve_test
+  (import std.actor std.time std.ui)
+  (begin
+    (defun add (s key) (ui:update! s key (lambda (n) (+ n 1))))
+    (defun view (s)
+      (when (ui:get s 'broken) (error "view failed" 'private-detail))
+      (ui:window "Serve"
+        (ui:stat "Clicks" (ui:get s 'clicks))
+        (ui:stat "Messages" (ui:get s 'messages))
+        (ui:button "add" 'on-click (lambda (ev) (add s 'clicks)))
+        (ui:button "slow" 'on-click (lambda (ev) (time:sleep-ms 4000) (add s 'clicks)))
+        (ui:button "fail" 'on-click (lambda (ev) (error "handler failed")))
+        (ui:button "save" 'on-click (lambda (ev) (ui:download "mine" "mine.txt")))
+        (ui:button "break" 'on-click (lambda (ev) (ui:set! s 'broken #t)))
+        (ui:button "kill" 'on-click (lambda (ev) (kill (self))))
+        (ui:button "stop" 'on-click (lambda (ev) (ui:stop)))))
+    (defun new-state (who)
+      (send (self) 'hello)
+      (ui:state 'clicks 0 'messages 0 'broken #f))
+    (defun on-message (s m) (when (eq? m 'hello) (add s 'messages)))
+    (ui:serve view new-state 'id "eta.tests.serve" 'max-sessions 8 'grace-ms 3000 'on-message on-message)))
+)eta";
+
+/// A ui:serve app in a process of its own.
+class ServedApp {
+public:
+    ServedApp() {
+        const std::string etai = ETA_ETAI_PATH;
+        if (etai.empty() || !fs::exists(etai)) return;
+        const auto app = home_.root / "serve_test.eta";
+        std::ofstream(app) << kServeApp;
+        no_browser_.emplace("ETA_UI", "none");
+        std::string cmd = "\"" + etai + "\" --path \"" + std::string(ETA_STDLIB_DIR) + "\" \"" + app.string() + "\"";
+#ifdef _WIN32
+        cmd = "\"" + cmd + "\"";
+#endif
+        runner_ = std::thread([cmd, done = done_] { (void)std::system(cmd.c_str()); *done = true; });
+        const auto file = home_.root / "config" / "eta" / "ui" / "eta.tests.serve.url";
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        std::string url;
+        while (url.empty() && !*done_ && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::ifstream in(file);
+            std::getline(in, url);
+        }
+        // Not BOOST_REQUIRE: that would leave runner_ unjoined.
+        if (url.empty()) {
+            BOOST_ERROR("the ui:serve app did not publish its URL");
+            return;
+        }
+        at_ = parse_url(url);
+        running_ = true;
+    }
+
+    ~ServedApp() {
+        for (int attempt = 0; running_ && attempt < 3 && !*done_; ++attempt) {
+            click_stop();
+            for (int i = 0; i < 100 && !*done_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!runner_.joinable()) return;
+        if (*done_) {
+            runner_.join();
+        } else {
+            // Waiting for it would hang the whole test run.
+            BOOST_ERROR("the ui:serve app did not stop; its process is still running");
+            runner_.detach();
+        }
+    }
+
+    [[nodiscard]] bool running() const { return running_; }
+    [[nodiscard]] int port() const { return at_.port; }
+    [[nodiscard]] std::string query(const std::string& key) const { return "?t=" + at_.token + "&s=" + key; }
+
+private:
+    void click_stop() {
+        WsClient last(at_.port, query(std::string(32, 'f')));
+        while (last.connected() && !*done_) {
+            const auto frame = last.read_frame();
+            if (!frame) return;
+            const auto f = decode(*frame);
+            if (const auto* stop = find_one(f.body()["tree"], "button", with_label("stop"))) {
+                last.send_json("{\"type\":\"event\",\"h\":"
+                               + ui::json_quote((*stop)["p"]["on-click"]["$h"].as_string())
+                               + ",\"data\":{}}");
+                // Not another read: one that starts as the app closes the
+                // connection waits for its whole timeout. Stay connected, so
+                // that the click is not lost.
+                for (int i = 0; i < 50 && !*done_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                return;
+            }
+        }
+    }
+
+    TempUiHome home_;
+    std::optional<ScopedEnv> no_browser_;
+    ParsedUrl at_;
+    std::thread runner_;
+    /// Shared with runner_, which may outlive this object.
+    std::shared_ptr<std::atomic<bool>> done_ = std::make_shared<std::atomic<bool>>(false);
+    bool running_{false};
+};
+
+/// One browser on a ServedApp.
+class Visitor {
+public:
+    Visitor(const ServedApp& app, char key) : client_(app.port(), app.query(std::string(32, key))) {
+        BOOST_REQUIRE(client_.connected());
+    }
+
+    /// Read until a message of `type`, remembering the newest page.
+    json::Value until(const std::string& type) {
+        for (int i = 0; i < 50; ++i) {
+            const auto frame = client_.read_frame();
+            BOOST_REQUIRE_MESSAGE(frame.has_value(), "no message while waiting for " + type);
+            last_ = decode(*frame);
+            const auto got = last_.body()["type"].as_string();
+            if (got == "render") page_ = last_.body();
+            if (got == type) return last_.body();
+        }
+        BOOST_FAIL("no message of type " + type);
+        return {};
+    }
+
+    /// Read pages until a figure has this value.
+    void until_stat(const std::string& label, double value) {
+        for (int i = 0; i < 50; ++i) {
+            if (!page_.is_object()) until("render");
+            if (stat(label) == value) return;
+            until("render");
+        }
+        BOOST_FAIL("the figure " + label + " never had the value expected");
+    }
+
+    double stat(const std::string& label) {
+        const auto* node = find_one(page_["tree"], "stat", with_label(label));
+        BOOST_REQUIRE(node);
+        return number((*node)["p"]["value"]);
+    }
+
+    void click(const std::string& label) {
+        const auto* node = find_one(page_["tree"], "button", with_label(label));
+        BOOST_REQUIRE(node);
+        BOOST_REQUIRE(client_.send_json("{\"type\":\"event\",\"h\":" + ui::json_quote(handler_id(*node, "on-click"))
+                                        + ",\"data\":{}}"));
+    }
+
+private:
+    WsClient client_;
+    DecodedFrame last_;
+    json::Value page_;
+};
+
+}  // namespace
+
+BOOST_AUTO_TEST_CASE(served_browsers_do_not_share_state) {
+    ServedApp app;
+    if (!app.running()) return;
+    Visitor a(app, 'a');
+    Visitor b(app, 'b');
+    // Each page's actor got the message it sent itself, once.
+    a.until_stat("Messages", 1);
+    b.until_stat("Messages", 1);
+
+    a.click("add");
+    a.click("add");
+    a.until_stat("Clicks", 2);
+    b.click("add");
+    b.until_stat("Clicks", 1);
+
+    // Files and errors go to the browser that caused them: b's next message
+    // after these is still its own page.
+    a.click("save");
+    BOOST_TEST(a.until("download")["text"].as_string() == "mine");
+    a.click("fail");
+    a.until("error");
+    b.click("add");
+    b.until_stat("Clicks", 2);
+    BOOST_TEST(a.stat("Clicks") == 2.0);
+}
+
+BOOST_AUTO_TEST_CASE(a_served_page_keeps_its_place_over_a_reload) {
+    ServedApp app;
+    if (!app.running()) return;
+    {
+        Visitor a(app, 'a');
+        a.until("render");
+        a.click("add");
+        a.until_stat("Clicks", 1);
+    }
+    {
+        Visitor again(app, 'a');
+        again.until_stat("Clicks", 1);
+        again.click("add");
+        again.until_stat("Clicks", 2);
+    }
+    // Longer than 'grace-ms and the longest the server may take to notice
+    // that a browser has left (UiServer::kQuietMs): the state is gone.
+    std::this_thread::sleep_for(std::chrono::milliseconds(ui::UiServer::kQuietMs + 5000));
+    Visitor late(app, 'a');
+    late.until("render");
+    BOOST_TEST(late.stat("Clicks") == 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(a_slow_or_failing_served_page_holds_up_nobody_else) {
+    ServedApp app;
+    if (!app.running()) return;
+    Visitor other(app, 'a');
+    other.until("render");
+
+    Visitor slow(app, 'b');
+    slow.until("render");
+    slow.click("slow");
+    const auto start = std::chrono::steady_clock::now();
+    other.click("add");
+    other.until_stat("Clicks", 1);
+    const auto waited = std::chrono::steady_clock::now() - start;
+    BOOST_TEST((waited < std::chrono::seconds(2)));
+    slow.until_stat("Clicks", 1);
+
+    // A view that fails ends its own session, without showing the details.
+    Visitor broken(app, 'c');
+    broken.until("render");
+    broken.click("break");
+    const auto ended = broken.until("ended");
+    BOOST_TEST(ended["message"].as_string().find("private-detail") == std::string::npos);
+
+    // So does an actor that is killed, which cannot end its session itself.
+    Visitor killed(app, 'd');
+    killed.until("render");
+    killed.click("kill");
+    killed.until("ended");
+
+    other.click("add");
+    other.until_stat("Clicks", 2);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

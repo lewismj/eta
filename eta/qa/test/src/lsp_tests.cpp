@@ -2326,6 +2326,139 @@ eta = ">=0.2"
     BOOST_TEST(!has_unknown_import);
 }
 
+/// An app that depends on a package with declared native primitives, laid out
+/// as `eta` installs it. There is no library: the server must not need one.
+struct NativePackageProject {
+    TempDir tmp;
+    LspCurrentPathGuard cwd_guard;
+    LspEnvVarGuard env_guard{"ETA_MODULE_PATH"};
+
+    NativePackageProject() {
+        fs::create_directories(tmp.path / "cwd");
+        fs::create_directories(tmp.path / "stdlib");
+        fs::current_path(tmp.path / "cwd");
+        env_guard.set((tmp.path / "stdlib").string());
+        tmp.create_file("app/eta.toml", R"toml(
+[package]
+name = "app"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+
+[dependencies]
+board = { path = "../board" }
+)toml");
+        tmp.create_file("app/eta.lock", R"toml(
+version = 2
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = "root"
+dependencies = ["board@0.1.0"]
+
+[[package]]
+name = "board"
+version = "0.1.0"
+source = "path+../board"
+dependencies = []
+)toml");
+        tmp.create_file(kBoard + "/eta.toml", R"toml(
+[package]
+name = "board"
+version = "0.1.0"
+license = "MIT"
+
+[compatibility]
+eta = ">=0.2"
+
+[native]
+kind = "sidecar"
+abi = "eta-native-v1"
+id = "test.board.sidecar"
+entry = "register_board_v1"
+primitives = ["%test-board/1", "%test-moves/1+"]
+
+[[native.targets]]
+triple = "x86_64-pc-windows-msvc"
+artifact = "libs/board.dll"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+)toml");
+    }
+
+    void write_board(const std::string& text) const { tmp.create_file(kBoard + "/src/board/rules.eta", text); }
+
+    /// The compiler's errors for a document, as last published.
+    [[nodiscard]] std::vector<json::Value> errors(const std::string& rel, const std::string& text) const {
+        const auto uri = eta::lsp::LspServer::path_to_uri(tmp.create_file(rel, text).string());
+        const auto batches = find_diagnostics_for_uri(run_server(build_input(uri, text, {})), uri);
+        BOOST_REQUIRE(!batches.empty());
+        std::vector<json::Value> out;
+        for (const auto& diag : batches.back().as_array()) {
+            if (diag.get_string("source").value_or("") == "eta") out.push_back(diag);
+        }
+        return out;
+    }
+
+    static inline const std::string kBoard = "app/.eta/modules/board-0.1.0";
+    static inline const std::string kRules =
+        "(module board.rules\n"
+        "  (export board moves)\n"
+        "  (begin\n"
+        "    (defun board (fen) (%test-board fen))\n"
+        "    (defun moves (b) (%test-moves b))))\n";
+};
+
+BOOST_AUTO_TEST_CASE(primitives_declared_by_packages_are_known) {
+    const NativePackageProject project;
+    project.write_board(NativePackageProject::kRules);
+
+    for (const auto& [rel, text] : std::vector<std::pair<std::string, std::string>>{
+             {"app/src/app.eta", "(module app (import board.rules) (begin (moves (board \"x\"))))\n"},
+             {"app/tests/app.eta", "(module app.test (import board.rules) (begin (board \"x\")))\n"},
+             {"app/src/direct.eta", "(module direct (begin (%test-board \"x\")))\n"},
+             {NativePackageProject::kBoard + "/src/board/rules.eta", NativePackageProject::kRules},
+         }) {
+        BOOST_TEST_CONTEXT(rel) {
+            for (const auto& error : project.errors(rel, text)) {
+                BOOST_ERROR(error.get_string("message").value_or(""));
+            }
+        }
+    }
+
+    const auto errors = project.errors("app/src/app.eta", "(module app (begin (%test-missing 1)))\n");
+    BOOST_REQUIRE(errors.size() == 1u);
+    BOOST_TEST(errors[0].get_string("message").value_or("").find("%test-missing") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(an_error_in_an_imported_file_is_shown_on_the_import) {
+    const NativePackageProject project;
+    project.tmp.create_file("app/src/middle.eta",
+                            "(module middle (export m) (import board.rules) (begin (define m board)))\n");
+    project.write_board(
+        "(module board.rules\n"
+        "  (export board)\n"
+        "  (begin\n"
+        "\n"
+        "\n"
+        "    (defun board (fen) (test-misspelt fen))))\n");
+
+    for (const std::string import : {"board.rules", "middle"}) {
+        BOOST_TEST_CONTEXT(import) {
+            const auto errors = project.errors(
+                "app/src/app.eta", "(module app\n  (import " + import + ")\n  (begin 1))\n");
+            BOOST_REQUIRE(errors.size() == 1u);
+            const auto message = errors[0].get_string("message").value_or("");
+            BOOST_TEST(message.find("in imported module board.rules") != std::string::npos, message);
+            BOOST_TEST(message.find("rules.eta:6)") != std::string::npos, message);
+            BOOST_TEST(message.find("test-misspelt") != std::string::npos, message);
+            BOOST_TEST(errors[0]["range"]["start"].get_int("line").value_or(-1) == 1);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 

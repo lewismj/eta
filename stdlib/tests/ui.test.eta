@@ -611,10 +611,21 @@
               (failed? (catch (ui:register-widget! 'demo/board (fs:path-join dir "missing.js")))))
             (fs:delete-file script)))))
 
+    (define test-serve-arguments
+      (make-test
+        "ui:serve needs an id and a procedure that makes the state"
+        (lambda ()
+          (let ((view (lambda (s) (ui:window "x"))) (state (lambda (who) (ui:state))))
+            (assert-true (raises? (lambda () (ui:serve view state))))
+            (assert-true (raises? (lambda () (ui:serve view state 'id 7))))
+            (assert-true (raises? (lambda () (ui:serve view (ui:state) 'id "eta.tests.serve"))))
+            (assert-equal #f (ui:url))))))
+
     (define suite
       (make-group
         "std.ui"
         (list
+          test-serve-arguments
           test-register-widget
           test-parse-props-and-children
           test-render-wire-shape

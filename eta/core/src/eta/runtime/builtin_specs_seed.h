@@ -698,6 +698,13 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%ui-client-count", 0, false);
     r("%ui-window",       4, false);
     r("%ui-add-widget",   2, false);
+    r("%ui-serve-start",     4, false);
+    r("%ui-serve-next",      1, false);
+    r("%ui-session-recv",    1, false);
+    r("%ui-session-send",    3, false);
+    r("%ui-session-away-ms", 1, false);
+    r("%ui-session-user",    1, false);
+    r("%ui-session-end",     3, false);
 }
 
 } // namespace detail

@@ -233,6 +233,7 @@ std::vector<LspDiagnostic> LspServer::compute_document_diagnostics(
      */
     auto all_forms = std::move(*expanded_res);
     std::unordered_map<std::string, std::vector<std::string>> compiled_module_exports;
+    std::vector<ImportedFile> imported_files;
     {
         using namespace reader::utils;
         std::unordered_set<std::string> seen_modules;
@@ -244,19 +245,31 @@ std::vector<LspDiagnostic> LspServer::compute_document_diagnostics(
                 seen_modules.insert(name_sym->name);
         }
         preload_module_deps(
-            all_forms, seen_modules, compiled_module_exports, importer_dir);
+            all_forms, seen_modules, compiled_module_exports, imported_files, importer_dir);
     }
+
+    /// An error in an imported file is shown on the import that led to it: its
+    /// own position means nothing in this document.
+    const auto add_error = [&](const reader::parser::Span& span, const std::string& message) {
+        LspDiagnostic d;
+        d.severity = 1;
+        d.message = message;
+        auto shown = span;
+        if (span.file_id > 0 && span.file_id <= imported_files.size()) {
+            const auto& file = imported_files[span.file_id - 1];
+            shown = file.imported_at;
+            d.message = "in imported module " + file.module_name + " (" + file.path.string() + ":"
+                + std::to_string(span.start.line) + "): " + message;
+        }
+        d.range = span_to_range(shown.start.line, shown.start.column,
+                                shown.end.line, shown.end.column);
+        diags.push_back(std::move(d));
+    };
 
     reader::ModuleLinker linker;
     auto idx_res = linker.index_modules(all_forms);
     if (!idx_res) {
-        const auto& err = idx_res.error();
-        LspDiagnostic d;
-        d.severity = 1;
-        d.range = span_to_range(err.span.start.line, err.span.start.column,
-                                err.span.end.line, err.span.end.column);
-        d.message = err.message;
-        diags.push_back(std::move(d));
+        add_error(idx_res.error().span, idx_res.error().message);
         return diags;
     }
 
@@ -265,26 +278,14 @@ std::vector<LspDiagnostic> LspServer::compute_document_diagnostics(
             module_name,
             std::span<const std::string>(exports.data(), exports.size()));
         if (!compiled_idx_res) {
-            const auto& err = compiled_idx_res.error();
-            LspDiagnostic d;
-            d.severity = 1;
-            d.range = span_to_range(err.span.start.line, err.span.start.column,
-                                    err.span.end.line, err.span.end.column);
-            d.message = err.message;
-            diags.push_back(std::move(d));
+            add_error(compiled_idx_res.error().span, compiled_idx_res.error().message);
             return diags;
         }
     }
 
     auto link_res = linker.link();
     if (!link_res) {
-        const auto& err = link_res.error();
-        LspDiagnostic d;
-        d.severity = 1;
-        d.range = span_to_range(err.span.start.line, err.span.start.column,
-                                err.span.end.line, err.span.end.column);
-        d.message = err.message;
-        diags.push_back(std::move(d));
+        add_error(link_res.error().span, link_res.error().message);
         return diags;
     }
 
@@ -292,15 +293,10 @@ std::vector<LspDiagnostic> LspServer::compute_document_diagnostics(
     semantics::SemanticAnalyzer sa;
     runtime::BuiltinEnvironment builtins;
     runtime::register_builtin_specs(builtins);
+    register_package_primitives(builtins, importer_dir, imported_files);
     auto sem_res = sa.analyze_all(all_forms, linker, builtins);
     if (!sem_res) {
-        const auto& err = sem_res.error();
-        LspDiagnostic d;
-        d.severity = 1;
-        d.range = span_to_range(err.span.start.line, err.span.start.column,
-                                err.span.end.line, err.span.end.column);
-        d.message = err.message;
-        diags.push_back(std::move(d));
+        add_error(sem_res.error().span, sem_res.error().message);
         return diags;
     }
 

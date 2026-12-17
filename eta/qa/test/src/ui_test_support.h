@@ -139,9 +139,14 @@ inline ParsedUrl parse_url(const std::string& url) {
 /// Minimal blocking WebSocket client built on NNG's stream API.
 class WsClient {
 public:
-    WsClient(int port, const std::string& query) {
+    /// `headers`: extra request headers, each "Name: value\r\n".
+    WsClient(int port, const std::string& query, const std::string& headers = {}) {
         const std::string url = "ws://127.0.0.1:" + std::to_string(port) + "/ws" + query;
         BOOST_REQUIRE_EQUAL(nng_stream_dialer_alloc(&dialer_, url.c_str()), 0);
+        if (!headers.empty()) {
+            BOOST_REQUIRE_EQUAL(nng_stream_dialer_set_string(
+                dialer_, NNG_OPT_WS_REQUEST_HEADERS, headers.c_str()), 0);
+        }
         BOOST_REQUIRE_EQUAL(nng_aio_alloc(&aio_, nullptr, nullptr), 0);
         nng_aio_set_timeout(aio_, 3000);
         nng_stream_dialer_dial(dialer_, aio_);
