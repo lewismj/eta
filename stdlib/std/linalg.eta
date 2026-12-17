@@ -21,6 +21,12 @@
 ;;;   (linalg:lstsq a b)           least-squares solution
 ;;;   (linalg:det a)               determinant
 ;;;   (linalg:expm a)              matrix exponential
+;;;   (linalg:qp q c lo hi total)  least x'Qx/2 + c'x, bounded, adding to total
+;;;   (linalg:dot a b)             inner product
+;;;   (linalg:axpy s x y)          y + s x
+;;;   (linalg:times a b)           entry by entry product
+;;;   (linalg:gram x [weights])    X'X, or X' diag(w) X
+;;;   (linalg:cumsum a)            running totals
 
 (module std.linalg
   (import std.core)
@@ -40,7 +46,13 @@
     linalg:cholesky
     linalg:lstsq
     linalg:det
-    linalg:expm)
+    linalg:expm
+    linalg:qp
+    linalg:dot
+    linalg:axpy
+    linalg:times
+    linalg:gram
+    linalg:cumsum)
   (begin
 
     (defun %times (n f) (let loop ((i 0)) (when (< i n) (f i) (loop (+ i 1)))))
@@ -188,4 +200,57 @@
     ;; The matrix exponential exp(a) of a square matrix.
     ;;@example
     ;; (linalg:expm (linalg:matrix 2 2 0.0))
-    (defun linalg:expm (a) (%linalg-expm a))))
+    (defun linalg:expm (a) (%linalg-expm a))
+
+    ;;@doc (linalg:qp q c lo hi total)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The x that minimises x'Qx/2 + c'x with entries adding up to `total`
+    ;; and each between `lo` and `hi` (a number for all, or a vector), by an
+    ;; exact active-set method. Q must be symmetric and positive definite, and
+    ;; the bounds finite. #f when no x meets the bounds and the total, or Q is
+    ;; not positive definite. A long-only portfolio: lo 0, hi the cap, total 1.
+    ;;@example
+    ;; (linalg:qp (linalg:identity 2) (vector -1.0 0.0) 0.0 1.0 1.0)
+    (defun linalg:qp (q c lo hi total) (%linalg-qp q c lo hi total))
+
+    ;;@doc (linalg:dot a b)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The inner product of two vectors (or lists) of one length.
+    ;;@example
+    ;; (linalg:dot (vector 1.0 2.0) (vector 3.0 4.0))
+    (defun linalg:dot (a b) (%linalg-dot a b))
+
+    ;;@doc (linalg:axpy s x y)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The vector y + s x, as a fresh vector: s = 1 adds, s = -1 takes x from y.
+    ;;@example
+    ;; (linalg:axpy 2.0 (vector 1.0 1.0) (vector 0.0 1.0))
+    (defun linalg:axpy (s x y) (%linalg-axpy s x y))
+
+    ;;@doc (linalg:times a b)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The entry by entry product of two vectors of one length.
+    ;;@example
+    ;; (linalg:times (vector 1.0 2.0) (vector 3.0 4.0))
+    (defun linalg:times (a b) (%linalg-times a b))
+
+    ;;@doc (linalg:gram x . weights)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; X'X, the products of every pair of columns of x: the left side of the
+    ;; normal equations. With `weights`, one per row, X' diag(w) X.
+    ;;@example
+    ;; (linalg:gram (vector (vector 1.0 2.0) (vector 3.0 4.0)))
+    (defun linalg:gram (x . weights) (%linalg-gram x (if (null? weights) #f (car weights))))
+
+    ;;@doc (linalg:cumsum a)
+    ;;@category Linear algebra
+    ;;@module std.linalg
+    ;; The running totals of a vector: entry i is the sum of entries 0 to i.
+    ;;@example
+    ;; (linalg:cumsum (vector 1.0 2.0 3.0))
+    (defun linalg:cumsum (a) (%linalg-cumsum a))))

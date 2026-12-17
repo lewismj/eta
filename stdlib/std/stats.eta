@@ -23,6 +23,8 @@
     stats:median
     stats:covariance
     stats:correlation
+    stats:ranks
+    stats:spearman
     stats:ci
     stats:ci-lower
     stats:ci-upper
@@ -263,6 +265,24 @@
     ;; All accept either:
     ;;   (fn (list seq1 seq2 ...))           list of numeric sequences
     ;;   (fn fact-table '(col1 col2 ...))    fact-table + column indices
+
+    ;;@doc (stats:ranks xs)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The ranks of a list or vector of numbers, from 0 for the smallest, as a
+    ;; vector. Equal values share the mean of their ranks.
+    ;;@example
+    ;; (stats:ranks (vector 10.0 30.0 10.0))
+    (defun stats:ranks (xs) (%linalg-ranks xs))
+
+    ;;@doc (stats:spearman xs ys)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; Spearman's rank correlation, ties sharing their mean rank; 0 when either
+    ;; side does not vary.
+    ;;@example
+    ;; (stats:spearman (vector 1.0 2.0 3.0) (vector 1.0 4.0 9.0))
+    (defun stats:spearman (xs ys) (%linalg-spearman xs ys))
 
     ;;@doc (stats:mean-vec data . rest)
     ;;@category Stats

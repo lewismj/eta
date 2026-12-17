@@ -4,6 +4,18 @@
 
 ---
 
+## 0.4.4 (2026-12-17)
+
+### Added
+
+- `linalg:qp` solves a quadratic problem with bounds and a fixed total, such as
+  a long-only portfolio with a cap, exactly and natively.
+- `linalg:dot`, `linalg:axpy`, `linalg:times`, `linalg:gram` and
+  `linalg:cumsum`: native vector operations.
+- `stats:ranks` and `stats:spearman`, with ties sharing their mean rank.
+
+---
+
 ## 0.4.3 (2026-12-16)
 
 ### Added

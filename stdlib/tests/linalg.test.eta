@@ -127,6 +127,54 @@
             "empty matrices"
             (lambda ()
               (assert-equal 0 (linalg:rows (linalg:inverse (vector))))
-              (assert-approx-equal 1.0 (linalg:det (vector)) 1e-12))))))
+              (assert-approx-equal 1.0 (linalg:det (vector)) 1e-12)))
+          (make-test
+            "dot, axpy, times, cumsum and gram"
+            (lambda ()
+              (assert-approx-equal 11.0 (linalg:dot (vector 1.0 2.0) '(3 4)) 1e-12)
+              (assert-vector-approx (vector 2.0 3.0) (linalg:axpy 2.0 (vector 1.0 1.0) (vector 0.0 1.0)))
+              (assert-vector-approx (vector 3.0 8.0) (linalg:times (vector 1.0 2.0) (vector 3.0 4.0)))
+              (assert-vector-approx (vector 1.0 3.0 6.0) (linalg:cumsum (vector 1.0 2.0 3.0)))
+              (assert-vector-approx (vector) (linalg:cumsum (vector)))
+              (assert-matrix-approx (vector (vector 10.0 14.0) (vector 14.0 20.0)) (linalg:gram m22))
+              (assert-matrix-approx (vector (vector 19.0 26.0) (vector 26.0 36.0)) (linalg:gram m22 (vector 1.0 2.0)))))
+          (make-test
+            "qp: inside the bounds, at a bound, at a cap, and with nothing to choose"
+            (lambda ()
+              (let ((eye (linalg:identity 3)))
+                ;; Inside: x = -c less a constant that makes the total 1.
+                (assert-vector-approx (vector 0.5 0.3 0.2) (linalg:qp eye (vector -0.5 -0.3 -0.2) 0.0 1.0 1.0))
+                ;; The third would be -0.2: held at 0, the others share 1.
+                (assert-vector-approx (vector 0.65 0.35 0.0) (linalg:qp eye (vector -0.8 -0.5 0.0) 0.0 1.0 1.0))
+                (assert-vector-approx (vector 0.4 0.4 0.2) (linalg:qp eye (vector -0.9 -0.5 0.0) 0.0 (vector 0.4 0.4 1.0) 1.0))
+                (assert-vector-approx (vector 0.2 0.3 0.5) (linalg:qp eye (vector 5.0 0.0 0.0) (vector 0.2 0.3 0.5) (vector 0.2 0.3 0.5) 1.0)))))
+          (make-test
+            "qp meets the conditions for the optimum on a correlated problem"
+            (lambda ()
+              (let* ((n 40)
+                     (b (list->vector (map (lambda (i) (vector (sin (* 1.7 i)) (cos (* 0.9 i)) (sin (+ 1.0 (* 0.3 i))))) (iota n))))
+                     (q (linalg:mul b (linalg:transpose b)))
+                     (c (list->vector (map (lambda (i) (* 0.3 (cos (* 2.3 i)))) (iota n)))))
+                (for-each (lambda (i) (linalg:set! q i i (+ (linalg:ref q i i) 0.05 (* 0.01 i)))) (iota n))
+                (for-each
+                  (lambda (cap)
+                    (let* ((x (linalg:qp q c 0.0 cap 1.0))
+                           (g (linalg:axpy 1.0 (linalg:mul q x) c))
+                           (over (lambda (ok? f start) (foldl (lambda (acc i) (if (ok? (vector-ref x i)) (f acc (vector-ref g i)) acc)) start (iota n)))))
+                      (assert-approx-equal 1.0 (foldl + 0.0 (vector->list x)) 1e-12)
+                      (assert-true (every? (lambda (w) (and (>= w 0.0) (<= w cap))) (vector->list x)))
+                      ;; Nothing that could rise has a lower gradient than
+                      ;; anything that could fall.
+                      (assert-true (<= (- (over (lambda (w) (> w 0.0)) max -1e9) (over (lambda (w) (< w cap)) min 1e9)) 1e-9))))
+                  '(1.0 0.1 0.03 0.025)))))
+          (make-test
+            "qp gives #f when nothing fits or the problem is not convex, and refuses bad sizes"
+            (lambda ()
+              (let ((eye (linalg:identity 2)) (c (vector 0.0 0.0)) (refused? (lambda (r) (not (and (pair? r) (eq? (car r) '%ok))))))
+                (assert-false (linalg:qp eye c 0.0 0.4 1.0))
+                (assert-false (linalg:qp eye c 0.6 1.0 1.0))
+                (assert-false (linalg:qp (vector (vector 1.0 3.0) (vector 3.0 1.0)) c 0.0 1.0 1.0))
+                (assert-true (refused? (catch (cons '%ok (linalg:qp eye (vector 0.0) 0.0 1.0 1.0)))))
+                (assert-true (refused? (catch (cons '%ok (linalg:dot (vector 1.0) (vector 1.0 2.0))))))))))))
 
     (print-tap (run suite))))

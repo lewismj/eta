@@ -20,6 +20,17 @@
  *   %linalg-expm     (a)    matrix exponential (scaling and squaring
  *                           with Pade approximants, Higham 2005; plain
  *                           Eigen/Dense, no unsupported modules)
+ *   %linalg-qp       (q c lo hi total)  the x minimising x'Qx/2 + c'x with
+ *                           sum x = total and lo <= x <= hi; #f when there
+ *                           is no such x or Q is not positive definite
+ *   %linalg-dot      (a b)  inner product
+ *   %linalg-axpy     (s x y)  y + s x
+ *   %linalg-times    (a b)  entry by entry product
+ *   %linalg-gram     (x w)  X'X, or X' diag(w) X; w is #f for none
+ *   %linalg-cumsum   (a)    running totals
+ *   %linalg-ranks    (a)    ranks from 0, equal values sharing their mean
+ *   %linalg-spearman (a b)  correlation of those ranks; 0 when one side
+ *                           does not vary
  *
  * Registered by register_stats_primitives, after %stats-ols-multi (the
  * order must match builtin_specs_seed.h).
@@ -29,7 +40,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <expected>
+#include <numeric>
+#include <optional>
 #include <span>
 #include <utility>
 #include <string>
@@ -247,6 +261,158 @@ inline Eigen::MatrixXd expm_pade(const Eigen::MatrixXd& a0) {
     return r;
 }
 
+enum class QpStatus : std::uint8_t { Optimal, Infeasible, NotConvex, NoConvergence };
+
+struct QpResult {
+    QpStatus status{QpStatus::Infeasible};
+    Eigen::VectorXd x;
+};
+
+/**
+ * Minimise x'Qx/2 + c'x subject to sum x = total and lo <= x <= hi, with Q
+ * symmetric positive definite and finite bounds: long-only portfolios,
+ * mixtures and the like.
+ *
+ * A primal active-set method. Each variable is free or held at a bound.
+ * The free ones are moved to their optimum given the rest, by Cholesky on
+ * their block of Q: p = u - m v with Q u = -g, Q v = 1 and m chosen so that
+ * the total does not change. If a bound is in the way, go as far as it and
+ * hold that variable there. Otherwise compare what the held variables would
+ * gain by moving: while some pair (one that may rise, one that may fall)
+ * gains, release both; when none does, the Karush-Kuhn-Tucker conditions
+ * hold and x is the optimum, which is unique. The work per step depends on
+ * the free variables only, unlike the general solver in clp/qp_solver.cpp.
+ */
+inline QpResult box_budget_qp(const Eigen::MatrixXd& q0, const Eigen::VectorXd& c,
+                              const Eigen::VectorXd& lo, const Eigen::VectorXd& hi,
+                              const double total) {
+    using Eigen::Index;
+    using Eigen::VectorXd;
+    enum class At : std::uint8_t { Free, Low, High, Fixed };
+
+    const Index n = c.size();
+    const double scale = std::max({1.0, std::abs(total), lo.cwiseAbs().sum(), hi.cwiseAbs().sum()});
+    const double slack = 1e-12 * scale;
+    if ((lo.array() > hi.array()).any() || lo.sum() > total + slack || hi.sum() < total - slack)
+        return {};
+
+    const Eigen::MatrixXd q = 0.5 * (q0 + q0.transpose());
+
+    /// Start the same fraction of the way between every pair of bounds.
+    const double width = (hi - lo).sum();
+    const double part = width > 0.0 ? std::clamp((total - lo.sum()) / width, 0.0, 1.0) : 0.0;
+    VectorXd x = lo + part * (hi - lo);
+    std::vector<At> at(static_cast<std::size_t>(n), At::Free);
+    for (Index i = 0; i < n; ++i) {
+        auto& a = at[static_cast<std::size_t>(i)];
+        if (lo(i) == hi(i)) a = At::Fixed;
+        else if (x(i) <= lo(i)) a = At::Low;
+        else if (x(i) >= hi(i)) a = At::High;
+    }
+
+    std::vector<Index> loose;
+    loose.reserve(static_cast<std::size_t>(n));
+    const std::size_t limit = 200 + 50 * static_cast<std::size_t>(n);
+    for (std::size_t iter = 0; iter < limit; ++iter) {
+        loose.clear();
+        for (Index i = 0; i < n; ++i)
+            if (at[static_cast<std::size_t>(i)] == At::Free) loose.push_back(i);
+        VectorXd g = q * x + c;
+
+        if (loose.size() > 1) {
+            const Eigen::LLT<Eigen::MatrixXd> llt(q(loose, loose));
+            if (llt.info() != Eigen::Success) return {.status = QpStatus::NotConvex, .x = {}};
+            const VectorXd u = llt.solve(-g(loose));
+            const VectorXd v = llt.solve(VectorXd::Ones(static_cast<Index>(loose.size())));
+            const VectorXd p = u - (u.sum() / v.sum()) * v;
+            if (!p.allFinite()) return {.status = QpStatus::NotConvex, .x = {}};
+
+            double step = 1.0;
+            std::optional<std::size_t> hit;
+            for (std::size_t k = 0; k < loose.size(); ++k) {
+                const Index i = loose[k];
+                const double pk = p(static_cast<Index>(k));
+                if (pk == 0.0) continue;
+                const double room = (pk > 0.0 ? hi(i) - x(i) : lo(i) - x(i)) / pk;
+                if (room < step) {
+                    step = std::max(0.0, room);
+                    hit = k;
+                }
+            }
+            for (std::size_t k = 0; k < loose.size(); ++k)
+                x(loose[k]) = std::clamp(x(loose[k]) + step * p(static_cast<Index>(k)), lo(loose[k]), hi(loose[k]));
+            if (hit) {
+                const Index i = loose[*hit];
+                const bool up = p(static_cast<Index>(*hit)) > 0.0;
+                x(i) = up ? hi(i) : lo(i);
+                at[static_cast<std::size_t>(i)] = up ? At::High : At::Low;
+                continue;
+            }
+            g = q * x + c;
+        }
+
+        /// The variable it pays most to raise, and the one to lower.
+        Index raise = -1;
+        Index lower = -1;
+        for (Index i = 0; i < n; ++i) {
+            const At a = at[static_cast<std::size_t>(i)];
+            if (a == At::Fixed) continue;
+            if (a != At::High && (raise < 0 || g(i) < g(raise))) raise = i;
+            if (a != At::Low && (lower < 0 || g(i) > g(lower))) lower = i;
+        }
+        const double size = std::max(c.cwiseAbs().maxCoeff(), (q.cwiseAbs() * x.cwiseAbs()).maxCoeff());
+        if (raise < 0 || lower < 0 || g(lower) - g(raise) <= 1e-11 * size)
+            return {.status = QpStatus::Optimal, .x = std::move(x)};
+        at[static_cast<std::size_t>(raise)] = At::Free;
+        at[static_cast<std::size_t>(lower)] = At::Free;
+    }
+    return {.status = QpStatus::NoConvergence, .x = {}};
+}
+
+/// Ranks from 0, equal values sharing the mean of their ranks.
+inline Eigen::VectorXd mid_ranks(const Eigen::VectorXd& v) {
+    std::vector<Eigen::Index> order(static_cast<std::size_t>(v.size()));
+    std::iota(order.begin(), order.end(), Eigen::Index{0});
+    std::sort(order.begin(), order.end(), [&v](auto a, auto b) { return v(a) < v(b); });
+    Eigen::VectorXd out(v.size());
+    for (std::size_t i = 0; i < order.size();) {
+        std::size_t end = i + 1;
+        while (end < order.size() && v(order[end]) == v(order[i])) ++end;
+        const double mid = 0.5 * static_cast<double>(i + end - 1);
+        for (; i < end; ++i) out(order[i]) = mid;
+    }
+    return out;
+}
+
+/// Two vectors of one length.
+inline std::expected<std::pair<Eigen::VectorXd, Eigen::VectorXd>, RuntimeError>
+vector_pair(Heap& heap, LispVal a, LispVal b, const char* who) {
+    auto x = stats::to_eigen(heap, a, who);
+    if (!x) return std::unexpected(x.error());
+    auto y = stats::to_eigen(heap, b, who);
+    if (!y) return std::unexpected(y.error());
+    if (x->size() != y->size())
+        return std::unexpected(linalg_error(std::string(who) + ": sizes do not match"));
+    return std::make_pair(std::move(*x), std::move(*y));
+}
+
+/// A bound for each of n variables, from one number or a sequence.
+inline std::expected<Eigen::VectorXd, RuntimeError>
+bound_vector(Heap& heap, LispVal v, Eigen::Index n, const char* who) {
+    if (const auto num = classify_numeric(v, heap); num.is_valid())
+        return Eigen::VectorXd::Constant(n, num.as_double());
+    auto b = stats::to_eigen(heap, v, who);
+    if (b && b->size() != n)
+        return std::unexpected(linalg_error(std::string(who) + ": sizes do not match"));
+    return b;
+}
+
+inline std::expected<LispVal, RuntimeError> number_value(double d) {
+    auto enc = ops::encode(d);
+    if (!enc) return std::unexpected(linalg_error("linalg: failed to encode double"));
+    return *enc;
+}
+
 inline void register_linalg_primitives(BuiltinEnvironment& env,
                                        [[maybe_unused]] Heap& heap,
                                        const eta::runtime::PrimitiveRuntime rt) {
@@ -330,6 +496,101 @@ inline void register_linalg_primitives(BuiltinEnvironment& env,
         if (!a->allFinite()) return std::unexpected(linalg_error("linalg:expm: matrix has non-finite entries"));
         Eigen::MatrixXd e = expm_pade(*a);
         return matrix_value(heap, e);
+    });
+
+    env.register_builtin("%linalg-qp", 5, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        constexpr const char* who = "linalg:qp";
+        auto q = square_matrix(heap, args[0], who);
+        if (!q) return std::unexpected(q.error());
+        auto c = stats::to_eigen(heap, args[1], who);
+        if (!c) return std::unexpected(c.error());
+        if (c->size() != q->rows()) return std::unexpected(linalg_error("linalg:qp: sizes do not match"));
+        auto lo = bound_vector(heap, args[2], c->size(), who);
+        if (!lo) return std::unexpected(lo.error());
+        auto hi = bound_vector(heap, args[3], c->size(), who);
+        if (!hi) return std::unexpected(hi.error());
+        const auto total = classify_numeric(args[4], heap);
+        if (!total.is_valid()) return std::unexpected(linalg_error("linalg:qp: the total must be a number"));
+        if (!q->allFinite() || !c->allFinite() || !lo->allFinite() || !hi->allFinite()
+            || !std::isfinite(total.as_double()))
+            return std::unexpected(linalg_error("linalg:qp: every entry and bound must be finite"));
+        if (c->size() == 0) {
+            if (total.as_double() != 0.0) return False;
+            return vector_value(heap, *c);
+        }
+        const auto r = box_budget_qp(*q, *c, *lo, *hi, total.as_double());
+        if (r.status == QpStatus::NoConvergence)
+            return std::unexpected(linalg_error("linalg:qp: did not converge"));
+        if (r.status != QpStatus::Optimal) return False;
+        return vector_value(heap, r.x);
+    });
+
+    env.register_builtin("%linalg-dot", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto v = vector_pair(rt.heap(), args[0], args[1], "linalg:dot");
+        if (!v) return std::unexpected(v.error());
+        return number_value(v->first.dot(v->second));
+    });
+
+    env.register_builtin("%linalg-axpy", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        const auto s = classify_numeric(args[0], heap);
+        if (!s.is_valid()) return std::unexpected(linalg_error("linalg:axpy: the first argument must be a number"));
+        auto v = vector_pair(heap, args[1], args[2], "linalg:axpy");
+        if (!v) return std::unexpected(v.error());
+        return vector_value(heap, v->second + s.as_double() * v->first);
+    });
+
+    env.register_builtin("%linalg-times", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto v = vector_pair(heap, args[0], args[1], "linalg:times");
+        if (!v) return std::unexpected(v.error());
+        return vector_value(heap, v->first.cwiseProduct(v->second));
+    });
+
+    env.register_builtin("%linalg-gram", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto x = to_matrix(heap, args[0], "linalg:gram");
+        if (!x) return std::unexpected(x.error());
+        if (args[1] == False) {
+            const Eigen::MatrixXd g = x->transpose() * (*x);
+            return matrix_value(heap, g);
+        }
+        auto w = stats::to_eigen(heap, args[1], "linalg:gram");
+        if (!w) return std::unexpected(w.error());
+        if (w->size() != x->rows()) return std::unexpected(linalg_error("linalg:gram: sizes do not match"));
+        const Eigen::MatrixXd g = x->transpose() * w->asDiagonal() * (*x);
+        return matrix_value(heap, g);
+    });
+
+    env.register_builtin("%linalg-cumsum", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto v = stats::to_eigen(heap, args[0], "linalg:cumsum");
+        if (!v) return std::unexpected(v.error());
+        for (Eigen::Index i = 1; i < v->size(); ++i) (*v)(i) += (*v)(i - 1);
+        return vector_value(heap, *v);
+    });
+
+    env.register_builtin("%linalg-ranks", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto v = stats::to_eigen(heap, args[0], "stats:ranks");
+        if (!v) return std::unexpected(v.error());
+        if (v->hasNaN()) return std::unexpected(linalg_error("stats:ranks: a value is not a number (NaN)"));
+        return vector_value(heap, mid_ranks(*v));
+    });
+
+    env.register_builtin("%linalg-spearman", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto v = vector_pair(rt.heap(), args[0], args[1], "stats:spearman");
+        if (!v) return std::unexpected(v.error());
+        if (v->first.hasNaN() || v->second.hasNaN())
+            return std::unexpected(linalg_error("stats:spearman: a value is not a number (NaN)"));
+        if (v->first.size() == 0) return number_value(0.0);
+        Eigen::VectorXd a = mid_ranks(v->first);
+        Eigen::VectorXd b = mid_ranks(v->second);
+        a.array() -= a.mean();
+        b.array() -= b.mean();
+        const double d = std::sqrt(a.squaredNorm() * b.squaredNorm());
+        return number_value(d > 0.0 ? std::clamp(a.dot(b) / d, -1.0, 1.0) : 0.0);
     });
 }
 

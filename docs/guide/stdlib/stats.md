@@ -21,6 +21,8 @@ multivariate), and learner specs used by `std.causal.*`.
 | `(stats:median xs)` | Median. |
 | `(stats:covariance xs ys)` | Sample covariance. |
 | `(stats:correlation xs ys)` | Pearson correlation. |
+| `(stats:spearman xs ys)` | Rank correlation; ties share their mean rank. |
+| `(stats:ranks xs)` | Ranks from 0, as a vector; ties share their mean rank. |
 | `(stats:summary xs)` | Alist with mean, variance, stddev, min, max, n. |
 
 ## Confidence intervals

@@ -36,6 +36,12 @@ stats sidecar); construction and indexing are Eta.
 | `(linalg:lstsq a b)` | Least-squares solution by column-pivoted QR. |
 | `(linalg:det a)` | Determinant (1 for the empty matrix). |
 | `(linalg:expm a)` | Matrix exponential. |
+| `(linalg:qp q c lo hi total)` | The `x` that minimises `x'Qx/2 + c'x` with entries adding up to `total`, each between `lo` and `hi` (numbers or vectors). `#f` when nothing fits or `q` is not positive definite. |
+| `(linalg:dot a b)` | Inner product. |
+| `(linalg:axpy s x y)` | `y + s x`. |
+| `(linalg:times a b)` | Entry by entry product. |
+| `(linalg:gram x [weights])` | `X'X`, or `X' diag(w) X`. |
+| `(linalg:cumsum a)` | Running totals. |
 
 ## Example
 

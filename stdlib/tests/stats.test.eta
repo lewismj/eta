@@ -121,6 +121,24 @@
                     (assert-approx-equal 0.01 (stats:ols-p-slope r) 1e-9)
                     (assert-approx-equal 0.02 (stats:ols-p-intercept r) 1e-9))))))
 
+          ;; ── Ranks ─────────────────────────────────────────────────
+          (make-group
+            "ranks"
+            (list
+              (make-test
+                "equal values share the mean of their ranks"
+                (lambda ()
+                  (assert-equal (vector 0.5 2.0 0.5) (stats:ranks (vector 10.0 30.0 10.0)))
+                  (assert-equal (vector 2.0 0.0 1.0) (stats:ranks '(3 1 2)))))
+              (make-test
+                "Spearman: 1 for any rising curve, 0 when one side does not vary, any order"
+                (lambda ()
+                  (assert-approx-equal 1.0 (stats:spearman (vector 1.0 2.0 3.0) (vector 1.0 4.0 9.0)) 1e-12)
+                  (assert-approx-equal -1.0 (stats:spearman '(1 2 3) '(3 2 1)) 1e-12)
+                  (assert-equal 0.0 (stats:spearman (vector 1.0 1.0 1.0) (vector 1.0 2.0 3.0)))
+                  ;; Ranks 0.5 0.5 2.5 2.5 against 0 1 2 3: 4 / sqrt(4 x 5).
+                  (assert-approx-equal (/ 4.0 (sqrt 20.0)) (stats:spearman (vector 0.0 0.0 1.0 1.0) (vector 1.0 2.0 3.0 4.0)) 1e-12)))))
+
           ;; ── stats:summary ─────────────────────────────────────────
           (make-group
             "summary"

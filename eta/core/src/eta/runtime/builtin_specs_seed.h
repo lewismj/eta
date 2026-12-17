@@ -630,6 +630,14 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%linalg-lstsq",       2, false);
     r("%linalg-det",         1, false);
     r("%linalg-expm",        1, false);
+    r("%linalg-qp",          5, false);
+    r("%linalg-dot",         2, false);
+    r("%linalg-axpy",        3, false);
+    r("%linalg-times",       2, false);
+    r("%linalg-gram",        2, false);
+    r("%linalg-cumsum",      1, false);
+    r("%linalg-ranks",       1, false);
+    r("%linalg-spearman",    2, false);
 
     /**
      * log_primitives.h  (must match registration order exactly)
