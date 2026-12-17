@@ -7,5 +7,8 @@
 
 https://localhost:{$HTTPS_PORT:8443} {
 	tls internal
-	reverse_proxy 127.0.0.1:{$BOARD_PORT}
+	reverse_proxy 127.0.0.1:{$BOARD_PORT} {
+		# The app accepts WebSockets only for the address it listens on.
+		header_up Host {upstream_hostport}
+	}
 }

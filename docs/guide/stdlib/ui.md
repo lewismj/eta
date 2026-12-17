@@ -251,7 +251,18 @@ another.
 all Eta actors do. `'idle-ms` limits that for pages left open.
 
 **On a network.** Put a proxy with HTTPS in front, such as Caddy, and leave the
-app on `127.0.0.1`. The URL's token lets a browser in but does not say who it
+app on `127.0.0.1`. The proxy must send the app's own address as the `Host`
+header, or pages load but never connect. Caddy needs a line for that:
+
+```
+app.example.com {
+	reverse_proxy 127.0.0.1:8080 {
+		header_up Host {upstream_hostport}
+	}
+}
+```
+
+The URL's token lets a browser in but does not say who it
 is. Use `'user-header` only behind a proxy that always sets or removes that
 header itself, or anyone could claim to be anyone. If a different person comes
 back in the same tab, they get a new state.
