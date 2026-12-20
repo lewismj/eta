@@ -244,6 +244,16 @@ static std::vector<fs::path> collect_examples() {
     return files;
 }
 
+/// True when `line` holds `head` as a whole word: followed by a space or the
+/// end of the line, as in "(ui:serve" written alone on its line.
+static bool calls(const std::string& line, const std::string& head) {
+    for (auto p = line.find(head); p != std::string::npos; p = line.find(head, p + 1)) {
+        auto end = p + head.size();
+        if (end == line.size() || line[end] == ' ' || line[end] == '\t' || line[end] == '\r') return true;
+    }
+    return false;
+}
+
 /**
  * Networking example filtering
  * Three kinds of files need to be skipped:
@@ -269,8 +279,8 @@ static bool requires_net(const fs::path& file) {
         if (line.find("nng-dial")        != std::string::npos) return true;
         if (line.find("nng-listen")      != std::string::npos) return true;
         /// std.ui apps serve a page and block until it closes.
-        if (line.find("(ui:run ")        != std::string::npos) return true;
-        if (line.find("(ui:serve ")      != std::string::npos) return true;
+        if (calls(line, "(ui:run"))   return true;
+        if (calls(line, "(ui:serve")) return true;
     }
     return false;
 }
