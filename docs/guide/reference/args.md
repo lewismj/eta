@@ -172,7 +172,7 @@ Bundled short flags (`-vj4`) are **not** supported.
 (catch 'runtime.error
   (args:parse '((n (--num) int) (m (--msg) string))
               '("--num" "--msg" "ok")))
-;; => (runtime-error "args: missing value for option" …)
+;; => (runtime-error runtime.user-error "args: missing value for option \"--num\"" …)
 ```
 
 ---
@@ -248,14 +248,17 @@ A typical CLI entry point:
 
 ## Error handling
 
-Every parse error raises a runtime error with a tagged message. To
-turn errors into a clear non-zero exit:
+Every parse error raises a runtime error whose message starts with
+`args:` and names the option involved, for example
+`args: unknown option "--verbos"`. The caught value is
+`(runtime-error tag message span trace)`, so the message is its third
+element. To turn errors into a clear non-zero exit:
 
 ```scheme
 (let ((r (catch 'runtime.error
            (args:parse-command-line spec))))
   (if (and (pair? r) (eq? (car r) 'runtime-error))
-      (begin (eprintln (cadr r))
+      (begin (eprintln (caddr r))
              (display (args:help spec "my-tool"))
              (os:exit 2))
       (run r)))

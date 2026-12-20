@@ -426,39 +426,40 @@
 
     ;; ----- coercion ----------------------------------------------------------
 
-    ;;@doc (args:coerce-basic type raw key)
+    ;;@doc (args:coerce-basic type raw flag)
     ;;@category Args
     ;;@module std.args
-    ;; Compute `args:coerce-basic`.
+    ;; Compute `args:coerce-basic`. `flag` is the option as typed, for errors.
     ;;@example
-    ;; (args:coerce-basic 'x 'x 'x)
-    (defun args:coerce-basic (type raw key)
+    ;; (args:coerce-basic 'int "3" "--num")
+    (defun args:coerce-basic (type raw flag)
       (cond ((eq? type 'string) raw)
         ((eq? type 'int)
          (let ((n (string->number raw)))
-           (if (and (number? n) (integer? n)) n (error "args: expected integer value"))))
+           (if (and (number? n) (integer? n)) n (error "args: expected integer value" flag raw))))
         ((eq? type 'float)
-         (let ((n (string->number raw))) (if (number? n) n (error "args: expected numeric value"))))
-        (else (error "args: cannot coerce type"))))
+         (let ((n (string->number raw)))
+           (if (number? n) n (error "args: expected numeric value" flag raw))))
+        (else (error "args: cannot coerce type" flag type))))
 
-    ;;@doc (args:coerce spec raw)
+    ;;@doc (args:coerce spec flag raw)
     ;;@category Args
     ;;@module std.args
-    ;; Compute `args:coerce`.
+    ;; Compute `args:coerce`. `flag` is the option as typed, for errors.
     ;;@example
-    ;; (args:coerce 'x 'x)
-    (defun args:coerce (spec raw)
+    ;; (args:coerce 'x "--num" "3")
+    (defun args:coerce (spec flag raw)
       (let* ((kind (args:spec-kind spec))
              (item-type (args:spec-item-type spec))
              (parser (args:spec-parser spec))
              (validator (args:spec-validator spec))
              (choices (args:spec-choices spec))
-             (key (args:spec-key spec))
              (base-type (if (eq? kind 'list) item-type kind))
-             (v0 (if parser (parser raw) (args:coerce-basic base-type raw key))))
+             (v0 (if parser (parser raw) (args:coerce-basic base-type raw flag))))
         (if (and (not (eq? choices #f)) (not (args:member-equal? v0 choices)))
-          (error "args: value not in allowed choices")
-          (begin (if validator (if (validator v0) v0 (error "args: validation failed")) v0)))))
+          (error "args: value not in allowed choices" flag v0 choices)
+          (begin
+            (if validator (if (validator v0) v0 (error "args: validation failed" flag v0)) v0)))))
 
     ;; ----- defaults ----------------------------------------------------------
 
@@ -517,10 +518,10 @@
     ;; (args:take-value 'x #t 'x '())
     (defun args:take-value (spec flag inline rest)
       (cond (inline (cons inline rest))
-        ((null? rest) (error "args: missing value for option"))
-        ((string=? (car rest) "--") (error "args: missing value for option"))
+        ((null? rest) (error "args: missing value for option" flag))
+        ((string=? (car rest) "--") (error "args: missing value for option" flag))
         ((and (args:option? (car rest)) (not (args:option-value-token-allowed? spec (car rest))))
-         (error "args: missing value for option"))
+         (error "args: missing value for option" flag))
         (else (cons (car rest) (cdr rest)))))
 
     ;; ----- main parser -------------------------------------------------------
@@ -547,7 +548,7 @@
             (key (args:spec-key spec)))
         (cond ((eq? kind 'flag)
                (if inline
-                 (error "args: flag does not accept a value")
+                 (error "args: flag does not accept a value" flag)
                  (let ((next-val (if (eq? action 'count) (+ (hash-map-ref acc key 0) 1) #t)))
                    (args:loop
                      specs
@@ -559,7 +560,7 @@
             (let* ((pair (args:take-value spec flag inline rest))
                    (raw (car pair))
                    (next (cdr pair))
-                   (val (args:coerce spec raw)))
+                   (val (args:coerce spec flag raw)))
               (if (eq? action 'append)
                 (args:loop
                   specs
@@ -588,7 +589,7 @@
                      (inline (cdr parts))
                      (spec (args:find-spec specs flag)))
                 (if (null? spec)
-                  (error "args: unknown option")
+                  (error "args: unknown option" flag)
                   (args:consume spec specs flag inline more acc seen))))))))
 
     ;;@doc (args:required-check specs seen)
@@ -606,7 +607,7 @@
                (flags (args:spec-flags s))
                (primary (if (null? flags) (symbol->string key) (car flags))))
           (if (and required? (not (args:member-equal? key seen)))
-            (error "args: missing required option")
+            (error "args: missing required option" primary)
             (args:required-check (cdr specs) seen)))))
 
     ;;@doc (args:finalize specs acc seen)
