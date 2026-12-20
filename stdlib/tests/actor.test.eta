@@ -5,6 +5,10 @@
   (import std.test std.actor std.actor.supervisor)
   (begin
 
+    ;; Module-level data a spawned worker reaches: spawn copies it.
+    (define worker-settings (hash-map 'rate 5 "name" "pool" 'nested (hash-map 'c 3)))
+    (define worker-tags (hash-set 'x 'y))
+
     (define suite
       (make-group
         "std.actor"
@@ -21,6 +25,24 @@
                 (assert-true (equal? (self) (self)))
                 (assert-true (equal? child (car (cdr msg))))
                 (assert-equal #f (equal? me child)))))
+          (make-test
+            "spawn copies the hash maps and hash sets a worker reaches"
+            (lambda ()
+              (let ((me (self)) (local (hash-map 'k 9)))
+                (spawn
+                  (lambda ()
+                    (send
+                      me
+                      (list
+                        'copied
+                        (hash-map-ref worker-settings 'rate)
+                        (hash-map-ref worker-settings "name")
+                        (hash-map-ref (hash-map-ref worker-settings 'nested) 'c)
+                        (hash-set-contains? worker-tags 'y)
+                        (hash-map-ref local 'k)))))
+                (assert-equal
+                  '(copied 5 "pool" 3 #t 9)
+                  (receive-match (lambda (m) (and (pair? m) (eq? (car m) 'copied))) 5000)))))
           (make-test
             "alive reports pid lifecycle"
             (lambda ()

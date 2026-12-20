@@ -426,7 +426,7 @@ its own copy: a `set!` on a captured variable in one VM is not seen in the
 other.
 
 Supported captured values include numbers, strings, symbols, booleans, pairs,
-lists, vectors, bytevectors, and closures. Runtime-only handles such as ports,
+lists, vectors, bytevectors, hash maps, hash sets, and closures. Runtime-only handles such as ports,
 sockets, tensors, and continuations remain non-transferable. Nested values are
 validated recursively, and failures report the specific capture root
 (`upvalue[...]` or `global[...]`) plus the unsupported heap-object kind.

@@ -80,6 +80,7 @@
     ui:run
     ui:serve
     ui:stop
+    ui:end-page
     ui:render
     ui:url)
   (begin
@@ -1353,4 +1354,20 @@
     ;; called from a handler or from any other actor.
     ;;@example
     ;; (ui:stop)
-    (defun ui:stop () (%ui-stop) #t)))
+    (defun ui:stop () (%ui-stop) #t)
+
+    ;;@doc (ui:end-page [message])
+    ;;@category UI
+    ;;@module std.ui
+    ;; Under ui:serve, close this browser tab's page and free its place,
+    ;; showing `message` (default ""). The page's actor then ends without
+    ;; an error. Call it from a handler, 'on-message or 'on-tick. Returns
+    ;; whether the page was still open.
+    ;;@example
+    ;; (ui:end-page "The app is busy. Try again in a few minutes.")
+    (defun ui:end-page rest
+      (let ((sid (vector-ref %ui-current-session 0))
+            (msg (if (pair? rest) (car rest) "")))
+        (unless (string? msg) (error "ui:end-page: message must be a string" msg))
+        (unless sid (error "ui:end-page: call it from a page served by ui:serve"))
+        (%ui-session-end sid msg 0)))))

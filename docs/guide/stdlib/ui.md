@@ -202,6 +202,7 @@ validated palette.
 | `(ui:run view state 'on-tick f 'tick-ms n)` | Also call `(f state)` about every `n` ms (default 100) between events: animation and incremental work such as training a model a few epochs at a time. A tick that changes the state re-renders; one that does not costs nothing. A tick that raises an error is reported once and stops the timer. |
 | `(ui:serve view make-state 'id "app-id" ...)` | Serve many people, each with a state of their own. See [Many users](#many-users). |
 | `(ui:stop)` | Stop the running app: its pages close and `ui:serve` returns. |
+| `(ui:end-page [message])` | Under `ui:serve`, close this tab's page and free its place, showing `message`. See [Many users](#many-users). |
 | `(ui:url)` | URL of the running app. |
 | `(ui:render node)` | The wire form of a tree plus its handler table (for tests). |
 
@@ -227,6 +228,10 @@ its own:
 - `ui:download` and handler errors go only to the browser that caused them.
 - `ui:serve` opens no browser, keeps running when nobody is connected, and
   ignores requests to quit. It returns after `ui:stop`.
+- `(ui:end-page "message")`, from a handler, `'on-message` or `'on-tick`, closes
+  that page with your own message and frees its place, for example to turn
+  visitors away when the app is busy. The page's actor then ends; it is not
+  reported as an error.
 
 | Option | Description |
 | --- | --- |

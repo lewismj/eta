@@ -2224,6 +2224,69 @@ BOOST_AUTO_TEST_CASE(binary_symbol_length_is_bounded) {
     BOOST_TEST(!deserialize_binary(std::span<const uint8_t>(over_limit), heap, intern).has_value());
 }
 
+/**
+ * A worker's captured variables and globals may hold hash maps and hash sets:
+ * spawn copies them into the new actor's heap and rebuilds their tables there.
+ */
+BOOST_AUTO_TEST_CASE(spawn_capture_copies_hash_maps_and_sets) {
+    namespace ht = eta::runtime::hash_table;
+    Heap heap(1ull << 20); InternTable intern;
+    auto sym = [&](const char* s) { return require_ok(make_symbol(intern, s)); };
+    auto str = [&](const char* s) { return require_ok(make_string(heap, intern, s)); };
+    auto fix = [&](int64_t n) { return require_ok(make_fixnum(heap, n)); };
+    auto build = [&](std::vector<std::pair<LispVal, LispVal>> entries) {
+        return require_ok(ht::build_from_entries(heap, intern, entries, ht::process_seed(), "test"));
+    };
+
+    const LispVal inner = require_ok(make_hash_map(heap, build({{sym("c"), fix(3)}})));
+    const LispVal map = require_ok(make_hash_map(heap, build({
+        {sym("a"), fix(1)}, {str("b"), fix(2)}, {sym("nested"), inner}})));
+    const LispVal set = require_ok(make_hash_set(heap, types::HashSet{
+        .table = build({{sym("x"), Nil}, {fix(7), Nil}})}));
+    const LispVal empty = require_ok(make_hash_map(heap, build({})));
+
+    const LispVal upvals[] = {map, empty};
+    const eta::nng::SpawnCapturedGlobal globals[] = {{42, set}};
+    auto bytes = eta::nng::serialize_spawn_capture(upvals, globals, heap, intern, {});
+    BOOST_REQUIRE_MESSAGE(bytes.has_value(), bytes.has_value() ? std::string{} : bytes.error());
+
+    /// Decode into a separate heap and intern table, as a new actor does.
+    Heap heap2(1ull << 20); InternTable intern2;
+    auto payload = eta::nng::deserialize_spawn_capture(
+        std::span<const uint8_t>(*bytes), heap2, intern2, {}, {});
+    BOOST_REQUIRE(payload.has_value());
+    BOOST_REQUIRE(payload->upvals.size() == 2);
+    BOOST_REQUIRE(payload->globals.size() == 1);
+    BOOST_TEST(payload->globals[0].slot == 42u);
+
+    auto lookup = [&](const types::HashMap& m, LispVal key) -> std::optional<LispVal> {
+        auto at = require_ok(ht::find_hashed(heap2, intern2, m, key, "test"));
+        if (!at) return std::nullopt;
+        return m.values[*at];
+    };
+    auto sym2 = [&](const char* s) { return require_ok(make_symbol(intern2, s)); };
+
+    auto* m = heap2.try_get_as<ObjectKind::HashMap, types::HashMap>(ops::payload(payload->upvals[0]));
+    BOOST_REQUIRE(m != nullptr);
+    BOOST_TEST(m->size == 3u);
+    BOOST_TEST(*ops::decode<int64_t>(*lookup(*m, sym2("a"))) == 1);
+    BOOST_TEST(*ops::decode<int64_t>(*lookup(*m, require_ok(make_string(heap2, intern2, "b")))) == 2);
+    auto* n = heap2.try_get_as<ObjectKind::HashMap, types::HashMap>(ops::payload(*lookup(*m, sym2("nested"))));
+    BOOST_REQUIRE(n != nullptr);
+    BOOST_TEST(*ops::decode<int64_t>(*lookup(*n, sym2("c"))) == 3);
+
+    auto* e = heap2.try_get_as<ObjectKind::HashMap, types::HashMap>(ops::payload(payload->upvals[1]));
+    BOOST_REQUIRE(e != nullptr);
+    BOOST_TEST(e->size == 0u);
+
+    auto* s = heap2.try_get_as<ObjectKind::HashSet, types::HashSet>(ops::payload(payload->globals[0].value));
+    BOOST_REQUIRE(s != nullptr);
+    BOOST_TEST(s->table.size == 2u);
+    BOOST_TEST(require_ok(ht::find_hashed(heap2, intern2, s->table, sym2("x"), "test")).has_value());
+    BOOST_TEST(require_ok(ht::find_hashed(heap2, intern2, s->table, require_ok(make_fixnum(heap2, 7)), "test")).has_value());
+    BOOST_TEST(!require_ok(ht::find_hashed(heap2, intern2, s->table, sym2("y"), "test")).has_value());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 /// Process Spawning & Actor Model

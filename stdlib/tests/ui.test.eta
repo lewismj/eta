@@ -621,11 +621,20 @@
             (assert-true (raises? (lambda () (ui:serve view (ui:state) 'id "eta.tests.serve"))))
             (assert-equal #f (ui:url))))))
 
+    (define test-end-page-needs-a-session
+      (make-test
+        "ui:end-page checks its message and needs a page served by ui:serve"
+        (lambda ()
+          (assert-true (raises? (lambda () (ui:end-page 42))))
+          (assert-true (raises? (lambda () (ui:end-page "busy"))))
+          (assert-true (raises? (lambda () (ui:end-page)))))))
+
     (define suite
       (make-group
         "std.ui"
         (list
           test-serve-arguments
+          test-end-page-needs-a-session
           test-register-widget
           test-parse-props-and-children
           test-render-wire-shape

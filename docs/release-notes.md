@@ -4,6 +4,22 @@
 
 ---
 
+## Unreleased
+
+### Added
+
+- `ui:end-page` lets a `ui:serve` app close a page with its own message and free
+  its place. Before, the only way was to end the page's actor, and the visitor
+  then read "The app had an error, so this page has stopped."
+
+### Fixed
+
+- A worker started with `spawn` or `spawn-thread` can reach hash maps and hash
+  sets, in its captured variables or in module-level definitions. Before, the
+  spawn failed with "unsupported heap object kind".
+
+---
+
 ## 0.4.5 (2026-12-20)
 
 ### Added

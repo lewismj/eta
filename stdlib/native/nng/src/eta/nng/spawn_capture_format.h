@@ -22,6 +22,7 @@
 
 #include "eta/runtime/error.h"
 #include "eta/runtime/factory.h"
+#include "eta/runtime/hash_table_ops.h"
 #include "eta/runtime/memory/heap.h"
 #include "eta/runtime/memory/intern_table.h"
 #include "eta/runtime/nanbox.h"
@@ -63,6 +64,8 @@ enum SpawnCaptureTag : uint8_t {
     SCT_GlobalRef  = 15,
     SCT_Pid        = 16,
     SCT_CellRef    = 17, ///< captured, assigned variable: index into the cell table
+    SCT_HashMap    = 18, ///< u32 entry count + key, value, key, value, ...
+    SCT_HashSet    = 19, ///< u32 element count + elements
 };
 
 struct SpawnCapturedGlobal {
@@ -226,6 +229,18 @@ struct SpawnCaptureWriter {
             return true;
         }
 
+        /**
+         * Hash maps and sets: entries only, as in the message wire format.
+         * Hashes depend on the VM (symbols hash by intern id), so the reader
+         * rebuilds the table. They are immutable, so a copy is the same value.
+         */
+        if (auto* map = heap.try_get_as<ObjectKind::HashMap, types::HashMap>(id)) {
+            return write_hash_table(id, *map, true, out, root_label);
+        }
+        if (auto* set = heap.try_get_as<ObjectKind::HashSet, types::HashSet>(id)) {
+            return write_hash_table(id, set->table, false, out, root_label);
+        }
+
         if (auto* cell = heap.try_get_as<ObjectKind::Cell, types::Cell>(id)) {
             const auto [it, inserted] =
                 cell_ids.try_emplace(id, static_cast<uint32_t>(cells.size()));
@@ -239,6 +254,30 @@ struct SpawnCaptureWriter {
         const auto kind = heap.try_get(id, entry) ? entry.header.kind : ObjectKind::Unknown;
         return fail(root_label,
             "unsupported heap object kind " + std::string(to_string(kind)));
+    }
+
+    bool write_hash_table(ObjectId id, const types::HashMap& table, bool with_values,
+                          std::vector<uint8_t>& out, std::string_view root_label) {
+        if (!active_containers.insert(id).second) {
+            return fail(root_label, "cyclic hash table structure is not serializable");
+        }
+        write_u8(out, with_values ? SCT_HashMap : SCT_HashSet);
+        write_u32(out, static_cast<uint32_t>(table.size));
+        uint32_t written = 0;
+        for (std::size_t i = 0; i < table.state.size(); ++i) {
+            if (table.state[i] != static_cast<std::uint8_t>(types::HashSlotState::Occupied)) continue;
+            if (!write_value(table.keys[i], out, root_label)
+                || (with_values && !write_value(table.values[i], out, root_label))) {
+                active_containers.erase(id);
+                return false;
+            }
+            ++written;
+        }
+        active_containers.erase(id);
+        if (written != table.size) {
+            return fail(root_label, "hash table size does not match its entries");
+        }
+        return true;
     }
 
     bool write_value(LispVal v, std::vector<uint8_t>& out,
@@ -453,6 +492,39 @@ struct SpawnCaptureReader {
                 std::vector<uint8_t> bytes(data.begin() + pos, data.begin() + pos + len);
                 pos += len;
                 auto r = make_bytevector(heap, std::move(bytes));
+                if (!r) return std::unexpected(r.error());
+                roots.push(*r);
+                return *r;
+            }
+            case SCT_HashMap:
+            case SCT_HashSet: {
+                const bool is_map = static_cast<SpawnCaptureTag>(tag) == SCT_HashMap;
+                uint32_t count = 0;
+                if (!read_u32(count)) return err("truncated hash table length");
+                /// Every key and value needs at least its tag byte.
+                const std::uint64_t needed = is_map ? std::uint64_t{count} * 2u : std::uint64_t{count};
+                if (needed > data.size() - pos) return err("hash table length exceeds remaining payload");
+                std::vector<std::pair<LispVal, LispVal>> entries;
+                entries.reserve(std::min<std::size_t>(count, kMaxCaptureReserve));
+                for (uint32_t i = 0; i < count; ++i) {
+                    auto key = read_value(roots);
+                    if (!key) return key;
+                    roots.push(*key);
+                    LispVal value = nanbox::Nil;
+                    if (is_map) {
+                        auto v = read_value(roots);
+                        if (!v) return v;
+                        roots.push(*v);
+                        value = *v;
+                    }
+                    entries.emplace_back(*key, value);
+                }
+                auto table = hash_table::build_from_entries(
+                    heap, intern, entries, hash_table::process_seed(), "spawn capture");
+                if (!table) return std::unexpected(table.error());
+                auto r = is_map
+                    ? make_hash_map(heap, std::move(*table))
+                    : make_hash_set(heap, types::HashSet{.table = std::move(*table)});
                 if (!r) return std::unexpected(r.error());
                 roots.push(*r);
                 return *r;
