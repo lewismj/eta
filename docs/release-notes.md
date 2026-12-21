@@ -4,7 +4,7 @@
 
 ---
 
-## Unreleased
+## 0.4.6 (2026-12-21)
 
 ### Added
 
@@ -18,11 +18,20 @@
   shade from the accent to the highlight as the value rises; `'live #t` sends
   values while turning. It replaces the dials Maui and eta-workbench each
   carried.
+- `ui:file-picker` (with `ui:file-picker-open!`, `ui:file-picker-open?` and
+  `ui:file-picker-close!`) chooses a file, several files or a folder on the
+  machine running the app, by path. It shows the drives as a tree (network
+  drives under Network), folders in colour with icons, and takes the arrow
+  keys, Enter, Backspace and type-ahead. For apps run by the person whose
+  files they are: it shows whatever the app can read.
+- `fs:drives` lists the machine's drives with their kind (fixed, removable,
+  cdrom, network) and label; a network drive's label is what it is connected
+  to. Listing never touches a network drive, so a disconnected one cannot hang.
 
 ### Changed
 
 - std.ui's code is in modules under `std/ui/` (base, elements, inputs, tables,
-  state, render, source, run); `std.ui` re-exports them, so `(import std.ui)`
+  state, render, source, run, files); `std.ui` re-exports them, so `(import std.ui)`
   is unchanged. `ui:run`'s documentation had been attached to an internal
   function and now shows for `ui:run`.
 

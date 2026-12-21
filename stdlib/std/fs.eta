@@ -47,6 +47,8 @@
     ;; Linux, "/" and the mount points under /media, /run/media and /mnt,
     ;; and network file systems wherever they are mounted. Listing them
     ;; never touches a network drive, so a disconnected one does not hang.
+    ;; A drive listed may still not be readable: no disc or card in it, or a
+    ;; network drive not connected; fs:directory? raises for one.
     ;;@example
     ;; (map (lambda (d) (hash-map-ref d 'path)) (fs:drives))
     (defun fs:drives ()

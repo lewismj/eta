@@ -20,5 +20,6 @@ Filesystem and path primitives. Re-exports of the runtime `%fs-*` built-ins.
 | `(fs:temp-directory)` | Create a unique temporary directory and return its path (no prefix argument). |
 | `(fs:file-modification-time path)` | Modification time as Unix epoch seconds. |
 | `(fs:file-size path)` | Size in bytes. |
+| `(fs:drives)` | The machine's drives, as hash maps of `'path`, `'kind` (`'fixed`, `'removable`, `'cdrom`, `'network` or `'other`) and `'label` (a volume name, or what a network drive is connected to; `""` if none). Windows: the drive letters. Linux: `/`, mounts under `/media`, `/run/media` and `/mnt`, and network file systems. Never touches a network drive, so a disconnected one cannot hang. A drive listed may still not be readable (no disc or card in it, a network drive not connected): `fs:directory?` raises for one. |
 | `(fs:module-source-path module)` | The `.eta` source of a module (`'std.causal` or `"std.causal"`) on the module path, or `#f` (not found, or installed as bytecode only). |
 
