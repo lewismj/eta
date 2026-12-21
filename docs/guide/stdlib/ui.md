@@ -45,6 +45,29 @@ token can drive the app, so use it only on a trusted network. Each run then
 issues a new token, so reload the page from the newly printed URL after a
 restart.
 
+## What apps look like
+
+[Maui](https://github.com/lewismj/maui), a tool for testing chess engines, is
+written in Eta with std.ui. While an SPRT test runs, one board follows a game
+move by move beside its evaluation chart, and the right-hand column keeps the
+test's log likelihood ratio, its result and the engines' speeds up to date.
+The board is Maui's own element (see [Elements of your own](#elements-of-your-own));
+everything else is built in: panels, `ui:kv` lists, `ui:stat` figures, std.chart
+lines and a table.
+
+![Maui running an SPRT test: the conditions on the left, one game's board, moves and evaluation chart in the middle, and on the right the run's progress, the log likelihood ratio against its limits, the result and the engines' speeds](../../featured/img/maui-board.png)
+
+"All boards" shows every game being played at once, each a small board with
+both engines' clocks; they update as the engines move.
+
+![Maui showing the seven games of an SPRT test at once, each a small board with the time left for each engine](../../featured/img/playing.png)
+
+The [Risk Workbench](../../featured/risk-workbench.md) puts causal graphs, 3D
+surfaces, heat maps and tables side by side, each with an ⓘ drawer explaining
+the panel and showing the code behind it.
+
+![The Risk Workbench's wrong-way risk tab: a causal graph, a 3D exposure surface, calibration and training charts, and CVA for every counterparty](../../featured/img/workbench-wwr.png)
+
 ## Writing elements
 
 Every builder takes properties as `'name value` pairs and children as
@@ -134,8 +157,8 @@ order), `'labels` and `'formats` (alists from column name), `'key`,
 ## Elements of your own
 
 Combine existing elements with a function; that needs nothing special. For an
-element that needs its own drawing, such as a chess board, a package supplies
-the JavaScript too. No build step or framework is needed.
+element that needs its own drawing, such as Maui's chess board (pictured
+[above](#what-apps-look-like)), a package supplies the JavaScript too. No build step or framework is needed.
 
 ```scheme
 (module maui.ui
