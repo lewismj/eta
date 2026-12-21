@@ -70,6 +70,11 @@ and `'()` are ignored, so `(if cond node #f)` and `(map ...)` work inline.
   name through `--code-*` theme tokens.
 - `'key` gives a child a stable identity, so the front end can animate it.
 
+`(ui:node type . props-and-children)` builds a node of any type; every
+builder is a thin wrapper over it. `ui:node?`, `ui:node-type`,
+`ui:node-props` and `ui:node-children` take one apart, and
+`(ui:prop node name [default])` reads one property (tests use these).
+
 ## Layout and content
 
 | Symbol | Description |
@@ -194,6 +199,7 @@ validated palette.
 | `(ui:state key value ...)` | Mutable application state. |
 | `(ui:get s key [default])` / `(ui:set! s key v)` / `(ui:update! s key f)` | Read and change state; changes re-render. |
 | `(ui:event-ref ev key [default])` | Read a raw event payload field. |
+| `(ui:state? x)` / `(ui:state-dirty? s)` / `(ui:state-clean! s)` | Whether `x` is a state; whether it changed since the last render; mark it rendered (the run loop does this). |
 | `(ui:field row spec)` | Read a field from a hash map, alist, or via a procedure. |
 
 ## Running
