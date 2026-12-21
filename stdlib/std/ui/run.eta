@@ -1,0 +1,389 @@
+;;; std/ui/run.eta - running an app: ui:run (one state, every page) and
+;;; ui:serve (an actor and a state for each browser). Import std.ui.
+
+(module std.ui.run
+  (import std.core std.collections std.json std.os std.time std.fact_table std.ui.base std.ui.state std.ui.render)
+  (export
+    ui:run
+    ui:serve
+    ui:stop
+    ui:end-page)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; Event loop
+    ;; ------------------------------------------------------------------
+
+    (defun %ui-open-mode ()
+      (let ((v (os:getenv "ETA_UI")))
+        (cond ((not v) 'browser)
+          ((equal? v "none") 'none)
+          ((equal? v "window") 'window)
+          (else 'browser))))
+
+    ;; Open the browser unless a page (e.g. one left open by a previous run)
+    ;; connects within ~1.5 s.
+    (defun %ui-open-browser-unless-connected (url)
+      (let
+        wait
+        ((n 0))
+        (cond ((> (%ui-client-count) 0) #t)
+          ((> n 15) (%ui-open url))
+          (else (time:sleep-ms 100) (wait (+ n 1))))))
+
+    (defun %ui-error->string (e)
+      (let ((p (open-output-string))) (display e p) (get-output-string p)))
+
+    ;; Call a handler, turning any raised error into a message for the page.
+    ;; Returns #f on success or an error string.
+    (defun %ui-call-handler (proc data)
+      (let ((r (catch (begin (proc data) '%ui-handler-ok))))
+        (if (eq? r '%ui-handler-ok) #f (%ui-error->string r))))
+
+    ;; Handle one message from the page: run the event's handler, reporting
+    ;; failures through `send-error!`. Returns 'quit or 'continue.
+    (defun %ui-dispatch (msg handlers send-error!)
+      (let ((type (hash-map-ref msg "type" "")))
+        (cond ((equal? type "event")
+               (let ((proc (hash-map-ref handlers (hash-map-ref msg "h" "") #f)))
+                 (when proc
+                   (let ((err (%ui-call-handler proc (hash-map-ref msg "data" (hash-map)))))
+                     (when err (send-error! err))))
+                 'continue))
+          ((equal? type "quit") 'quit)
+          (else 'continue))))
+
+    ;; Show the app according to ETA_UI: a browser tab, a native window
+    ;; (falling back to the browser), or nothing.
+    (defun %ui-open-view (url tree)
+      (let ((mode (%ui-open-mode)))
+        (cond ((eq? mode 'browser) (%ui-open-browser-unless-connected url))
+          ((eq? mode 'window)
+           (unless (%ui-window
+                     url
+                     (or (ui:prop tree 'title) "Eta")
+                     (or (ui:prop tree 'window-width) 1440)
+                     (or (ui:prop tree 'window-height) 900))
+             (display
+               "eta-ui: native window support not available in this build; opening the browser")
+             (newline)
+             (%ui-open-browser-unless-connected url)))
+          (else #t))))
+
+    (defun %ui-send-error! (message)
+      (display "eta-ui: handler error: ")
+      (display message)
+      (newline)
+      (%ui-post (hash-map "type" "error" "message" message)))
+
+    ;; The timer of an app, as (wait . tick!): `wait` is how long to wait for
+    ;; a message (at most until the next tick is due, and at most `longest`
+    ;; ms), `tick!` runs `on-tick` when due. A failing tick is reported once
+    ;; and stops the timer.
+    (defun %ui-ticker (on-tick tick-ms state longest)
+      (let ((next-tick (vector 0)) (now (lambda () (time:monotonic-ms))))
+        (cons
+          (lambda () (if on-tick (max 1 (min longest (- (vector-ref next-tick 0) (now)))) longest))
+          (lambda ()
+            (when (and on-tick (>= (now) (vector-ref next-tick 0)))
+              (vector-set! next-tick 0 (+ (now) tick-ms))
+              (let ((err (%ui-call-handler (lambda (_) (on-tick state)) #f)))
+                (when err (%ui-send-error! err) (vector-set! next-tick 0 1e18))))))))
+
+    ;;@doc (ui:run view state . opts)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Serve the application and block until its last page closes.
+    ;; `view` is called with `state` and must return a `ui:window`.
+    ;; Options: 'id "app-id" (defaults to the window's 'id or title);
+    ;; 'on-tick f and 'tick-ms n (default 100): call (f state) about every
+    ;; n ms between events, for animation and incremental work. A tick
+    ;; that changes the state re-renders; one that does not costs nothing.
+    ;; A tick that raises an error is reported once and stops the timer.
+    ;; Returns the final state.
+    ;;@example
+    ;; (ui:run (lambda (s) (ui:window "Hello" (ui:text "hi"))) (ui:state))
+    (defun ui:run (view state . opts)
+      (let* ((rev (vector 0))
+             (handlers (vector (hash-map)))
+             (first-tree (view state))
+             (opt-id (%ui-opt opts 'id #f))
+             (ticker
+               (%ui-ticker
+                 (%ui-opt opts 'on-tick #f)
+                 (max 10 (%ui-opt opts 'tick-ms 100))
+                 state
+                 100))
+             (app-id (or opt-id (ui:prop first-tree 'id) (ui:prop first-tree 'title) "eta-app"))
+             (url (%ui-start app-id)))
+        (vector-set! %ui-current-url 0 url)
+        (display "eta-ui: ")
+        (display url)
+        (newline)
+        (letrec ((send-tree!
+                   (lambda (tree)
+                     (let ((r (ui:render tree)))
+                       (vector-set! rev 0 (+ (vector-ref rev 0) 1))
+                       (vector-set! handlers 0 (cdr r))
+                       (ui:state-clean! state)
+                       (%ui-send
+                         (hash-map "type" "render" "rev" (vector-ref rev 0) "tree" (car r))
+                         #t))))
+                 (dispatch!
+                   (lambda (msg) (%ui-dispatch msg (vector-ref handlers 0) %ui-send-error!)))
+                 (loop
+                   (lambda (had-client idle-since)
+                     (let* ((raw (%ui-recv ((car ticker))))
+                            (msg (and raw (json:read-string raw 'keep-integers-exact? #t)))
+                            (action (if msg (dispatch! msg) 'continue)))
+                       ((cdr ticker))
+                       (when (ui:state-dirty? state) (send-tree! (view state)))
+                       (if (eq? action 'quit)
+                         'quit
+                         (let* ((clients (%ui-client-count))
+                                (had (or had-client (> clients 0)))
+                                (now (time-ms)))
+                           (cond ((> clients 0) (loop had #f))
+                             ((not had) (loop #f #f))
+                             ;; Last page closed: allow a few seconds for a reload.
+                             ((not idle-since) (loop had now))
+                             ((> (- now idle-since) 3000) 'closed)
+                             (else (loop had idle-since))))))))
+                 (time-ms (lambda () (time:monotonic-ms))))
+          (send-tree! first-tree)
+          ;; A page left open from a previous run reconnects by itself;
+          ;; only open a browser if nothing connects quickly.
+          (%ui-open-view url first-tree)
+          (loop #f #f)
+          (%ui-stop)
+          (vector-set! %ui-current-url 0 #f)
+          state)))
+
+    ;; ------------------------------------------------------------------
+    ;; Many users: an actor for each browser
+    ;; ------------------------------------------------------------------
+    ;;
+    ;; The native server keeps a session for each browser tab: its events, its
+    ;; newest page and whether it is connected. ui:serve starts an actor for
+    ;; each session and sends it '%ui-wake when there is something new. The
+    ;; actor fetches its own events and sends its own pages, so what a page
+    ;; holds never passes through ui:serve.
+
+    ;; The longest an actor sleeps with nothing to do.
+    (define %ui-longest-sleep-ms 3600000)
+
+    ;; Messages handled before the page is drawn again.
+    (define %ui-message-batch 400)
+
+    (defun %ui-session-loop (sid view state opts)
+      (let* ((on-message (%ui-opt opts 'on-message #f))
+             (on-tick (%ui-opt opts 'on-tick #f))
+             (grace (max 1 (%ui-opt opts 'grace-ms 10000)))
+             (idle (%ui-opt opts 'idle-ms 3600000))
+             (ticker
+               (%ui-ticker on-tick (max 10 (%ui-opt opts 'tick-ms 100)) state %ui-longest-sleep-ms))
+             (rev (vector 0))
+             (handlers (vector (hash-map)))
+             (now (lambda () (time:monotonic-ms)))
+             (last-used (vector (now))))
+        (unless (ui:state? state) (error "ui:serve: make-state must return a ui:state" state))
+        (letrec ((draw!
+                   (lambda ()
+                     (let ((r (ui:render (view state))))
+                       (vector-set! rev 0 (+ (vector-ref rev 0) 1))
+                       (vector-set! handlers 0 (cdr r))
+                       (ui:state-clean! state)
+                       (%ui-session-send
+                         sid
+                         (hash-map "type" "render" "rev" (vector-ref rev 0) "tree" (car r))
+                         #t))))
+                 ;; Run the oldest waiting event; #f if there is none.
+                 (event!
+                   (lambda ()
+                     (let ((raw (%ui-session-recv sid)))
+                       (if raw
+                         (begin
+                           (vector-set! last-used 0 (now))
+                           (%ui-dispatch
+                             (json:read-string raw 'keep-integers-exact? #t)
+                             (vector-ref handlers 0)
+                             %ui-send-error!)
+                           #t)
+                         #f))))
+                 (message!
+                   (lambda (m)
+                     (when (and on-message (not (eq? m '%ui-wake)))
+                       (let ((err (%ui-call-handler (lambda (_) (on-message state m)) #f)))
+                         (when err (%ui-send-error! err))))))
+                 (messages!
+                   (lambda (n)
+                     (when (> n 0)
+                       (let ((m (%actor-receive #f 0))) (when m (message! m) (messages! (- n 1)))))))
+                 ;; Until the next tick, or until the session should end.
+                 (sleep-ms
+                   (lambda (away)
+                     (let* ((tick ((car ticker)))
+                            (leave (if (> away 0) (min tick (- (+ grace 1) away)) tick))
+                            (stop
+                              (if idle
+                                (min leave (- (+ (vector-ref last-used 0) idle 1) (now)))
+                                leave)))
+                       (exact (floor (max 1 stop))))))
+                 (loop
+                   (lambda ()
+                     (let ((away (%ui-session-away-ms sid)))
+                       (cond ((not away) 'ended)
+                         ((and (>= away grace) (%ui-session-end sid "" (exact (floor grace))))
+                          'left)
+                         ((and idle (>= (- (now) (vector-ref last-used 0)) idle))
+                          (%ui-session-end
+                            sid
+                            "This page was not used for a while, so it has stopped."
+                            0)
+                          'idle)
+                         (else
+                           ;; Nobody sees a page drawn while the browser is away.
+                           (when (and (= away 0) (ui:state-dirty? state)) (draw!))
+                           (unless (event!)
+                             (let ((m (%actor-receive #f (sleep-ms away)))) (when m (message! m))))
+                           (messages! %ui-message-batch)
+                           ((cdr ticker))
+                           (loop)))))))
+          (loop))))
+
+    ;; What the actor of session `sid` runs.
+    (defun %ui-session-actor (sid view make-state opts)
+      (vector-set! %ui-current-session 0 sid)
+      (let ((r
+              (catch
+                (begin
+                  (%ui-session-loop
+                    sid
+                    view
+                    (make-state (hash-map "id" sid "user" (%ui-session-user sid)))
+                    opts)
+                  '%ui-session-over))))
+        (unless (eq? r '%ui-session-over)
+          ;; The details are for the app's author, not for whoever is visiting.
+          (display
+            (string-append
+              "eta-ui: session "
+              (number->string sid)
+              " ended by an error: "
+              (%ui-error->string r)
+              "\n"))
+          (%ui-session-end sid "The app had an error, so this page has stopped." 0))))
+
+    ;;@doc (ui:serve view make-state . opts)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Serve the application to many people at once; returns after ui:stop.
+    ;; Each browser tab gets an actor of its own, so a slow or failing page
+    ;; holds up nobody else. `make-state` runs in that actor, is given a hash
+    ;; map with "id" (a number) and "user" (see 'user-header, or #f), and
+    ;; returns a new ui:state. `view` is called with that state and returns a
+    ;; `ui:window`. Both are copied to the actor with what they refer to, so
+    ;; they cannot hold database connections or other native handles.
+    ;; Options: 'id "app-id" (required); 'port n (default: one that is
+    ;; remembered for the app); 'max-sessions n (default 200);
+    ;; 'on-message f: call (f state message) for each message sent to the
+    ;; page's actor; 'on-tick f and 'tick-ms n as for ui:run;
+    ;; 'grace-ms n (default 10000): how long a page that closes may take to
+    ;; come back to its state; 'idle-ms n (default an hour, #f for never): how
+    ;; long a page may go unused; 'user-header "Name": the request header in
+    ;; which a proxy in front names the signed-in person.
+    ;;@example
+    ;; (ui:serve view (lambda (who) (ui:state 'count 0)) 'id "eta.app.counter" 'port 8080)
+    (defun ui:serve (view make-state . opts)
+      (let ((app-id (%ui-opt opts 'id #f)))
+        (unless (procedure? make-state)
+          (error "ui:serve: make-state must be a procedure" make-state))
+        (unless (string? app-id) (error "ui:serve: 'id must be a string naming the app" app-id))
+        (let ((url
+                (%ui-serve-start
+                  app-id
+                  (%ui-opt opts 'port 0)
+                  (%ui-opt opts 'max-sessions 200)
+                  (%ui-opt opts 'user-header "")))
+              ;; Actors by session, and sessions by the actor's monitor.
+              (pids (vector (hash-map)))
+              (refs (vector (hash-map))))
+          ;; Set before any actor starts: each takes a copy.
+          (vector-set! %ui-current-url 0 url)
+          (display "eta-ui: ")
+          (display url)
+          (newline)
+          (letrec ((start!
+                     (lambda (sid)
+                       (let* ((pid
+                                (%actor-spawn
+                                  (lambda () (%ui-session-actor sid view make-state opts))))
+                              (ref (%actor-monitor pid)))
+                         (vector-set! pids 0 (hash-map-assoc (vector-ref pids 0) sid pid))
+                         (vector-set! refs 0 (hash-map-assoc (vector-ref refs 0) ref sid)))))
+                   (down?
+                     (lambda (m)
+                       (and
+                         (pair? m)
+                         (eq? (car m) 'DOWN)
+                         (pair? (cdr m))
+                         (if (hash-map-ref (vector-ref refs 0) (car (cdr m)) #f) #t #f))))
+                   ;; Forget actors that have ended. One that was killed, or
+                   ;; ran out of memory, has not ended its session itself.
+                   (reap!
+                     (lambda ()
+                       (let ((m (%actor-receive down? 0)))
+                         (when m
+                           (let* ((ref (car (cdr m)))
+                                  (sid (hash-map-ref (vector-ref refs 0) ref #f)))
+                             (%ui-session-end
+                               sid
+                               "The app had an error, so this page has stopped."
+                               0)
+                             (vector-set! pids 0 (hash-map-dissoc (vector-ref pids 0) sid))
+                             (vector-set! refs 0 (hash-map-dissoc (vector-ref refs 0) ref)))
+                           (reap!)))))
+                   (loop
+                     (lambda ()
+                       (let ((sid (%ui-serve-next 250)))
+                         (reap!)
+                         (cond ((not sid) (loop))
+                           ((= sid 0) 'stopped)
+                           (else
+                             (let ((pid (hash-map-ref (vector-ref pids 0) sid #f)))
+                               (cond (pid (%actor-send pid '%ui-wake))
+                                 ((%ui-session-away-ms sid) (start! sid))
+                                 (else #f)))
+                             (loop)))))))
+            (loop)
+            ;; Their sessions are gone, so each ends when it wakes.
+            (for-each
+              (lambda (pid) (%actor-send pid '%ui-wake))
+              (hash-map-values (vector-ref pids 0)))
+            (vector-set! %ui-current-url 0 #f)
+            #t))))
+
+    ;;@doc (ui:stop)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Stop the running app: every page closes, and ui:serve returns. Can be
+    ;; called from a handler or from any other actor.
+    ;;@example
+    ;; (ui:stop)
+    (defun ui:stop () (%ui-stop) #t)
+
+    ;;@doc (ui:end-page [message])
+    ;;@category UI
+    ;;@module std.ui
+    ;; Under ui:serve, close this browser tab's page and free its place,
+    ;; showing `message` (default ""). The page's actor then ends without
+    ;; an error. Call it from a handler, 'on-message or 'on-tick. Returns
+    ;; whether the page was still open.
+    ;;@example
+    ;; (ui:end-page "The app is busy. Try again in a few minutes.")
+    (defun ui:end-page rest
+      (let ((sid (vector-ref %ui-current-session 0))
+            (msg (if (pair? rest) (car rest) "")))
+        (unless (string? msg) (error "ui:end-page: message must be a string" msg))
+        (unless sid (error "ui:end-page: call it from a page served by ui:serve"))
+        (%ui-session-end sid msg 0)))))

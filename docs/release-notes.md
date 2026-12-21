@@ -8,15 +8,30 @@
 
 ### Added
 
+- Icons `log-in`, `user` and `key` for panels and cards.
 - `ui:end-page` lets a `ui:serve` app close a page with its own message and free
   its place. Before, the only way was to end the page's actor, and the visitor
   then read "The app had an error, so this page has stopped."
+- `std.random`: repeatable random numbers (uniform, normal, integers, signs)
+  from a seed, with states to save and carry on from.
+- `ui:dial`: a number to turn or to type, a knob beside a box. Its lit ticks
+  shade from the accent to the highlight as the value rises; `'live #t` sends
+  values while turning. It replaces the dials Maui and eta-workbench each
+  carried.
+
+### Changed
+
+- std.ui's code is in modules under `std/ui/` (base, elements, inputs, tables,
+  state, render, source, run); `std.ui` re-exports them, so `(import std.ui)`
+  is unchanged. `ui:run`'s documentation had been attached to an internal
+  function and now shows for `ui:run`.
 
 ### Fixed
 
 - A worker started with `spawn` or `spawn-thread` can reach hash maps and hash
   sets, in its captured variables or in module-level definitions. Before, the
   spawn failed with "unsupported heap object kind".
+- The `std.stats` guide gave `stats:percentile`'s `p` as 0 to 100; it is 0 to 1.
 
 ---
 

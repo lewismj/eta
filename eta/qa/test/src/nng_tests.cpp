@@ -2248,7 +2248,7 @@ BOOST_AUTO_TEST_CASE(spawn_capture_copies_hash_maps_and_sets) {
     const LispVal upvals[] = {map, empty};
     const eta::nng::SpawnCapturedGlobal globals[] = {{42, set}};
     auto bytes = eta::nng::serialize_spawn_capture(upvals, globals, heap, intern, {});
-    BOOST_REQUIRE_MESSAGE(bytes.has_value(), bytes.has_value() ? std::string{} : bytes.error());
+    BOOST_REQUIRE_MESSAGE(bytes.has_value(), (bytes.has_value() ? std::string{} : bytes.error()));
 
     /// Decode into a separate heap and intern table, as a new actor does.
     Heap heap2(1ull << 20); InternTable intern2;

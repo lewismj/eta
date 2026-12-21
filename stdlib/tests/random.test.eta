@@ -1,0 +1,93 @@
+;;; stdlib/tests/random.test.eta -- Tests for std.random
+;;;
+;;; The 10,000th state from 1 is Park and Miller's own check value (1988).
+
+(module random.tests
+  (import std.test std.random std.core std.collections)
+  (begin
+
+    ;; `n` draws of `draw` from `g`, as a list.
+    (defun draws (draw g n)
+      (let loop ((i 0) (acc '())) (if (= i n) (reverse acc) (loop (+ i 1) (cons (draw g) acc)))))
+
+    (defun failed? (thunk)
+      (let ((r (catch 'runtime.error (thunk))))
+        (and (pair? r) (eq? (car r) 'runtime-error))))
+
+    (define suite
+      (make-group
+        "std.random"
+        (list
+          (make-test
+            "the minimal standard check: from state 1, the 10,000th state is 1043618065"
+            (lambda ()
+              (let ((g (random:from-state 1)))
+                (draws random:uniform! g 10000)
+                (assert-equal 1043618065 (random:state g)))))
+          (make-test
+            "a seed starts at seed + 1, and its first draw is 16807 times that"
+            (lambda ()
+              (let ((g (random:new 42)))
+                (assert-equal 43 (random:state g))
+                (assert-equal (/ 722701 2147483647.0) (random:uniform! g))
+                (assert-equal 722701 (random:state g)))))
+          (make-test
+            "the same seed gives the same stream; another seed another"
+            (lambda ()
+              (assert-equal (draws random:normal! (random:new 7) 20) (draws random:normal! (random:new 7) 20))
+              (assert-not-equal (draws random:uniform! (random:new 7) 5) (draws random:uniform! (random:new 8) 5))))
+          (make-test
+            "zero and negative seeds give generators too"
+            (lambda ()
+              (assert-equal 1 (random:state (random:new 0)))
+              (let ((s (random:state (random:new -5))))
+                (assert-true (and (>= s 1) (< s 2147483647))))))
+          (make-test
+            "uniform draws stay inside (0, 1)"
+            (lambda ()
+              (for-each (lambda (u) (assert-true (and (> u 0.0) (< u 1.0)))) (draws random:uniform! (random:new 3) 1000))))
+          (make-test
+            "a saved state carries on where the stream was"
+            (lambda ()
+              (let ((g (random:new 11)))
+                (draws random:uniform! g 5)
+                (let ((h (random:from-state (random:state g))))
+                  (assert-equal (draws random:uniform! g 5) (draws random:uniform! h 5))))))
+          (make-test
+            "normal draws have mean near 0 and variance near 1"
+            (lambda ()
+              (let* ((xs (draws random:normal! (random:new 5) 20000))
+                     (n (length xs))
+                     (m (/ (foldl + 0.0 xs) n))
+                     (v (/ (foldl + 0.0 (map (lambda (x) (* (- x m) (- x m))) xs)) (- n 1))))
+                (assert-approx-equal 0.0 m 0.03)
+                (assert-approx-equal 1.0 v 0.05))))
+          (make-test
+            "integers cover 0 to n - 1 and nothing else"
+            (lambda ()
+              (let ((seen (make-vector 6 0)))
+                (for-each
+                  (lambda (k)
+                    (assert-true (and (exact? k) (>= k 0) (< k 6)))
+                    (vector-set! seen k (+ 1 (vector-ref seen k))))
+                  (draws (lambda (g) (random:integer! g 6)) (random:new 9) 6000))
+                (let loop ((i 0))
+                  (when (< i 6)
+                    (assert-true (> (vector-ref seen i) 800))
+                    (loop (+ i 1)))))))
+          (make-test
+            "signs are +1 or -1, both"
+            (lambda ()
+              (let ((ss (draws random:sign! (random:new 13) 200)))
+                (assert-true (member 1 ss))
+                (assert-true (member -1 ss))
+                (for-each (lambda (s) (assert-true (or (= s 1) (= s -1)))) ss))))
+          (make-test
+            "bad arguments are errors"
+            (lambda ()
+              (assert-true (failed? (lambda () (random:new 1.5))))
+              (assert-true (failed? (lambda () (random:from-state 0))))
+              (assert-true (failed? (lambda () (random:from-state 2147483647))))
+              (assert-true (failed? (lambda () (random:integer! (random:new 1) 0)))))))))
+
+    (print-tap (run suite))))

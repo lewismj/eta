@@ -1,0 +1,117 @@
+;;; std/ui/base.eta - nodes, and what every part of std.ui shares: options,
+;;; the session an actor serves, the running app's URL. Import std.ui.
+
+(module std.ui.base
+  (import std.core std.collections std.json std.os std.time std.fact_table)
+  (export
+    ui:node
+    ui:register-widget!
+    ui:node?
+    ui:node-type
+    ui:node-props
+    ui:node-children
+    ui:prop
+    ui:url
+    %ui-opt
+    %ui-without
+    %ui-post
+    %ui-current-session
+    %ui-current-url)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; Nodes
+    ;; ------------------------------------------------------------------
+
+    (define-record-type %ui-node
+      (%make-ui-node type props children)
+      ui:node?
+      (type ui:node-type)
+      (props ui:node-props)
+      (children ui:node-children))
+
+    ;; Split builder arguments into an alist of properties and a list of
+    ;; child nodes. Lists of nodes are spliced; #f and '() are ignored so
+    ;; that (if cond node #f) and (map ...) can be used inline.
+    (defun %ui-parse-args (args)
+      (let
+        loop
+        ((xs args) (props '()) (kids '()))
+        (cond ((null? xs) (cons (reverse props) (reverse kids)))
+          ((symbol? (car xs))
+           (if (null? (cdr xs))
+             (error "ui: missing value for property" (car xs))
+             (loop (cdr (cdr xs)) (cons (cons (car xs) (car (cdr xs))) props) kids)))
+          ((ui:node? (car xs)) (loop (cdr xs) props (cons (car xs) kids)))
+          ((null? (car xs)) (loop (cdr xs) props kids))
+          ((eq? (car xs) #f) (loop (cdr xs) props kids))
+          ((pair? (car xs)) (loop (append (car xs) (cdr xs)) props kids))
+          (else (error "ui: expected a property symbol or a child node" (car xs))))))
+
+    ;;@doc (ui:node type . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Build a node of any `type`. The element builders below are thin
+    ;; wrappers over this.
+    ;;@example
+    ;; (ui:node 'panel 'width 240 (ui:text "hello"))
+    (defun ui:node (type . args)
+      (let ((pc (%ui-parse-args args))) (%make-ui-node type (car pc) (cdr pc))))
+
+    ;;@doc (ui:register-widget! name script)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Let a package draw its own element. `name` is the node type, of the
+    ;; form 'package/name; `script` is the path of a JavaScript module whose
+    ;; default export is mount(el, props, emit). Pages can load scripts,
+    ;; styles, images and fonts from that script's folder, so give it a folder
+    ;; of its own. The script can do anything the page can.
+    ;;@example
+    ;; (ui:register-widget! 'maui/board "web/board.js")
+    (defun ui:register-widget! (name script)
+      (%ui-add-widget (if (symbol? name) (symbol->string name) name) script))
+
+    ;;@doc (ui:prop node name [default])
+    ;;@category UI
+    ;;@module std.ui
+    ;; Look up a property of a node.
+    ;;@example
+    ;; (ui:prop (ui:panel 'width 240) 'width)
+    (defun ui:prop (node name . default)
+      (let ((hit (assq name (ui:node-props node))))
+        (cond (hit (cdr hit)) ((pair? default) (car default)) (else #f))))
+
+    ;; ------------------------------------------------------------------
+    ;; Options and the running app, shared by the other parts of std.ui
+    ;; ------------------------------------------------------------------
+
+    (defun %ui-opt (opts name default)
+      (let ((hit (member name opts))) (if (and hit (pair? (cdr hit))) (car (cdr hit)) default)))
+
+    (defun %ui-without (opts names)
+      (let
+        loop
+        ((xs opts) (acc '()))
+        (cond ((null? xs) (reverse acc))
+          ((and (symbol? (car xs)) (member (car xs) names) (pair? (cdr xs)))
+           (loop (cdr (cdr xs)) acc))
+          (else (loop (cdr xs) (cons (car xs) acc))))))
+
+    ;; The session this actor serves (see ui:serve), or #f.
+    (define %ui-current-session (vector #f))
+
+    ;; Send a message that is not a page: to this actor's browser under
+    ;; ui:serve, and otherwise to every page.
+    (defun %ui-post (msg)
+      (let ((sid (vector-ref %ui-current-session 0)))
+        (if sid (%ui-session-send sid msg #f) (%ui-send msg #f))))
+
+    (define %ui-current-url (vector #f))
+
+    ;;@doc (ui:url)
+    ;;@category UI
+    ;;@module std.ui
+    ;; URL of the running app, or #f before ui:run or ui:serve starts it.
+    ;;@example
+    ;; (ui:url)
+    (defun ui:url () (vector-ref %ui-current-url 0))))

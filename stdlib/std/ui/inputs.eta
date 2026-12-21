@@ -1,0 +1,195 @@
+;;; std/ui/inputs.eta - inputs (slider, dial, select, text, toggle, tabs,
+;;; file button) and downloads. Import std.ui.
+
+(module std.ui.inputs
+  (import std.core std.collections std.json std.os std.time std.fact_table std.ui.base std.ui.state)
+  (export
+    ui:slider
+    ui:dial
+    ui:select
+    ui:toggle
+    ui:input
+    ui:file-button
+    ui:download
+    ui:tabs)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; Inputs
+    ;; ------------------------------------------------------------------
+    ;;
+    ;; Input handlers receive the new value directly (the front end sends
+    ;; {"value": v}; these builders unwrap it).
+
+    (defun %ui-value-handler (f) (and f (lambda (ev) (f (ui:event-ref ev "value" #f)))))
+
+    ;;@doc (ui:slider label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A range input. Props: 'min, 'max, 'step, 'value, 'format, 'live
+    ;; (#f = send only on release), 'on-change (called with the number).
+    ;;@example
+    ;; (ui:slider "Correlation" 'min -1 'max 1 'step 0.05 'value 0.3)
+    (defun ui:slider (label . opts)
+      (apply
+        ui:node
+        'slider
+        'label
+        label
+        'on-change
+        (%ui-value-handler (%ui-opt opts 'on-change #f))
+        (%ui-without opts '(on-change))))
+
+    ;;@doc (ui:dial label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A number to turn or to type: a knob beside a box. Props: 'min, 'max
+    ;; (default 0 to 1), 'step (default a hundredth of the range, or 1 with
+    ;; 'whole), 'value, 'whole #t (whole numbers only; the handler gets an
+    ;; exact integer), 'strict #t (typed values must be multiples of 'step
+    ;; too), 'log #t (equal turns multiply equally; 'min must be above 0),
+    ;; 'hint (a line under the box), 'live #t (call the handler while
+    ;; turning, not only when the knob is let go) and 'on-change, called
+    ;; with the number. Values the page sends are checked again here: one out
+    ;; of range, or breaking 'whole or 'strict, never reaches the handler.
+    ;;@example
+    ;; (ui:dial "Threads" 'min 1 'max 16 'whole #t 'value 4 'on-change set-threads!)
+    (defun ui:dial (label . opts)
+      (let* ((lo (%ui-opt opts 'min 0))
+             (hi (%ui-opt opts 'max 1))
+             (whole (eq? (%ui-opt opts 'whole #f) #t))
+             (strict (eq? (%ui-opt opts 'strict #f) #t))
+             (step (%ui-opt opts 'step (if whole 1 (/ (- hi lo) 100.0))))
+             (f (%ui-opt opts 'on-change #f)))
+        (apply
+          ui:node
+          'dial
+          'label
+          label
+          'on-change
+          (and f
+               (lambda (ev)
+                 (let ((v (ui:event-ref ev "value" #f)))
+                   (when (%ui-dial-accepts? v lo hi step whole strict)
+                     (f (if whole (exact (round v)) v))))))
+          (%ui-without opts '(on-change)))))
+
+    ;; May `v` come from a dial with these limits? (The page checks too.)
+    (defun %ui-dial-accepts? (v lo hi step whole strict)
+      (and (number? v)
+           (>= v lo)
+           (<= v hi)
+           (or (not whole) (= v (round v)))
+           (or (not strict) (< (abs (- (/ v step) (round (/ v step)))) 1e-9))))
+
+    ;;@doc (ui:select label options . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A drop-down. `options` is a list of strings or (value . label) pairs.
+    ;; Props: 'value, 'on-change (called with the chosen value string).
+    ;;@example
+    ;; (ui:select "Driver" (list (cons "oil" "Oil") "fx") 'value "oil")
+    (defun ui:select (label options . opts)
+      (apply
+        ui:node
+        'select
+        'label
+        label
+        'options
+        (map (lambda (o) (if (pair? o) (list (car o) (cdr o)) o)) options)
+        'on-change
+        (%ui-value-handler (%ui-opt opts 'on-change #f))
+        (%ui-without opts '(on-change))))
+
+    ;;@doc (ui:input label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A text field. Props: 'value (a string), 'placeholder, 'multiline (#t
+    ;; for a text area), 'rows (text area height), 'on-change (called with
+    ;; the new text). The text is sent when committed (Enter, Ctrl+Enter in a
+    ;; text area, or leaving the field) and only if it changed; Escape
+    ;; restores the value.
+    ;;@example
+    ;; (ui:input "Name" 'value name 'on-change (lambda (v) (rename! v)))
+    (defun ui:input (label . opts)
+      (apply
+        ui:node
+        'text-input
+        'label
+        label
+        'on-change
+        (%ui-value-handler (%ui-opt opts 'on-change #f))
+        (%ui-without opts '(on-change))))
+
+    ;;@doc (ui:toggle label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A switch. Props: 'value (#t/#f), 'on-change (called with #t/#f).
+    ;;@example
+    ;; (ui:toggle "Collateralised" 'value #t)
+    (defun ui:toggle (label . opts)
+      (apply
+        ui:node
+        'toggle
+        'label
+        label
+        'on-change
+        (%ui-value-handler (%ui-opt opts 'on-change #f))
+        (%ui-without opts '(on-change))))
+
+    ;;@doc (ui:tabs tabs . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A tab bar over the active tab's content. `tabs` is a list of ids or
+    ;; (id . label) pairs; 'value is the active id; 'on-change is called with
+    ;; the chosen id. The children are the active tab's content only, so an
+    ;; app builds (and sends) just the tab on screen.
+    ;;@example
+    ;; (ui:tabs (list (cons "a" "First") (cons "b" "Second")) 'value "a" (ui:text "first tab"))
+    (defun ui:tabs (tabs . args)
+      (let ((f (%ui-opt args 'on-change #f)))
+        (apply
+          ui:node
+          'tabs
+          'tabs
+          (map (lambda (t) (if (pair? t) (list (car t) (cdr t)) t)) tabs)
+          'on-change
+          (%ui-value-handler f)
+          (%ui-without args '(on-change)))))
+
+    ;;@doc (ui:file-button label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A button that opens the browser's file picker and sends the chosen
+    ;; file to Eta. Props: 'accept (e.g. ".csv"), 'on-load (called with the
+    ;; file name and its text). Files over 1 MB are refused in the browser.
+    ;;@example
+    ;; (ui:file-button "Load CSV" 'accept ".csv" 'on-load (lambda (name text) (display name)))
+    (defun ui:file-button (label . opts)
+      (let ((f (%ui-opt opts 'on-load #f)))
+        (apply
+          ui:node
+          'file-button
+          'label
+          label
+          'on-load
+          (and f (lambda (ev) (f (ui:event-ref ev "name" "") (ui:event-ref ev "text" ""))))
+          (%ui-without opts '(on-load)))))
+
+    ;;@doc (ui:download text filename [mime])
+    ;;@category UI
+    ;;@module std.ui
+    ;; Offer `text` to the user as a file named `filename` (the browser
+    ;; saves it, usually to Downloads). `mime` defaults to "text/plain".
+    ;; Call it from an event handler while the app is running; the pair of
+    ;; ui:file-button for loading. Under ui:serve only the browser whose
+    ;; handler calls it gets the file. Returns #t.
+    ;;@example
+    ;; (ui:button "Save" 'on-click (lambda (_) (ui:download (json:write-string project) "project.json" "application/json")))
+    (defun ui:download (text filename . rest)
+      (unless (string? text) (error "ui:download: text must be a string" text))
+      (unless (string? filename) (error "ui:download: filename must be a string" filename))
+      (unless (ui:url) (error "ui:download: no app is running (call it from a ui:run handler)"))
+      (let ((mime (if (and (pair? rest) (string? (car rest))) (car rest) "text/plain")))
+        (%ui-post (hash-map "type" "download" "text" text "filename" filename "mime" mime))
+        #t))))

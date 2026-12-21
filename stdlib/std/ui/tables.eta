@@ -1,0 +1,232 @@
+;;; std/ui/tables.eta - fields, tables and data tables. Import std.ui.
+
+(module std.ui.tables
+  (import std.core std.collections std.json std.os std.time std.fact_table std.ui.base std.ui.state std.ui.render)
+  (export
+    ui:field
+    ui:table
+    ui:data-table)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; Fields and tables
+    ;; ------------------------------------------------------------------
+
+    ;;@doc (ui:field row spec)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Read `spec` from `row`: a procedure is applied; a symbol or string is
+    ;; looked up in a hash map or association list (trying both forms).
+    ;;@example
+    ;; (ui:field (hash-map 'x 1.0) 'x)
+    (defun ui:field (row spec)
+      (cond ((procedure? spec) (spec row))
+        ((hash-map? row)
+         (let ((v (hash-map-ref row spec '%ui-missing)))
+           (if (eq? v '%ui-missing)
+             (hash-map-ref row (if (symbol? spec) (symbol->string spec) (string->symbol spec)) #f)
+             v)))
+        ((pair? row)
+         (let ((hit
+                 (or
+                   (assoc spec row)
+                   (assoc (if (symbol? spec) (symbol->string spec) (string->symbol spec)) row))))
+           (and hit (cdr hit))))
+        (else (error "ui: cannot read field from row" spec))))
+
+    (defun %ui-column-key (spec)
+      (let ((k (if (pair? spec) (car spec) spec)))
+        (cond ((symbol? k) (symbol->string k))
+          ((string? k) k)
+          (else (error "ui:table: column key must be a symbol or string" k)))))
+
+    ;; Column spec: key | (key label) | (key label format) | (key label format align)
+    (defun %ui-column-meta (spec)
+      (let ((key (%ui-column-key spec)))
+        (if (pair? spec)
+          (let* ((rest (cdr spec))
+                 (label (if (pair? rest) (car rest) key))
+                 (rest2 (if (pair? rest) (cdr rest) '()))
+                 (fmt (if (pair? rest2) (car rest2) #f))
+                 (rest3 (if (pair? rest2) (cdr rest2) '()))
+                 (align (if (pair? rest3) (car rest3) #f)))
+            (apply
+              hash-map
+              (append
+                (list "key" key "label" label)
+                (if fmt (list "format" fmt) '())
+                (if align (list "align" align) '()))))
+          (hash-map "key" key "label" key))))
+
+    ;;@doc (ui:table rows columns . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A sortable, resizable table. `columns` is a list of column specs:
+    ;; a field symbol, or (field "Label" [format [align]]). Props: 'key
+    ;; (field identifying rows), 'selected (a key), 'on-select (called with
+    ;; the selected row), 'title, 'height.
+    ;;@example
+    ;; (ui:table (list (hash-map 'cp "CP-01" 'cva 12.5)) '((cp "Counterparty") (cva "CVA" "num")) 'key 'cp)
+    (defun ui:table (rows columns . opts)
+      (let* ((key-spec (%ui-opt opts 'key #f))
+             (on-select (%ui-opt opts 'on-select #f))
+             (row-vec (list->vector rows))
+             (data
+               (apply
+                 hash-map
+                 (let
+                   loop
+                   ((cs columns) (acc '()))
+                   (if (null? cs)
+                     acc
+                     (let ((spec (car cs)))
+                       (loop
+                         (cdr cs)
+                         (cons
+                           (%ui-column-key spec)
+                           (cons
+                             (list->vector
+                               (map
+                                 (lambda (r) (ui:field r (if (pair? spec) (car spec) spec)))
+                                 rows))
+                             acc)))))))))
+        (apply
+          ui:node
+          'table
+          'columns
+          (map %ui-column-meta columns)
+          'data
+          data
+          'keys
+          (if key-spec (list->vector (map (lambda (r) (ui:field r key-spec)) rows)) #f)
+          '%rows
+          row-vec
+          'on-select
+          (and
+            on-select
+            (lambda (ev)
+              (let ((i (ui:event-ref ev "index" #f)))
+                (when (and (integer? i) (>= i 0) (< i (vector-length row-vec)))
+                  (on-select (vector-ref row-vec i))))))
+          (%ui-without opts '(key on-select)))))
+
+    ;; ------------------------------------------------------------------
+    ;; Data tables: fact tables, DuckDB results, hash-map rows
+    ;; ------------------------------------------------------------------
+
+    (defun %ui-name->string (n)
+      (cond ((string? n) n) ((symbol? n) (symbol->string n)) (else (%ui-key->string n))))
+
+    ;; Returns (names . columns): names is a list of strings, columns a list
+    ;; of value lists (one per name, all the same length).
+    (defun %ui-source-columns (source)
+      (cond ((fact-table? source)
+             (let* ((names (map %ui-name->string (%fact-table-column-names source)))
+                    (n (%fact-table-row-count source))
+                    (rows (iota n)))
+               (cons
+                 names
+                 (map
+                   (lambda (c) (map (lambda (r) (%fact-table-ref source r c)) rows))
+                   (iota (length names))))))
+        ((null? source) (cons '() '()))
+        ((and (pair? source) (hash-map? (car source)))
+         (let ((keys (hash-map-keys (car source))))
+           (cons
+             (map %ui-name->string keys)
+             (map (lambda (k) (map (lambda (row) (hash-map-ref row k #f)) source)) keys))))
+        ((and (pair? source) (pair? (car source)) (pair? (car (car source))))
+         ;; association-list rows, e.g. (duckdb:query conn sql)
+         (let ((keys (map car (car source))))
+           (cons
+             (map %ui-name->string keys)
+             (map
+               (lambda (k)
+                 (map (lambda (row) (let ((hit (assoc k row))) (if hit (cdr hit) #f))) source))
+               keys))))
+        (else
+          (error
+            "ui:data-table: expected a fact table, a list of hash maps or a list of alist rows"))))
+
+    ;; "int" when every value is an integer, "num" when every value is a
+    ;; number, #f otherwise (text). Missing values (#f, '()) are ignored.
+    (defun %ui-infer-format (vals)
+      (let
+        loop
+        ((xs vals) (all-int #t) (seen #f))
+        (cond ((null? xs) (and seen (if all-int "int" "num")))
+          ((or (eq? (car xs) #f) (null? (car xs))) (loop (cdr xs) all-int seen))
+          ((number? (car xs)) (loop (cdr xs) (and all-int (integer? (car xs))) #t))
+          (else #f))))
+
+    (defun %ui-lookup (alist name)
+      (let ((hit (or (assoc name alist) (assoc (string->symbol name) alist)))) (and hit (cdr hit))))
+
+    ;;@doc (ui:data-table source . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A table straight from data: a fact table, a list of association-list
+    ;; rows (as returned by duckdb:query) or a list of hash maps. Columns and
+    ;; number formats are inferred; override with 'labels and 'formats
+    ;; (alists from column name to label / format) and pick columns with
+    ;; 'columns (a list of names). Props: 'key (column naming rows),
+    ;; 'selected, 'on-select (called with the row as an alist), 'title,
+    ;; 'height.
+    ;;@example
+    ;; (ui:data-table (list (list (cons 'cp "CP-01") (cons 'cva 12.5))))
+    (defun ui:data-table (source . opts)
+      (let* ((nc (%ui-source-columns source))
+             (all-names (car nc))
+             (pick (%ui-opt opts 'columns #f))
+             (picked (if pick (map %ui-name->string pick) all-names))
+             (labels (%ui-opt opts 'labels '()))
+             (formats (%ui-opt opts 'formats '()))
+             (column-of
+               (lambda (name)
+                 (let
+                   loop
+                   ((ns all-names) (cs (cdr nc)))
+                   (cond ((null? ns) (error "ui:data-table: unknown column" name))
+                     ((equal? (car ns) name) (car cs))
+                     (else (loop (cdr ns) (cdr cs)))))))
+             (cols (map column-of picked))
+             (nrows (if (null? cols) 0 (length (car cols))))
+             (key-name (let ((k (%ui-opt opts 'key #f))) (and k (%ui-name->string k))))
+             (on-select (%ui-opt opts 'on-select #f))
+             (row-at
+               (lambda (i)
+                 (map2
+                   (lambda (name col) (cons (string->symbol name) (list-ref col i)))
+                   picked
+                   cols))))
+        (apply
+          ui:node
+          'table
+          'columns
+          (map2
+            (lambda (name col)
+              (let ((fmt (or (%ui-lookup formats name) (%ui-infer-format col)))
+                    (label (or (%ui-lookup labels name) name)))
+                (apply
+                  hash-map
+                  (append (list "key" name "label" label) (if fmt (list "format" fmt) '())))))
+            picked
+            cols)
+          'data
+          (apply
+            hash-map
+            (let
+              loop
+              ((ns picked) (cs cols) (acc '()))
+              (if (null? ns)
+                acc
+                (loop (cdr ns) (cdr cs) (cons (car ns) (cons (list->vector (car cs)) acc))))))
+          'keys
+          (and key-name (list->vector (column-of key-name)))
+          'on-select
+          (and
+            on-select
+            (lambda (ev)
+              (let ((i (ui:event-ref ev "index" #f)))
+                (when (and (integer? i) (>= i 0) (< i nrows)) (on-select (row-at i))))))
+          (%ui-without opts '(columns labels formats key on-select)))))))

@@ -1,0 +1,90 @@
+;;; std/ui/render.eta - node trees to the wire format the page reads.
+;;; Import std.ui.
+
+(module std.ui.render
+  (import std.core std.collections std.json std.os std.time std.fact_table std.ui.base)
+  (export
+    ui:render
+    %ui-key->string)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; Rendering to the wire format
+    ;; ------------------------------------------------------------------
+    ;;
+    ;; node -> {"t": type, "id": path, "p": {props}, "c": [children]}
+    ;; handler -> {"$h": "<path>#<prop>"}
+    ;;
+    ;; Ids are paths of child keys (the 'key property) or positions, so they
+    ;; stay stable across renders and let the front end animate changes.
+
+    (defun %ui-private-prop? (name)
+      (let ((s (symbol->string name))) (and (> (string-length s) 0) (eq? (string-ref s 0) #\%))))
+
+    (defun %ui-key->string (k)
+      (cond ((string? k) k)
+        ((symbol? k) (symbol->string k))
+        ((number? k) (number->string k))
+        (else (error "ui: 'key must be a string, symbol or number" k))))
+
+    ;; handlers: a one-element vector holding a hash map id -> procedure.
+    (defun %ui-value (v path handlers)
+      (cond ((procedure? v)
+             (vector-set! handlers 0 (hash-map-assoc (vector-ref handlers 0) path v))
+             (hash-map "$h" path))
+        ((ui:node? v) (%ui-render-node v path handlers))
+        ((pair? v)
+         (let
+           loop
+           ((xs v) (i 0) (acc '()))
+           (if (null? xs)
+             (reverse acc)
+             (loop
+               (cdr xs)
+               (+ i 1)
+               (cons (%ui-value (car xs) (string-append path "." (number->string i)) handlers) acc)))))
+        (else v)))
+
+    (defun %ui-render-props (props path handlers)
+      (let
+        loop
+        ((ps props) (flat '()))
+        (cond ((null? ps) (apply hash-map flat))
+          ((%ui-private-prop? (car (car ps))) (loop (cdr ps) flat))
+          (else
+            (let* ((name (symbol->string (car (car ps))))
+                   (value (%ui-value (cdr (car ps)) (string-append path "#" name) handlers)))
+              (loop (cdr ps) (cons name (cons value flat))))))))
+
+    (defun %ui-render-node (node path handlers)
+      (let
+        loop
+        ((kids (ui:node-children node)) (i 0) (acc '()))
+        (if (null? kids)
+          (hash-map
+            "t"
+            (symbol->string (ui:node-type node))
+            "id"
+            path
+            "p"
+            (%ui-render-props (ui:node-props node) path handlers)
+            "c"
+            (reverse acc))
+          (let* ((kid (car kids))
+                 (key (ui:prop kid 'key))
+                 (seg (if key (%ui-key->string key) (number->string i))))
+            (loop
+              (cdr kids)
+              (+ i 1)
+              (cons (%ui-render-node kid (string-append path "/" seg) handlers) acc))))))
+
+    ;;@doc (ui:render node)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Convert a node tree to its wire form. Returns (wire . handlers) where
+    ;; handlers maps handler ids to procedures. Mainly for tests.
+    ;;@example
+    ;; (car (ui:render (ui:text "hi")))
+    (defun ui:render (node)
+      (let* ((handlers (vector (hash-map))) (wire (%ui-render-node node "r" handlers)))
+        (cons wire (vector-ref handlers 0))))))

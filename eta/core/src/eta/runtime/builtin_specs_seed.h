@@ -475,6 +475,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%sha256-string",          1, false);
     r("%sha256-file",            1, false);
     r("%eta-version",            0, false);
+    r("%fs-drives",              0, false);
 
     /**
      * process_primitives.h  (must match registration order exactly)

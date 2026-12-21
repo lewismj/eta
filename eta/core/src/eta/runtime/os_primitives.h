@@ -8,12 +8,14 @@
 
 #include "eta/runtime/primitive_runtime.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -29,6 +31,8 @@
 #include <io.h>
 #include <sys/stat.h>
 #include <windows.h>
+#include <winnetwk.h>
+#pragma comment(lib, "Mpr.lib")
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -124,6 +128,99 @@ require_path_arg(InternTable& intern_table, LispVal value, const char* who) {
     auto text = require_string_arg(intern_table, value, who, "path");
     if (!text) return std::unexpected(text.error());
     return fs::path(*text);
+}
+
+/// A drive or mount point: its path, its kind ("fixed", "removable",
+/// "cdrom", "network" or "other") and a label (a volume name, or for a
+/// network drive what it is connected to; may be empty).
+using DriveInfo = std::array<std::string, 3>;
+
+#ifdef _WIN32
+inline std::string utf8_of_wide(const wchar_t* w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string out(static_cast<std::size_t>(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), n, nullptr, nullptr);
+    return out;
+}
+#endif
+
+/**
+ * The machine's drives. On Windows, every drive letter, with network drives
+ * named by what they are connected to; nothing here touches a network drive
+ * itself, so a disconnected one cannot hang the call. Elsewhere, "/" and the
+ * mount points under /media, /run/media and /mnt, and network file systems
+ * (NFS, SMB, SSHFS...) wherever they are mounted.
+ */
+inline std::vector<DriveInfo> list_drives() {
+    std::vector<DriveInfo> out;
+#ifdef _WIN32
+    const DWORD mask = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) {
+        if (!(mask & (1u << i))) continue;
+        const wchar_t letter = static_cast<wchar_t>(L'A' + i);
+        const wchar_t root[4] = {letter, L':', L'\\', 0};
+        const wchar_t device[3] = {letter, L':', 0};
+        std::string kind = "other";
+        std::string label;
+        switch (GetDriveTypeW(root)) {
+            case DRIVE_FIXED:
+            case DRIVE_RAMDISK: {
+                kind = "fixed";
+                wchar_t name[MAX_PATH + 1] = {0};
+                if (GetVolumeInformationW(root, name, MAX_PATH + 1, nullptr, nullptr, nullptr, nullptr, 0)) {
+                    label = utf8_of_wide(name);
+                }
+                break;
+            }
+            case DRIVE_REMOVABLE: kind = "removable"; break;
+            case DRIVE_CDROM: kind = "cdrom"; break;
+            case DRIVE_REMOTE: {
+                kind = "network";
+                wchar_t remote[1024] = {0};
+                DWORD len = 1024;
+                if (WNetGetConnectionW(device, remote, &len) == NO_ERROR) label = utf8_of_wide(remote);
+                break;
+            }
+            default: break;
+        }
+        out.push_back({std::string{static_cast<char>('A' + i), ':', '\\'}, kind, label});
+    }
+#else
+    out.push_back({"/", "fixed", ""});
+    std::ifstream mounts("/proc/mounts");
+    std::string device, point, type, rest;
+    const auto unescape = [](const std::string& s) {
+        /// /proc/mounts writes spaces and tabs in paths as \040 and \011.
+        std::string r;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '\\' && i + 3 < s.size()) {
+                const std::string oct = s.substr(i + 1, 3);
+                if (oct.size() == 3 && oct.find_first_not_of("01234567") == std::string::npos) {
+                    r.push_back(static_cast<char>(std::stoi(oct, nullptr, 8)));
+                    i += 3;
+                    continue;
+                }
+            }
+            r.push_back(s[i]);
+        }
+        return r;
+    };
+    static const std::array<std::string_view, 10> network_types = {
+        "nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "sshfs", "afs", "ceph", "glusterfs"};
+    while (mounts >> device >> point >> type && std::getline(mounts, rest)) {
+        const std::string where = unescape(point);
+        const bool network =
+            std::find(network_types.begin(), network_types.end(), type) != network_types.end();
+        const bool removable = where.rfind("/media/", 0) == 0 || where.rfind("/run/media/", 0) == 0;
+        const bool mounted = where.rfind("/mnt/", 0) == 0;
+        if (!network && !removable && !mounted) continue;
+        const bool seen = std::any_of(out.begin(), out.end(), [&](const DriveInfo& d) { return d[0] == where; });
+        if (seen) continue;
+        out.push_back({where, network ? "network" : (removable ? "removable" : "fixed"), network ? device : ""});
+    }
+#endif
+    return out;
 }
 
 inline std::expected<LispVal, RuntimeError>
@@ -602,6 +699,25 @@ inline void register_os_primitives(
         [[maybe_unused]] auto& heap = rt.heap();
         [[maybe_unused]] auto& intern_table = rt.intern_table();
         return make_string(heap, intern_table, std::string(eta_runtime_version()));
+    });
+
+    /// (%fs-drives): the machine's drives, each a list (path kind label).
+    env.register_builtin("%fs-drives", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        [[maybe_unused]] auto& heap = rt.heap();
+        [[maybe_unused]] auto& intern_table = rt.intern_table();
+        const auto drives = list_drives();
+        auto roots = heap.make_external_root_frame();
+        LispVal list = Nil;
+        for (auto it = drives.rbegin(); it != drives.rend(); ++it) {
+            auto row = build_string_list(heap, intern_table, {(*it)[0], (*it)[1], (*it)[2]});
+            if (!row) return std::unexpected(row.error());
+            roots.push(*row);
+            auto cell = make_cons(heap, *row, list);
+            if (!cell) return std::unexpected(cell.error());
+            list = *cell;
+            roots.push(list);
+        }
+        return list;
     });
 }
 

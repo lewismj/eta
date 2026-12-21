@@ -8,6 +8,8 @@ import { Heatmap } from './chart/Heatmap';
 import { Surface } from './chart/Surface';
 import { Dag } from './chart/Dag';
 import { FileButton, Slider, Select, TextInput, Toggle } from './inputs';
+import { Dial } from './dial';
+import { FilePicker } from './filePicker';
 import { Table } from './Table';
 import { InfoButton, hasInfo } from './info';
 import { renderMarkdown, typesetMath } from './markdown';
@@ -299,6 +301,8 @@ const registry: Record<string, Component<NodeProps>> = {
   dag: Dag,
   table: Table,
   slider: Slider,
+  dial: Dial,
+  'file-picker': FilePicker,
   select: Select,
   toggle: Toggle,
   'file-button': FileButton,

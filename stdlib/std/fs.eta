@@ -13,6 +13,7 @@
     fs:temp-directory
     fs:file-modification-time
     fs:file-size
+    fs:drives
     fs:module-source-path)
   (begin
 
@@ -35,6 +36,24 @@
     (define fs:file-size file-size)
 
     (defun fs:path-join args (apply path-join args))
+
+    ;;@doc (fs:drives)
+    ;;@category Fs
+    ;;@module std.fs
+    ;; The machine's drives, as hash maps with 'path, 'kind ('fixed,
+    ;; 'removable, 'cdrom, 'network or 'other) and 'label (a volume name,
+    ;; or what a network drive is connected to, such as \\server\share;
+    ;; "" when there is none). On Windows these are its drive letters; on
+    ;; Linux, "/" and the mount points under /media, /run/media and /mnt,
+    ;; and network file systems wherever they are mounted. Listing them
+    ;; never touches a network drive, so a disconnected one does not hang.
+    ;;@example
+    ;; (map (lambda (d) (hash-map-ref d 'path)) (fs:drives))
+    (defun fs:drives ()
+      (map
+        (lambda (d)
+          (hash-map 'path (car d) 'kind (string->symbol (car (cdr d))) 'label (car (cdr (cdr d)))))
+        (%fs-drives)))
 
     ;;@doc (fs:module-source-path name)
     ;;@category Fs

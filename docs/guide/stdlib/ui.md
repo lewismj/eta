@@ -76,7 +76,7 @@ and `'()` are ignored, so `(if cond node #f)` and `(map ...)` work inline.
 | --- | --- |
 | `(ui:window title . children)` | Root of an app. `'id` names the app (port, saved session, reconnect); defaults to the title. `'window-width`, `'window-height` size the standalone window. |
 | `(ui:row . children)` / `(ui:column . children)` | Flex layout. `'width` (px), `'height` (px), `'flex` (grow factor; `0` sizes to content), `'align` (`"start"`, `"center"`, `"end"` on the cross axis). Panels in a column keep their natural height; the column scrolls. |
-| `(ui:panel . children)` / `(ui:card . children)` | Surface with an optional `'title` and `'icon`, an icon drawn before the title: `"chart-line"`, `"cloud"`, `"cpu"`, `"database"`, `"file-text"`, `"flask-conical"`, `"folder-open"`, `"layers"`, `"network"`, `"play"`, `"server"`, `"settings"`, `"shield-check"` or `"workflow"` ([Lucide](https://lucide.dev)'s names; any other draws nothing). A card with `'on-click` is itself the control. |
+| `(ui:panel . children)` / `(ui:card . children)` | Surface with an optional `'title` and `'icon`, an icon drawn before the title: `"chart-line"`, `"cloud"`, `"cpu"`, `"database"`, `"file-text"`, `"flask-conical"`, `"folder-open"`, `"key"`, `"layers"`, `"log-in"`, `"network"`, `"play"`, `"server"`, `"settings"`, `"shield-check"`, `"user"` or `"workflow"` ([Lucide](https://lucide.dev)'s names; any other draws nothing). A card with `'on-click` is itself the control. |
 | `(ui:heading text)` / `(ui:text text)` | Text; `(ui:text s 'muted #t)` for secondary notes, `'tone "critical"` for an error (announced as an alert). |
 | `(ui:progress label)` | Progress of a computation: `'value` 0..1 (omit for unknown length), `'detail` text, `'tone "critical"` on failure. |
 | `(ui:float . children)` | A box floating over the page, pinned to a corner of the window: `'title`, `'corner` (`"bottom-right"` default, `"bottom-left"`, `"top-right"`, `"top-left"`), `'width`. Leave it out of the tree to close it. |
@@ -93,6 +93,7 @@ Input handlers receive the new value directly.
 | Symbol | Description |
 | --- | --- |
 | `(ui:slider label)` | `'min`, `'max`, `'step`, `'value`, `'format`, `'on-change`. Sends live (throttled) updates while dragging; `'live #f` sends only on release. |
+| `(ui:dial label)` | A knob to turn beside a box to type into. `'min`, `'max`, `'step`, `'value`, `'whole #t` (whole numbers; the handler gets an exact integer), `'strict #t` (typed values must be multiples of `'step`), `'log #t` (equal turns multiply equally), `'hint`, `'on-change`. Sends when the knob is let go; `'live #t` sends while turning too. The lit ticks shade from the accent to the highlight as the value rises, and values out of range never reach the handler. |
 | `(ui:select label options)` | `options`: strings or `(value . label)` pairs. `'value`, `'on-change` (value string). |
 | `(ui:toggle label)` | `'value` (`#t`/`#f`), `'on-change` (boolean). |
 | `(ui:input label)` | `'value` (string), `'placeholder`, `'multiline`, `'rows`, `'on-change` (string, sent on Enter or leaving the field, only if changed). |
@@ -274,6 +275,6 @@ back in the same tab, they get a new state.
 
 ---
 
-**Source:** [`stdlib/std/ui.eta`](../../../stdlib/std/ui.eta) ·
+**Source:** [`stdlib/std/ui.eta`](../../../stdlib/std/ui.eta), which re-exports [`stdlib/std/ui/`](../../../stdlib/std/ui) ·
 native server: [`stdlib/native/ui`](../../../stdlib/native/ui) ·
 front end: [`eta/tools/ui/frontend`](../../../eta/tools/ui/frontend)

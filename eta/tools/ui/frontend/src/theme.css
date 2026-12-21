@@ -870,6 +870,91 @@ body {
 .slider input[type='range']:focus-visible {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+/* ui:dial: a flat knob with one pointer and a ticked arc, beside a box. The
+   lit ticks shade from the accent (low) to the highlight, pink (high);
+   --mix is each tick's place along the arc, set by dial.tsx. */
+.field.dial {
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+}
+.dial-face {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  overflow: visible;
+}
+.dial-tick {
+  stroke: var(--axis);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.dial-tick.on {
+  stroke: var(--accent);
+  stroke: color-mix(in oklab, var(--accent), var(--highlight) var(--mix, 0%));
+}
+.dial-knob {
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+}
+.dial.turning .dial-knob {
+  cursor: grabbing;
+}
+.dial-cap {
+  fill: var(--surface-raised);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+.dial-knob:hover .dial-cap {
+  stroke: var(--text-secondary);
+}
+.dial-knob:focus-visible .dial-cap,
+.dial.turning .dial-cap {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.dial-pointer {
+  stroke: var(--text-primary);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.dial-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.dial-box {
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  padding: 6px 8px;
+  width: 88px;
+  box-sizing: border-box;
+}
+.dial-box:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.dial-box.bad {
+  border-color: var(--critical);
+}
+.dial-note {
+  font-size: var(--fs-s);
+  color: var(--text-secondary);
+}
+.dial-note:empty {
+  display: none;
+}
+.dial-note.bad {
+  color: var(--critical);
+}
 .select select {
   font: inherit;
   color: var(--text-primary);
@@ -1892,4 +1977,237 @@ pre.code {
 .markdown .math-error {
   font-family: ui-monospace, Consolas, monospace;
   color: var(--serious);
+}
+
+/* The file picker (filePicker.tsx): places on the left, the folder on the
+   right. Folders are amber, as in most file managers; drives and places take
+   the accent, network drives the seventh series colour. */
+.file-picker {
+  --folder: var(--series-4);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  height: 640px;
+  box-sizing: border-box;
+}
+.fp-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.fp-note,
+.fp-typed {
+  font-size: var(--fs-s);
+  color: var(--text-secondary);
+}
+.fp-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.fp-icon {
+  padding: 6px 8px;
+  display: inline-flex;
+  align-items: center;
+}
+.fp-path {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+}
+.fp-path input,
+.fp-filter {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  padding: 6px 8px;
+  min-width: 0;
+}
+.fp-path input {
+  flex: 1 1 auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: var(--fs-s);
+}
+.fp-filter {
+  width: 180px;
+}
+.fp-path input:focus-visible,
+.fp-filter:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.fp-problem {
+  font-size: var(--fs-s);
+  color: var(--critical);
+}
+.fp-body {
+  flex: 1 1 0;
+  display: flex;
+  gap: 10px;
+  min-height: 0;
+}
+.fp-places {
+  flex: 0 0 230px;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  padding-right: 6px;
+}
+.fp-places ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.fp-place {
+  display: flex;
+  align-items: center;
+  padding-left: calc(var(--depth, 0) * 14px);
+  border-radius: var(--radius-s);
+}
+.fp-place:hover {
+  background: var(--accent-soft);
+}
+.fp-place.on {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--highlight);
+}
+.fp-twist,
+.fp-place-name {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.fp-twist {
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+.fp-twist:disabled {
+  cursor: default;
+}
+.fp-place-name {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  min-width: 0;
+  text-align: left;
+  color: var(--text-primary);
+}
+.fp-place-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-place-name svg {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+.fp-place-name.kind-folder svg {
+  color: var(--folder);
+}
+.fp-place-name.kind-network svg,
+.fp-place-name.kind-network-group svg {
+  color: var(--series-7);
+}
+.fp-place-name:focus-visible,
+.fp-twist:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-s);
+}
+.fp-list {
+  flex: 1 1 auto;
+  overflow: auto;
+  min-width: 0;
+  outline: none;
+  border-radius: var(--radius-s);
+}
+.fp-list:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.fp-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto 76px;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+  cursor: default;
+  user-select: none;
+}
+.fp-row.fp-cols {
+  position: sticky;
+  top: 0;
+  background: var(--surface-1);
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+  font-weight: 500;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border);
+}
+.fp-row:not(.fp-cols):hover {
+  background: var(--surface-raised);
+}
+.fp-row.at {
+  background: var(--accent-soft);
+}
+.fp-list:focus .fp-row.at {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.fp-row.marked {
+  box-shadow: inset 2px 0 0 var(--highlight);
+}
+.fp-row.marked .fp-name::after {
+  content: ' ✓';
+  color: var(--highlight);
+}
+.fp-icon-cell {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+.fp-row.folder .fp-icon-cell {
+  color: var(--folder);
+}
+.fp-row.folder .fp-name {
+  font-weight: 550;
+}
+.fp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  font-size: var(--fs-s);
+  white-space: nowrap;
+}
+.fp-empty {
+  padding: 16px 8px;
+  color: var(--text-muted);
+}
+.fp-foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.fp-gap {
+  flex: 1 1 auto;
 }

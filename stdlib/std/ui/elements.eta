@@ -1,0 +1,103 @@
+;;; std/ui/elements.eta - layout and display elements: windows, rows,
+;;; panels, text, figures. Import std.ui.
+
+(module std.ui.elements
+  (import std.core std.collections std.json std.os std.time std.fact_table std.ui.base)
+  (export
+    ui:window
+    ui:row
+    ui:column
+    ui:panel
+    ui:card
+    ui:heading
+    ui:text
+    ui:markdown
+    ui:progress
+    ui:float
+    ui:stat
+    ui:kv
+    ui:button
+    ui:spacer
+    ui:divider)
+  (begin
+
+    ;;@doc (ui:window title . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; The root of an application. `'id` names the app (used for the port,
+    ;; saved layout and reconnect); it defaults to the title.
+    ;;@example
+    ;; (ui:window "Portfolio" (ui:text "hello"))
+    (defun ui:window (title . args) (apply ui:node 'window 'title title args))
+
+    (defun ui:row args (apply ui:node 'row args))
+    (defun ui:column args (apply ui:node 'column args))
+    (defun ui:panel args (apply ui:node 'panel args))
+    ;;@doc (ui:card . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A surface like ui:panel; with 'on-click the whole card is the
+    ;; control. Both take 'title and 'icon, a Lucide icon drawn before the
+    ;; title: "chart-line", "cloud", "cpu", "database", "file-text",
+    ;; "flask-conical", "folder-open", "layers", "network", "play",
+    ;; "server", "settings", "shield-check" or "workflow" (any other name
+    ;; draws nothing).
+    ;;@example
+    ;; (ui:card 'title "Data" 'icon "database" (ui:text "Local files"))
+    (defun ui:card args (apply ui:node 'card args))
+    (defun ui:spacer args (apply ui:node 'spacer args))
+    (defun ui:divider args (apply ui:node 'divider args))
+    (defun ui:heading (text . args) (apply ui:node 'heading 'text text args))
+    (defun ui:text (text . args) (apply ui:node 'text 'text text args))
+
+    ;;@doc (ui:markdown text . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Markdown shown in the page, in the dialect of panel help: headings,
+    ;; lists, tables, code and maths ($...$ inline, $$...$$ display). Props:
+    ;; 'tone ("critical", "good", "warning": a coloured rule on the left),
+    ;; 'flex, 'width, 'height.
+    ;;@example
+    ;; (ui:markdown "**Back-door adjustment** for $Z$")
+    (defun ui:markdown (text . args) (apply ui:node 'markdown 'text text args))
+
+    ;;@doc (ui:progress label . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Progress of a computation. Props: 'value (0..1; omit it for work of
+    ;; unknown length), 'detail (text on the right, e.g. "140 / 240 months"),
+    ;; 'tone ("critical" when it failed), 'flex, 'width.
+    ;;@example
+    ;; (ui:progress "Backtest" 'value 0.5 'detail "120 / 240 months")
+    (defun ui:progress (label . args) (apply ui:node 'progress 'label label args))
+
+    ;;@doc (ui:float . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A box that floats over the page, pinned to a corner of the window,
+    ;; for what must stay in view whatever is on screen (work in progress,
+    ;; a notice). Props: 'title, 'corner ("bottom-right", the default,
+    ;; "bottom-left", "top-right", "top-left"), 'width. Leave it out of the
+    ;; tree to close it.
+    ;;@example
+    ;; (ui:float 'title "Working" (ui:progress "Backtest" 'value 0.5))
+    (defun ui:float args (apply ui:node 'float args))
+    (defun ui:button (label . args) (apply ui:node 'button 'label label args))
+
+    ;;@doc (ui:stat label value . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A labelled figure. `value` may be a number (formatted by the front
+    ;; end with `'format`, e.g. "pct", "num", "bp") or a string.
+    ;;@example
+    ;; (ui:stat "Sharpe" 1.42 'format "num")
+    (defun ui:stat (label value . args) (apply ui:node 'stat 'label label 'value value args))
+
+    ;;@doc (ui:kv rows . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; A two-column key/value list. `rows` is a list of (label . value) pairs.
+    ;;@example
+    ;; (ui:kv (list (cons "Assets" 4) (cons "Seed" 7)))
+    (defun ui:kv (rows . args)
+      (apply ui:node 'kv 'rows (map (lambda (r) (list (car r) (cdr r))) rows) args))))

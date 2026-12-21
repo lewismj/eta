@@ -1,0 +1,297 @@
+;;; std/ui/files.eta - choosing a file or a folder on the machine running the
+;;; app. A browser's own file button gives a file's contents but not where it
+;;; is; an app that must save back to a file, read what is beside it or open
+;;; it again needs its path. Import std.ui.
+;;;
+;;; The picker lives in the app's state under a key of the app's choosing:
+;;;
+;;;   (ui:file-picker-open! s 'picker 'title "Open a study" 'endings '(".json")
+;;;                         'on-choose (lambda (path) (load-study! s path)))
+;;;   ...in the view:  (or (ui:file-picker s 'picker) (main-view s))
+;;;
+;;; Only for apps run by the person whose files they are: the picker shows
+;;; whatever the app's process can read.
+
+(module std.ui.files
+  (import std.core std.collections std.fs std.os std.ui.base std.ui.state)
+  (export ui:file-picker ui:file-picker-open! ui:file-picker-open? ui:file-picker-close!)
+  (begin
+
+    ;; Entries past this many in one folder are not listed.
+    (define %uf-most 2000)
+
+    (define %uf-windows (if (os:getenv "SystemRoot") #t #f))
+
+    (defun %uf-home ()
+      (let ((h (os:getenv (if %uf-windows "USERPROFILE" "HOME"))))
+        (if (and (string? h) (%uf-folder? h)) h (current-directory))))
+
+    ;; Whether `path` is a folder; #f for anything that cannot be read.
+    (defun %uf-folder? (path) (equal? #t (catch (fs:directory? path))))
+
+    (defun %uf-normal (path) (fs:path-normalize path))
+
+    (defun %uf-parent (folder) (%uf-normal (fs:path-join folder "..")))
+
+    ;; ASCII capitals to small letters.
+    (defun %uf-lower (text)
+      (let ((out (open-output-string)) (n (string-length text)))
+        (let loop ((i 0))
+          (if (= i n)
+            (get-output-string out)
+            (let* ((c (string-ref text i)) (k (char->integer c)))
+              (write-char (if (and (>= k 65) (<= k 90)) (integer->char (+ k 32)) c) out)
+              (loop (+ i 1)))))))
+
+    (defun %uf-ends-with? (s end)
+      (let ((n (string-length s)) (m (string-length end)))
+        (and (>= n m) (string=? (substring s (- n m) n) end))))
+
+    ;; Whether a file named `name` is one the picker offers.
+    (defun %uf-wanted? (p name)
+      (let ((endings (hash-map-ref p 'endings)))
+        (and (not (eq? (hash-map-ref p 'mode) 'folder))
+             (or (null? endings)
+                 (let ((low (%uf-lower name))) (any? (lambda (e) (%uf-ends-with? low (%uf-lower e))) endings))))))
+
+    (defun %uf-shown? (p name)
+      (or (hash-map-ref p 'hidden) (not (and (> (string-length name) 0) (eqv? (string-ref name 0) #\.)))))
+
+    (defun %uf-number-or-false (thunk)
+      (let ((v (catch (thunk)))) (if (number? v) v #f)))
+
+    ;; The folder's entries: folders first, then the files offered, each a
+    ;; list (name folder? changed-ms size). Raises when the folder cannot be read.
+    (defun %uf-entries (p folder)
+      (let* ((names (filter (lambda (n) (%uf-shown? p n)) (fs:list-directory folder)))
+             (names (take (min %uf-most (length names)) names))
+             (all (map (lambda (n) (cons n (%uf-folder? (fs:path-join folder n)))) names))
+             (row
+               (lambda (e)
+                 (let ((path (fs:path-join folder (car e))))
+                   (list
+                     (car e)
+                     (cdr e)
+                     (%uf-number-or-false (lambda () (fs:file-modification-time path)))
+                     (if (cdr e) #f (%uf-number-or-false (lambda () (fs:file-size path)))))))))
+        (map row
+          (append (filter cdr all) (filter (lambda (e) (and (not (cdr e)) (%uf-wanted? p (car e)))) all)))))
+
+    ;; Subfolders of `path` for the tree, or '() when it cannot be read.
+    (defun %uf-subfolders (p path)
+      (let ((names (catch (fs:list-directory path))))
+        (if (pair? names)
+          (filter (lambda (n) (and (%uf-shown? p n) (%uf-folder? (fs:path-join path n)))) names)
+          '())))
+
+    (defun %uf-get (s key) (ui:get s key #f))
+    (defun %uf-put! (s key p) (ui:set! s key p))
+    (defun %uf-with (p . kvs)
+      (if (null? kvs) p (apply %uf-with (hash-map-assoc p (car kvs) (car (cdr kvs))) (cdr (cdr kvs)))))
+
+    ;; Open `folder`, or say why it cannot be.
+    (defun %uf-go! (s key folder)
+      (let* ((p (%uf-get s key))
+             (folder (%uf-normal folder))
+             (found (catch (cons '%uf-ok (%uf-entries p folder)))))
+        (if (and (pair? found) (eq? (car found) '%uf-ok))
+          (%uf-put! s key (%uf-with p 'folder folder 'entries (cdr found) 'problem #f))
+          (%uf-put! s key (%uf-with p 'problem (string-append "Cannot open " folder "."))))))
+
+    ;; Close the picker, then call `f` with `arg`: the app may open another.
+    (defun %uf-finish! (s key f arg)
+      (ui:file-picker-close! s key)
+      (when f (f arg)))
+
+    ;; A path typed, or a place in the tree: a folder opens, a file is chosen.
+    (defun %uf-path! (s key path)
+      (let ((p (%uf-get s key)) (path (%uf-normal path)))
+        (cond ((%uf-folder? path) (%uf-go! s key path))
+          ((and (fs:file-exists? path) (%uf-wanted? p (car (reverse (fs:path-split path)))))
+           (%uf-file! s key path))
+          (else (%uf-put! s key (%uf-with p 'problem (string-append "No folder or file " path ".")))))))
+
+    ;; A file chosen: the choice, or in 'files mode marked or unmarked.
+    (defun %uf-file! (s key path)
+      (let ((p (%uf-get s key)))
+        (if (eq? (hash-map-ref p 'mode) 'files)
+          (let ((marked (hash-map-ref p 'marked)))
+            (%uf-put! s key
+              (%uf-with p 'marked
+                (if (member path marked) (filter (lambda (x) (not (equal? x path))) marked) (append marked (list path))))))
+          (%uf-finish! s key (hash-map-ref p 'choose) path))))
+
+    (defun %uf-open-entry! (s key name)
+      (let* ((p (%uf-get s key)) (path (%uf-normal (fs:path-join (hash-map-ref p 'folder) name))))
+        (if (%uf-folder? path) (%uf-go! s key path) (%uf-file! s key path))))
+
+    ;; Open or close a node of the tree; an opened folder's subfolders are
+    ;; read once, when it opens. 'open maps a path to (subfolders), a
+    ;; one-element list, so that an open folder with none is still open.
+    (defun %uf-toggle! (s key path)
+      (let* ((p (%uf-get s key)) (open (hash-map-ref p 'open)))
+        (%uf-put! s key
+          (%uf-with p 'open
+            (if (hash-map-ref open path #f)
+              (hash-map-dissoc open path)
+              (hash-map-assoc open path (list (if (equal? path "%network") '() (%uf-subfolders p path)))))))))
+
+    (defun %uf-choose! (s key)
+      (let ((p (%uf-get s key)))
+        (case (hash-map-ref p 'mode)
+          ((folder) (%uf-finish! s key (hash-map-ref p 'choose) (hash-map-ref p 'folder)))
+          ((files) (unless (null? (hash-map-ref p 'marked)) (%uf-finish! s key (hash-map-ref p 'choose) (hash-map-ref p 'marked))))
+          (else #f))))
+
+    ;; The tree: home, the drives, and network drives under "Network".
+    (defun %uf-node (p label path kind)
+      (let ((kids (and (not (equal? path "")) (hash-map-ref (hash-map-ref p 'open) path #f))))
+        ;; kids is #f (closed) or (subfolders).
+        (hash-map
+          "label" label
+          "path" path
+          "kind" kind
+          "open" (if kids #t #f)
+          "children"
+          (if kids
+            (map (lambda (n) (%uf-node p n (%uf-normal (fs:path-join path n)) "folder")) (car kids))
+            '()))))
+
+    (defun %uf-drive-label (d)
+      (let ((path (hash-map-ref d 'path)) (label (hash-map-ref d 'label)))
+        (if (equal? label "") path (string-append path "  " label))))
+
+    (defun %uf-places (p)
+      (let* ((drives (catch (fs:drives)))
+             (drives (if (pair? drives) drives '()))
+             (local (filter (lambda (d) (not (eq? (hash-map-ref d 'kind) 'network))) drives))
+             (network (filter (lambda (d) (eq? (hash-map-ref d 'kind) 'network)) drives)))
+        (append
+          (list (%uf-node p "Home" (hash-map-ref p 'home) "home"))
+          (map (lambda (d) (%uf-node p (%uf-drive-label d) (hash-map-ref d 'path) (symbol->string (hash-map-ref d 'kind))))
+            local)
+          (if (null? network)
+            '()
+            (list
+              (let ((open (hash-map-ref (hash-map-ref p 'open) "%network" #f)))
+                (hash-map
+                  "label" "Network"
+                  "path" "%network"
+                  "kind" "network-group"
+                  "open" (if open #t #f)
+                  "children"
+                  (if open
+                    (map (lambda (d) (%uf-node p (%uf-drive-label d) (hash-map-ref d 'path) "network")) network)
+                    '()))))))))
+
+    (defun %uf-note (p)
+      (case (hash-map-ref p 'mode)
+        ((folder) "Folders only: open the one you want, then choose it.")
+        (else
+          (let ((endings (hash-map-ref p 'endings)))
+            (if (null? endings) "" (string-append "Files ending " (join-with endings ", ") "."))))))
+
+    ;;@doc (ui:file-picker-open! state key . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Open a file picker, kept in `state` under `key`; show it with
+    ;; ui:file-picker. Props: 'title; 'mode 'file (the default: one file),
+    ;; 'files (several: opening a file marks it, and a button chooses those
+    ;; marked) or 'folder; 'endings, a list such as '(".csv" ".json") (any
+    ;; capitals; '() for every file); 'start, a file or folder to start at
+    ;; (else the last folder this picker showed, else the home folder);
+    ;; 'hidden #t to show names starting with a dot; 'on-choose, called with
+    ;; the path (a list of paths for 'files) once the picker has closed;
+    ;; 'on-cancel, called when it is cancelled.
+    ;;@example
+    ;; (ui:file-picker-open! s 'picker 'title "Open data" 'endings '(".csv") 'on-choose load!)
+    (defun ui:file-picker-open! (s key . opts)
+      (let* ((mode (%ui-opt opts 'mode 'file))
+             (start (%ui-opt opts 'start ""))
+             (last (ui:get s (string->symbol (string-append (symbol->string key) "-last-folder")) #f))
+             (home (%uf-home))
+             (p (hash-map
+                  'title (%ui-opt opts 'title (if (eq? mode 'folder) "Choose a folder" "Choose a file"))
+                  'mode mode
+                  'endings (%ui-opt opts 'endings '())
+                  'hidden (%ui-opt opts 'hidden #f)
+                  'choose (%ui-opt opts 'on-choose #f)
+                  'cancel (%ui-opt opts 'on-cancel #f)
+                  'home home
+                  'folder home
+                  'entries '()
+                  'marked '()
+                  'problem #f
+                  'open (hash-map "%network" (list '())))))
+        (unless (member mode '(file files folder)) (error "ui:file-picker-open!: 'mode must be 'file, 'files or 'folder" mode))
+        (%uf-put! s key p)
+        (%uf-go! s key
+          (cond ((and (string? start) (not (equal? start "")) (%uf-folder? start)) start)
+            ((and (string? start) (not (equal? start "")) (%uf-folder? (%uf-parent start))) (%uf-parent start))
+            ((and last (%uf-folder? last)) last)
+            (else home)))))
+
+    ;;@doc (ui:file-picker-open? state key)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Whether the picker under `key` is open.
+    (defun ui:file-picker-open? (s key) (if (%uf-get s key) #t #f))
+
+    ;;@doc (ui:file-picker-close! state key)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Close the picker under `key` without choosing. The folder it showed is
+    ;; where it starts next time.
+    (defun ui:file-picker-close! (s key)
+      (let ((p (%uf-get s key)))
+        (when p
+          (ui:set! s (string->symbol (string-append (symbol->string key) "-last-folder")) (hash-map-ref p 'folder))
+          (%uf-put! s key #f))))
+
+    ;;@doc (ui:file-picker state key . props)
+    ;;@category UI
+    ;;@module std.ui
+    ;; The open picker under `key` as a node, or #f when it is closed, so a
+    ;; view can write (or (ui:file-picker s 'picker) (normal-view s)).
+    ;; It shows the machine's places as a tree (home, each drive, network
+    ;; drives under Network), the folder's contents with icons (folders
+    ;; first, in colour), and a box to type a path. In the list, the arrow
+    ;; keys move, Enter or a double click opens, Backspace goes up, and
+    ;; typing the start of a name jumps to it. Props are passed to the node,
+    ;; e.g. 'height.
+    ;;@example
+    ;; (or (ui:file-picker s 'picker) (ui:text "no picker open"))
+    (defun ui:file-picker (s key . props)
+      (let ((p (%uf-get s key)))
+        (and p
+          (let* ((folder (hash-map-ref p 'folder))
+                 (mode (hash-map-ref p 'mode))
+                 (marked (hash-map-ref p 'marked))
+                 (in-folder
+                   (filter (lambda (e) (member (%uf-normal (fs:path-join folder (car e))) marked))
+                     (hash-map-ref p 'entries))))
+            (apply ui:node 'file-picker
+              'title (hash-map-ref p 'title)
+              'mode (symbol->string mode)
+              'folder folder
+              'can-go-up (not (equal? (%uf-parent folder) folder))
+              'entries
+              (map (lambda (e) (list (car e) (if (car (cdr e)) "folder" "file") (car (cdr (cdr e))) (car (cdr (cdr (cdr e))))))
+                (hash-map-ref p 'entries))
+              'marked (map car in-folder)
+              'marked-count (length marked)
+              'problem (or (hash-map-ref p 'problem) "")
+              'note (%uf-note p)
+              'places (%uf-places p)
+              'on-open (lambda (ev) (%uf-open-entry! s key (ui:event-ref ev "name" "")))
+              'on-go (lambda (ev) (%uf-path! s key (ui:event-ref ev "path" folder)))
+              'on-up (lambda (ev) (%uf-go! s key (%uf-parent folder)))
+              'on-home (lambda (ev) (%uf-go! s key (hash-map-ref p 'home)))
+              'on-toggle (lambda (ev) (%uf-toggle! s key (ui:event-ref ev "path" "")))
+              'on-choose (lambda (ev) (%uf-choose! s key))
+              'on-cancel
+              (lambda (ev)
+                (let ((cancel (hash-map-ref p 'cancel)))
+                  (ui:file-picker-close! s key)
+                  (when cancel (cancel))))
+              props)))))))

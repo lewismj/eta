@@ -1,0 +1,95 @@
+;;; std/random.eta  Repeatable random numbers.
+;;;
+;;;   (random:new seed)          a generator; the same seed, the same stream
+;;;   (random:uniform! g)        uniform on (0, 1), never 0 or 1
+;;;   (random:normal! g)         standard normal (Box-Muller)
+;;;   (random:integer! g n)      a whole number from 0 to n - 1
+;;;   (random:sign! g)           +1 or -1
+;;;   (random:state g)           where the stream is, to save
+;;;   (random:from-state s)      a generator that carries on from a saved state
+;;;
+;;; The generator is Park and Miller's "minimal standard": each state is
+;;; 16807 times the last, modulo 2^31 - 1. The products stay below 2^46, so
+;;; the arithmetic is exact and a seed gives the same stream on every
+;;; machine. It is for simulations that must replay, not for secrets.
+
+(module std.random
+  (export random:new
+    random:uniform!
+    random:normal!
+    random:integer!
+    random:sign!
+    random:state
+    random:from-state)
+  (begin
+
+    (define %modulus 2147483647)
+    (define %multiplier 16807)
+
+    ;;@doc (random:new seed)
+    ;;@category Random
+    ;;@module std.random
+    ;; A generator started from the integer `seed`. The same seed gives the
+    ;; same stream; any integer will do, including 0 and negative ones.
+    ;;@example
+    ;; (define g (random:new 42))
+    (defun random:new (seed)
+      (unless (integer? seed) (error "random:new: the seed must be an integer" seed))
+      (vector (+ 1 (modulo (exact seed) (- %modulus 1)))))
+
+    ;;@doc (random:from-state s)
+    ;;@category Random
+    ;;@module std.random
+    ;; A generator that carries on from `s`, a value `random:state` gave:
+    ;; it draws what the saved generator would have drawn next.
+    ;;@example
+    ;; (random:from-state (random:state g))
+    (defun random:from-state (s)
+      (unless (and (integer? s) (>= s 1) (< s %modulus))
+        (error "random:from-state: not a state random:state gives" s))
+      (vector (exact s)))
+
+    ;;@doc (random:state g)
+    ;;@category Random
+    ;;@module std.random
+    ;; Where the stream of `g` is, as an integer from 1 to 2^31 - 2, to save
+    ;; and give to `random:from-state` later.
+    (defun random:state (g) (vector-ref g 0))
+
+    ;;@doc (random:uniform! g)
+    ;;@category Random
+    ;;@module std.random
+    ;; The next number from `g`, uniform on (0, 1): never 0 or 1.
+    ;;@example
+    ;; (random:uniform! (random:new 1))
+    (defun random:uniform! (g)
+      (let ((v (modulo (* %multiplier (vector-ref g 0)) %modulus)))
+        (vector-set! g 0 v)
+        (/ v 2147483647.0)))
+
+    ;;@doc (random:normal! g)
+    ;;@category Random
+    ;;@module std.random
+    ;; A standard normal number from `g`, by Box-Muller from two uniform
+    ;; draws (each call takes two).
+    (defun random:normal! (g)
+      (let* ((u1 (random:uniform! g)) (u2 (random:uniform! g)))
+        (* (sqrt (* -2.0 (log u1))) (cos (* 6.283185307179586 u2)))))
+
+    ;;@doc (random:integer! g n)
+    ;;@category Random
+    ;;@module std.random
+    ;; A whole number from 0 to `n` - 1, each equally likely, for a positive
+    ;; integer `n` up to 2^31 - 1.
+    ;;@example
+    ;; (random:integer! g 6)   ; a die, from 0
+    (defun random:integer! (g n)
+      (unless (and (integer? n) (> n 0) (<= n %modulus))
+        (error "random:integer!: n must be a positive integer up to 2^31 - 1" n))
+      (min (- n 1) (exact (floor (* (random:uniform! g) n)))))
+
+    ;;@doc (random:sign! g)
+    ;;@category Random
+    ;;@module std.random
+    ;; +1 or -1, each equally likely.
+    (defun random:sign! (g) (if (< (random:uniform! g) 0.5) -1 1))))

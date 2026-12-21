@@ -17,7 +17,7 @@ multivariate), and learner specs used by `std.causal.*`.
 | `(stats:variance xs)` | Sample variance. |
 | `(stats:stddev xs)` | Sample standard deviation. |
 | `(stats:sem xs)` | Standard error of the mean. |
-| `(stats:percentile xs p)` | Percentile (`p` in `[0, 100]`). |
+| `(stats:percentile xs p)` | Percentile by linear interpolation (`p` in `[0, 1]`). |
 | `(stats:median xs)` | Median. |
 | `(stats:covariance xs ys)` | Sample covariance. |
 | `(stats:correlation xs ys)` | Pearson correlation. |

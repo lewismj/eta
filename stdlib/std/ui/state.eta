@@ -1,0 +1,73 @@
+;;; std/ui/state.eta - application state and event payloads. Import std.ui.
+
+(module std.ui.state
+  (import std.core std.collections std.json std.os std.time std.fact_table)
+  (export
+    ui:state
+    ui:state?
+    ui:get
+    ui:set!
+    ui:update!
+    ui:state-dirty?
+    ui:state-clean!
+    ui:event-ref)
+  (begin
+
+    ;; ------------------------------------------------------------------
+    ;; State
+    ;; ------------------------------------------------------------------
+
+    ;; #(tag map dirty?)
+    (defun %ui-state-map (s) (vector-ref s 1))
+
+    ;;@doc (ui:state key value ...)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Mutable application state. Changing it from a handler re-renders.
+    ;;@example
+    ;; (ui:state 'count 0 'selected #f)
+    (defun ui:state args (vector '%ui-state (apply hash-map args) #t))
+
+    (defun ui:state? (s)
+      (and (vector? s) (= (vector-length s) 3) (eq? (vector-ref s 0) '%ui-state)))
+
+    ;;@doc (ui:get state key [default])
+    ;;@category UI
+    ;;@module std.ui
+    ;; Read a state value.
+    ;;@example
+    ;; (ui:get (ui:state 'n 1) 'n)
+    (defun ui:get (s key . default)
+      (hash-map-ref (%ui-state-map s) key (if (pair? default) (car default) #f)))
+
+    ;;@doc (ui:set! state key value)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Replace a state value and mark the state for re-rendering.
+    ;;@example
+    ;; (ui:set! (ui:state 'n 1) 'n 2)
+    (defun ui:set! (s key value)
+      (vector-set! s 1 (hash-map-assoc (%ui-state-map s) key value))
+      (vector-set! s 2 #t)
+      value)
+
+    ;;@doc (ui:update! state key f)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Apply `f` to a state value.
+    ;;@example
+    ;; (ui:update! (ui:state 'n 1) 'n (lambda (n) (+ n 1)))
+    (defun ui:update! (s key f) (ui:set! s key (f (ui:get s key))))
+
+    (defun ui:state-dirty? (s) (vector-ref s 2))
+    (defun ui:state-clean! (s) (vector-set! s 2 #f))
+
+    ;;@doc (ui:event-ref event key [default])
+    ;;@category UI
+    ;;@module std.ui
+    ;; Read a field of an event payload (a hash map with string keys).
+    ;;@example
+    ;; (ui:event-ref (hash-map "index" 3) "index")
+    (defun ui:event-ref (ev key . default)
+      (let ((d (if (pair? default) (car default) #f)))
+        (if (hash-map? ev) (hash-map-ref ev (if (symbol? key) (symbol->string key) key) d) d)))))

@@ -153,6 +153,37 @@
         (lambda ()
           (assert-equal #f (hash-map-ref (wire-props (ui:slider "x" 'value 1)) "on-change" #f)))))
 
+    (define test-dial
+      (make-test
+        "ui:dial passes its props and checks values before its handler sees them"
+        (lambda ()
+          (let* ((got (vector 'nothing))
+                 (d (ui:dial "Rounds" 'min 0 'max 1000 'step 50 'whole #t 'strict #t 'live #t 'value 100
+                      'on-change (lambda (v) (vector-set! got 0 v))))
+                 (p (wire-props d))
+                 (try (lambda (v)
+                        (vector-set! got 0 'nothing)
+                        ((handler-of d "on-change") (hash-map "value" v))
+                        (vector-ref got 0))))
+            (assert-equal "dial" (hash-map-ref (car (ui:render d)) "t"))
+            (assert-equal "Rounds" (hash-map-ref p "label"))
+            (assert-equal 50 (hash-map-ref p "step"))
+            (assert-equal #t (hash-map-ref p "live"))
+            (assert-equal 250 (try 250.0))
+            (assert-true (exact? (try 250.0)))
+            (assert-equal 'nothing (try 30))
+            (assert-equal 'nothing (try 1050))
+            (assert-equal 'nothing (try "250"))))))
+
+    (define test-dial-without-handler
+      (make-test
+        "ui:dial without a handler sends no handler; fractions pass when not whole"
+        (lambda ()
+          (assert-equal #f (hash-map-ref (wire-props (ui:dial "x" 'value 0.5)) "on-change" #f))
+          (let* ((got (vector #f)) (d (ui:dial "x" 'min 0 'max 1 'on-change (lambda (v) (vector-set! got 0 v)))))
+            ((handler-of d "on-change") (hash-map "value" 0.37))
+            (assert-approx-equal 0.37 (vector-ref got 0) 1e-12)))))
+
     (define test-select
       (make-test
         "ui:select normalises options and passes the chosen string"
@@ -645,6 +676,8 @@
           test-chart-field
           test-slider
           test-slider-without-handler
+          test-dial
+          test-dial-without-handler
           test-select
           test-download-needs-an-app
           test-toggle

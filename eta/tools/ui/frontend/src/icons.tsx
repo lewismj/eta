@@ -18,12 +18,15 @@ import Database from 'lucide-solid/icons/database';
 import FileText from 'lucide-solid/icons/file-text';
 import FlaskConical from 'lucide-solid/icons/flask-conical';
 import FolderOpen from 'lucide-solid/icons/folder-open';
+import Key from 'lucide-solid/icons/key';
 import Layers from 'lucide-solid/icons/layers';
+import LogIn from 'lucide-solid/icons/log-in';
 import Network from 'lucide-solid/icons/network';
 import Play from 'lucide-solid/icons/play';
 import Server from 'lucide-solid/icons/server';
 import Settings from 'lucide-solid/icons/settings';
 import ShieldCheck from 'lucide-solid/icons/shield-check';
+import User from 'lucide-solid/icons/user';
 import Workflow from 'lucide-solid/icons/workflow';
 
 /** Lucide's own names, as Eta code writes them. */
@@ -35,12 +38,15 @@ export const ICONS: Record<string, Component<LucideProps>> = {
   'file-text': FileText,
   'flask-conical': FlaskConical,
   'folder-open': FolderOpen,
+  key: Key,
   layers: Layers,
+  'log-in': LogIn,
   network: Network,
   play: Play,
   server: Server,
   settings: Settings,
   'shield-check': ShieldCheck,
+  user: User,
   workflow: Workflow,
 };
 

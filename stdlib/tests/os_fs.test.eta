@@ -18,6 +18,19 @@
         "std.os + std.fs"
         (list
           (make-test
+            "fs:drives lists at least one drive, each a path, a kind and a label"
+            (lambda ()
+              (let ((ds (fs:drives)))
+                (assert-true (pair? ds))
+                (for-each
+                  (lambda (d)
+                    (assert-true (string? (hash-map-ref d 'path)))
+                    (assert-true (member (hash-map-ref d 'kind) '(fixed removable cdrom network other)))
+                    (assert-true (string? (hash-map-ref d 'label))))
+                  ds)
+                ;; Some drive (the system's, at least) is a folder.
+                (assert-true (member #t (map (lambda (d) (fs:directory? (hash-map-ref d 'path))) ds))))))
+          (make-test
             "command-line arguments returns a list"
             (lambda ()
               (let ((args (os:command-line-arguments)))
