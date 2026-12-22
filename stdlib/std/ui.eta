@@ -29,11 +29,11 @@
 
 ;;;
 ;;; The code is in std/ui/: base (nodes, options), elements, inputs, tables,
-;;; state, render, source and run. This module re-exports what an app uses,
-;;; so `(import std.ui)` is all an app needs.
+;;; state, render, source, run, files and grid. This module re-exports what
+;;; an app uses, so `(import std.ui)` is all an app needs.
 
 (module std.ui
-  (import std.ui.base std.ui.elements std.ui.inputs std.ui.tables std.ui.state std.ui.render std.ui.source std.ui.run std.ui.files)
+  (import std.ui.base std.ui.elements std.ui.inputs std.ui.tables std.ui.state std.ui.render std.ui.source std.ui.run std.ui.files std.ui.grid)
   (export
   ;; nodes
   ui:node
@@ -87,6 +87,9 @@
     ui:file-picker-open!
     ui:file-picker-open?
     ui:file-picker-close!
+    ui:grid
+    ui:tile
+    ui:grid-layout
     ;; running
     ui:run
     ui:serve

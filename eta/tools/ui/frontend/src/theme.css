@@ -2211,3 +2211,145 @@ pre.code {
 .fp-gap {
   flex: 1 1 auto;
 }
+
+/* ------------------------------------------------------------ grid (ui:grid) */
+
+.grid-wrap {
+  position: relative;
+  min-width: 0;
+}
+.grid {
+  display: grid;
+  grid-auto-flow: row dense;
+  gap: var(--gap);
+}
+.grid-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.grid-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+/* The tile sets its content's size: a 'width or 'flex the content asks for
+   outside a grid gives way to the tile's. */
+.grid-body > * {
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 0;
+  min-height: 0;
+}
+.grid.editable .grid-tile .panel-head {
+  cursor: grab;
+}
+.grid.dragging,
+.grid.dragging .grid-tile .panel-head {
+  cursor: grabbing;
+  user-select: none;
+}
+
+/* The tile being dragged: see-through, above the others, following the
+   pointer. The placeholder shows where it will land. */
+.grid-tile.lifted {
+  z-index: 50;
+  opacity: 0.6;
+  pointer-events: none;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  border-radius: var(--radius-l);
+}
+.grid-placeholder {
+  border: 2px dashed var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius-l);
+}
+.grid-tile.picked > .grid-body > *,
+.grid-tile.resizing > .grid-body > * {
+  outline: 2px solid var(--highlight);
+  outline-offset: 2px;
+}
+
+.grid-grip {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: grab;
+  opacity: 0.35;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+.grid-tile:hover > .grid-grip,
+.grid-grip:focus-visible,
+.grid-grip[aria-pressed='true'] {
+  opacity: 1;
+}
+.grid-grip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.grid-resize {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  z-index: 2;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+  opacity: 0;
+  background: linear-gradient(135deg, transparent 0 55%, var(--text-muted) 55% 62%, transparent 62% 75%, var(--text-muted) 75% 82%, transparent 82%);
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+.grid-tile:hover > .grid-resize,
+.grid-tile.resizing > .grid-resize {
+  opacity: 1;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A narrow window: one column, in order. Moving still works; resizing would
+   mean nothing here, so its handle goes. */
+@media (max-width: 720px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .grid-tile,
+  .grid-placeholder {
+    grid-column: 1 / -1 !important;
+  }
+  .grid-resize {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grid-grip,
+  .grid-resize {
+    transition: none;
+  }
+}

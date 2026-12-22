@@ -10,6 +10,7 @@ import { Dag } from './chart/Dag';
 import { FileButton, Slider, Select, TextInput, Toggle } from './inputs';
 import { Dial } from './dial';
 import { FilePicker } from './filePicker';
+import { Grid } from './grid';
 import { Table } from './Table';
 import { InfoButton, hasInfo } from './info';
 import { renderMarkdown, typesetMath } from './markdown';
@@ -276,6 +277,9 @@ const Button: Component<NodeProps> = (props) => (
 const Divider: Component<NodeProps> = () => <div class="divider" />;
 const Spacer: Component<NodeProps> = () => <div class="spacer" />;
 
+/** A grid of tiles the user can move and resize (grid.tsx). */
+const GridNode: Component<NodeProps> = (props) => <Grid node={props.node} child={(c) => <NodeView node={c} />} />;
+
 const Unknown: Component<NodeProps> = (props) => (
   <div class="text muted">Unknown element: {props.node.t}</div>
 );
@@ -308,6 +312,9 @@ const registry: Record<string, Component<NodeProps>> = {
   'file-button': FileButton,
   'text-input': TextInput,
   tabs: Tabs,
+  grid: GridNode,
+  // A tile outside a grid is just its content.
+  tile: Column,
 };
 
 /** A built-in element, or a package's own ("package/name", see widget.tsx). */

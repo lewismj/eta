@@ -1,0 +1,137 @@
+;;; std/ui/grid.eta - a grid of tiles the user can move and resize. The
+;;; page does the dragging; Eta hears once per finished move, through
+;;; 'on-layout, and the app keeps the layout it is given. Import std.ui.
+;;;
+;;; A layout is a list of (key w h), in order: each tile's key (a string),
+;;; its width in columns and its height in rows. Tiles are placed in that
+;;; order, row by row, filling gaps; they never overlap.
+
+(module std.ui.grid
+  (import std.core std.collections std.ui.base std.ui.state)
+  (export ui:grid ui:tile ui:grid-layout)
+  (begin
+
+    ;;@doc (ui:tile . props-and-children)
+    ;;@category UI
+    ;;@module std.ui
+    ;; One tile of a ui:grid. 'key (a string, symbol or number) names it in
+    ;; saved layouts and must be unique in its grid. 'w is its width in
+    ;; columns (default: the whole grid), 'h its height in rows (default 4);
+    ;; 'min-w and 'min-h stop a resize from making it smaller (default 1).
+    ;; 'label names it to screen readers when it moves (default: its child's
+    ;; title). Its child fills it.
+    ;;@example
+    ;; (ui:tile 'key "equity" 'w 8 'h 5 'min-w 4 (ui:panel 'title "Equity"))
+    (defun ui:tile args (apply ui:node 'tile args))
+
+    ;;@doc (ui:grid . props-and-tiles)
+    ;;@category UI
+    ;;@module std.ui
+    ;; Tiles the user can move and resize. Props: 'columns (default 12),
+    ;; 'row-height in pixels (default 80), 'layout (a saved layout, or #f for
+    ;; the tiles' own order and sizes) and 'on-layout, called with the new
+    ;; layout, a list of (key w h), after each move or resize. The app stores
+    ;; it and passes it back as 'layout; setting it to #f resets the grid.
+    ;; A saved layout is merged with the tiles: tiles it does not name come
+    ;; last with their own sizes, keys with no tile are dropped, and sizes
+    ;; are kept within the grid and each tile's minimum.
+    ;;@example
+    ;; (ui:grid 'layout (ui:get s 'layout) 'on-layout (lambda (l) (ui:set! s 'layout l))
+    ;;   (ui:tile 'key "a" 'w 8 (ui:panel 'title "A"))
+    ;;   (ui:tile 'key "b" 'w 4 (ui:panel 'title "B")))
+    (defun ui:grid args
+      (let* ((g (apply ui:node 'grid args))
+             (columns (%ug-columns (ui:prop g 'columns 12)))
+             (tiles (%ug-tiles (ui:node-children g)))
+             (f (ui:prop g 'on-layout))
+             (placed (%ug-merge (ui:prop g 'layout) tiles columns)))
+        (apply
+          ui:node
+          'grid
+          (append
+            (%ug-flat (ui:node-props g) '(layout on-layout columns))
+            (list 'columns columns)
+            (if f
+              (list 'on-layout
+                    (lambda (ev)
+                      (let ((l (ui:event-ref ev "layout" #f)))
+                        (when (or (vector? l) (list? l)) (f (%ug-layout (%ug-merge l tiles columns)))))))
+              '())
+            (list (map (lambda (p) (%ug-sized (car p) (cadr p) (caddr p))) placed))))))
+
+    ;;@doc (ui:grid-layout grid)
+    ;;@category UI
+    ;;@module std.ui
+    ;; The layout a grid built by ui:grid shows, as a list of (key w h).
+    ;;@example
+    ;; (ui:grid-layout (ui:grid (ui:tile 'key "a" 'w 6)))
+    (defun ui:grid-layout (grid)
+      (map (lambda (tl) (list (%ug-key (ui:prop tl 'key)) (ui:prop tl 'w) (ui:prop tl 'h))) (ui:node-children grid)))
+
+    ;; ------------------------------------------------------------------
+
+    (defun %ug-key (k)
+      (cond ((string? k) k) ((symbol? k) (symbol->string k)) ((number? k) (number->string k)) (else #f)))
+
+    (defun %ug-whole (v) (and (number? v) (exact (round v))))
+
+    (defun %ug-columns (c)
+      (let ((n (%ug-whole c)))
+        (if (and n (>= n 1)) n (error "ui:grid: 'columns must be a positive number" c))))
+
+    ;; The grid's children, checked: tiles, each with a key of its own.
+    (defun %ug-tiles (kids)
+      (let loop ((ks kids) (seen (hash-map)) (acc '()))
+        (if (null? ks)
+          (reverse acc)
+          (let* ((t1 (car ks)) (k (and (eq? (ui:node-type t1) 'tile) (%ug-key (ui:prop t1 'key)))))
+            (cond ((not (eq? (ui:node-type t1) 'tile)) (error "ui:grid: every child must be a ui:tile" (ui:node-type t1)))
+              ((not k) (error "ui:grid: a ui:tile needs a 'key"))
+              ((hash-map-ref seen k #f) (error "ui:grid: two tiles have the key" k))
+              (else (loop (cdr ks) (hash-map-assoc seen k #t) (cons t1 acc))))))))
+
+    ;; (w h) for `tile` asked to be w by h: whole numbers, w within the
+    ;; grid, neither below the tile's minimum.
+    (defun %ug-size (tile w h columns)
+      (let ((mw (min columns (max 1 (or (%ug-whole (ui:prop tile 'min-w)) 1))))
+            (mh (max 1 (or (%ug-whole (ui:prop tile 'min-h)) 1))))
+        (list (max mw (min columns (%ug-whole w))) (max mh (%ug-whole h)))))
+
+    (defun %ug-default (tile columns)
+      (%ug-size tile (or (%ug-whole (ui:prop tile 'w)) columns) (or (%ug-whole (ui:prop tile 'h)) 4) columns))
+
+    ;; One entry of a saved layout as (key w h), or #f when it is not one.
+    (defun %ug-entry (x)
+      (let ((xs (cond ((vector? x) (vector->list x)) ((list? x) x) (else '()))))
+        (and (= (length xs) 3)
+             (%ug-key (car xs))
+             (number? (cadr xs))
+             (number? (caddr xs))
+             (list (%ug-key (car xs)) (cadr xs) (caddr xs)))))
+
+    ;; ((tile w h) ...): the saved layout's tiles in its order, then the
+    ;; rest in the app's order.
+    (defun %ug-merge (layout tiles columns)
+      (let* ((by-key (foldl (lambda (m t1) (hash-map-assoc m (%ug-key (ui:prop t1 'key)) t1)) (hash-map) tiles))
+             (entries (cond ((vector? layout) (vector->list layout)) ((list? layout) layout) (else '()))))
+        (let loop ((es entries) (seen (hash-map)) (acc '()))
+          (if (null? es)
+            (append
+              (reverse acc)
+              (map (lambda (t1) (cons t1 (%ug-default t1 columns)))
+                   (filter (lambda (t1) (not (hash-map-ref seen (%ug-key (ui:prop t1 'key)) #f))) tiles)))
+            (let* ((e (%ug-entry (car es))) (t1 (and e (hash-map-ref by-key (car e) #f))))
+              (if (and t1 (not (hash-map-ref seen (car e) #f)))
+                (loop (cdr es) (hash-map-assoc seen (car e) #t) (cons (cons t1 (%ug-size t1 (cadr e) (caddr e) columns)) acc))
+                (loop (cdr es) seen acc)))))))
+
+    (defun %ug-layout (placed)
+      (map (lambda (p) (list (%ug-key (ui:prop (car p) 'key)) (cadr p) (caddr p))) placed))
+
+    ;; Props as a flat list, without `drop`.
+    (defun %ug-flat (props drop)
+      (apply append (map (lambda (p) (list (car p) (cdr p))) (filter (lambda (p) (not (member (car p) drop))) props))))
+
+    ;; `tile` with its size set to w by h.
+    (defun %ug-sized (tile w h)
+      (apply ui:node 'tile (append (%ug-flat (ui:node-props tile) '(w h)) (list 'w w 'h h (ui:node-children tile)))))))
