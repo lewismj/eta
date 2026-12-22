@@ -113,6 +113,57 @@ builder is a thin wrapper over it. `ui:node?`, `ui:node-type`,
 | `(ui:kv rows)` | Key/value list from `(label . value)` pairs. |
 | `(ui:button label)` | `'on-click`, `'variant "primary"`, `'disabled #t` (shown dimmed; clicks are ignored). |
 | `(ui:divider)` / `(ui:spacer)` | Separators. |
+| `(ui:grid . tiles)` / `(ui:tile . children)` | Tiles the user moves and resizes; see [Pages people arrange](#pages-people-arrange). |
+
+## Pages people arrange
+
+`ui:grid` lays out tiles that the user can move and resize. The others make
+room as one moves, and the app keeps the layout it is given.
+
+```scheme
+(defun honesty-view (s)
+  (ui:grid 'layout (ui:get s 'honesty-layout)
+           'on-layout (lambda (l) (ui:set! s 'honesty-layout l))
+    (ui:tile 'key "ic"    'w 7 'h 5 'min-w 4 (ic-plot s))
+    (ui:tile 'key "dsr"   'w 5 'h 4 (dsr-panel s))
+    (ui:tile 'key "folds" 'w 7 'h 5 (fold-bars s))
+    (ui:tile 'key "seeds" 'w 5 'h 3 (seeds-panel s))))
+```
+
+The grid has `'columns` (default 12) and `'row-height` in pixels (default 80).
+A tile is `'w` columns wide (default: the whole grid) and `'h` rows high
+(default 4). `'min-w` and `'min-h` stop a resize from making it smaller, and
+`'label` names it to screen readers (default: its child's title). Each tile
+needs a `'key` of its own. Tiles are placed in order, row by row, and a
+smaller tile fills a gap left by a larger one. Tiles never overlap. The tile
+sets its content's size: a `'width` the content asks for gives way.
+
+**Moving and resizing.** A tile is dragged by its panel's title bar, or by
+the grip at its top centre. While it moves it is see-through and follows the
+pointer, a placeholder shows where it will land, and the others slide aside.
+Its bottom-right corner resizes it in whole columns and rows. Escape puts it
+back. From the keyboard, Space or Enter on the grip picks the tile up; then
+the arrow keys move it, Shift and the arrow keys resize it, Space or Enter
+drops it and Escape puts it back. Each step is announced to screen readers.
+In a window narrower than 720 px the tiles stack in one column.
+
+**The layout** is a list of `(key w h)`, in order, with keys as strings.
+`'on-layout` is called once for each finished move or resize. While the user
+drags, Eta hears nothing. The app stores the layout and passes it back as
+`'layout`. Where it is saved, if anywhere, is the app's choice. A saved
+layout always gives a whole page:
+
+- tiles it does not name come last, with their own sizes;
+- keys that have no tile any more are dropped;
+- sizes are kept within the grid and each tile's minimum.
+
+So a layout saved before a panel was added or removed still works. Setting
+the stored layout to `#f` resets the page. `(ui:grid-layout grid)` gives the
+layout a grid shows. Without `'on-layout` the grid is fixed: no grips and no
+resize handles.
+
+Tiles are keyed, so moving one moves its elements: a chart keeps its zoom
+and an input its text.
 
 ## Inputs
 

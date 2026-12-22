@@ -1,7 +1,9 @@
 # Movable layout plan
 
-Status: steps 1 and 2 written, 2026-12-22 (std/ui/grid.eta; front end
-grid.tsx, gridModel.ts). Next: step 3.
+Status: steps 1 to 3 written, 2026-12-22 (std/ui/grid.eta; front end
+grid.tsx, gridModel.ts; docs/guide/stdlib/ui.md). Step 4 is in Maui's run
+pages and the workbench's labs, uncommitted until 0.4.7 is released;
+saving layouts to local/ is still to do.
 
 Widgets on a page can be moved and resized with the mouse or the keyboard,
 and the others make room. Each user's layout is kept. This is a std.ui

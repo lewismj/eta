@@ -89,7 +89,7 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 
 ### Interactive apps and charts
 
-- [std.ui](guide/stdlib/ui.md) - Apps served from the Eta process to a browser, window or VS Code panel: layout, inputs (sliders, dials, file pickers), tables, state and events; `ui:serve` gives each visitor their own state in an actor of their own.
+- [std.ui](guide/stdlib/ui.md) - Apps served from the Eta process to a browser, window or VS Code panel: layout (including grids of tiles the user moves and resizes), inputs (sliders, dials, file pickers), tables, state and events; `ui:serve` gives each visitor their own state in an actor of their own.
 - [std.chart](guide/stdlib/chart.md) - GPU-rendered charts for std.ui: points, lines, areas, bands, bars, heatmaps, 3D surfaces, causal graphs.
 
 ### Concurrency and networking

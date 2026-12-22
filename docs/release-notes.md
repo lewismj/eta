@@ -4,6 +4,23 @@
 
 ---
 
+## 0.4.7 (2026-12-22)
+
+### Added
+
+- `ui:grid` and `ui:tile`: pages whose panels the user moves and resizes.
+  A tile is dragged by its panel's title bar or its grip, see-through as it
+  moves, while the others slide aside; its corner resizes it in whole columns
+  and rows. All of it also works from the keyboard, announced to screen
+  readers. Eta hears once per finished move or resize, through 'on-layout,
+  with the layout as a list of (key w h). The app keeps it and passes it back
+  as 'layout. A saved layout is merged with the tiles, so one saved before a
+  panel was added or removed still gives a whole page. Moved tiles keep their
+  elements: a zoomed chart stays zoomed. `ui:grid-layout` gives the layout a
+  grid shows.
+
+---
+
 ## 0.4.6 (2026-12-21)
 
 ### Added
