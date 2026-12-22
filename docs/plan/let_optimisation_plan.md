@@ -1,7 +1,8 @@
 # Plan: inline `let`, on top of correct lexical scoping
 
-Status: 2026-12-15. Steps 1 and 2 are done: the full suite (13 of 13 ctest
-targets, including the stdlib tests) passes. Step 3 has not been started.
+Status: steps 1 and 2 shipped in 0.4.2. Step 3 has not been started; it is
+now step 5 of the [VM optimisation plan](vm_optimisation_plan.md), after the
+benchmarks, a bytecode verifier and the cheaper changes to the VM loop and calls.
 
 ## 1. Goal and rule
 
