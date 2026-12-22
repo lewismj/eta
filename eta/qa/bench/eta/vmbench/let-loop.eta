@@ -1,0 +1,12 @@
+;;; vmbench.let-loop: a loop whose body binds locals with let.
+;;; Measures let as the compiler emits it today (step 5 inlines it).
+(module vmbench.let-loop
+  (export run)
+  (begin
+    (defun run ()
+      (let loop ((i 0) (acc 0))
+        (if (= i 100000)
+            acc
+            (let ((a (+ i 1)) (b (* i 2)))
+              (let ((c (- b a)))
+                (loop (+ i 1) (+ acc (modulo c 11))))))))))

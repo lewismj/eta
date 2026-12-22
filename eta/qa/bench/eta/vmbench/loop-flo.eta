@@ -1,0 +1,10 @@
+;;; vmbench.loop-flo: the same loop over flonums.
+;;; Measures flonum arithmetic and boxing of intermediate results.
+(module vmbench.loop-flo
+  (export run)
+  (begin
+    (defun run ()
+      (let loop ((i 0) (x 0.0))
+        (if (= i 500000)
+            x
+            (loop (+ i 1) (+ (* x 0.999) 0.5)))))))

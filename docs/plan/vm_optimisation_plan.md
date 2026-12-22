@@ -1,7 +1,11 @@
 # Plan: VM optimisation
 
-Status: agreed, 2026-12-22, after review. Nothing in this plan has been
-started. Step 5 is step 3 of [the let plan](let_optimisation_plan.md), whose
+Status: agreed, 2026-12-22, after review. Step 1 written 2026-12-22, not yet
+built or run: `eta_vm_bench` and `qa/bench/eta/vmbench/`, the
+`ETA_BENCH_COUNTERS` build option, `eta_test --optimize` and
+`--compare-optimize` with the CTest entry `eta_stdlib_tests_opt`,
+`eta_vm_difftest` (source, -O and .etac compared), and the format 9 fixture in
+`eta/qa/test/fixtures/etac/v9/`. Step 5 is step 3 of [the let plan](let_optimisation_plan.md), whose
 steps 1 and 2 shipped in 0.4.2.
 
 ## Rules

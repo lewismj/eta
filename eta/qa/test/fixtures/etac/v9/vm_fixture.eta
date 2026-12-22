@@ -1,0 +1,60 @@
+;;; vm_fixture.eta: the source of vm_fixture.etac, compiled by etac 0.4.7
+;;; (.etac format 9). See README.md: never recompile it.
+(module etac.fixture.v9
+  (begin
+    (defun out (x) (display x) (newline))
+
+    ;; Calls: non-tail, tail, mutual tail, rest arguments.
+    (defun fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+    (defun count-down (n acc) (if (= n 0) acc (count-down (- n 1) (+ acc n))))
+    (defun ping (n) (if (= n 0) 'ping (pong (- n 1))))
+    (defun pong (n) (if (= n 0) 'pong (ping (- n 1))))
+    (defun rest-args (a . more) (list a (length more) more))
+    (out (fib 15))
+    (out (count-down 1000 0))
+    (out (list (ping 7) (ping 8)))
+    (out (rest-args 1))
+    (out (rest-args 1 2 3))
+
+    ;; Bindings: let, let*, shadowing, named let.
+    (out (let ((x 1) (y 2)) (let* ((x (+ x y)) (z (* x 10))) (list x y z))))
+    (out (let loop ((i 0) (acc '())) (if (= i 5) (reverse acc) (loop (+ i 1) (cons (* i i) acc)))))
+
+    ;; Closures, captured and global set!.
+    (defun make-counter ()
+      (let ((n 0)) (lambda () (set! n (+ n 1)) n)))
+    (define tick (make-counter))
+    (tick)
+    (tick)
+    (out (tick))
+    (define total 0)
+    (defun add! (x) (set! total (+ total x)) total)
+    (add! 5)
+    (out (add! 7))
+    (defun adders (k) (list (lambda (x) (+ x k)) (lambda (x) (* x k))))
+    (out (let ((fs (adders 6))) (list ((car fs) 1) ((car (cdr fs)) 2))))
+
+    ;; Numbers: fixnum, flonum, mixed, overflow to flonum.
+    (out (list (+ 1 2) (- 10 4.5) (* 3 0.5) (modulo -7 3) (< 1 2.5) (= 2 2.0)))
+    (out (* 99999999999 99999999999))
+
+    ;; Data: pairs, vectors, strings, symbols, booleans.
+    (define v (make-vector 4 0))
+    (vector-set! v 2 'two)
+    (out (list v (vector-length v) (vector-ref v 2)))
+    (out (string-append "et" "a"))
+    (out (list (pair? '(1)) (null? '()) (eq? 'a 'a) (car '(x y)) (cdr '(x y))))
+
+    ;; Control: call/cc, catch and raise, runtime errors caught, dynamic-wind.
+    (out (call/cc (lambda (k) (+ 1 (k 41)))))
+    (out (catch 'found (begin (raise 'found 'early) 'late)))
+    (out (catch 'outer (+ 10 (catch 'inner (raise 'inner 5)))))
+    (define err (catch (car 42)))
+    (out (list (car err) (car (cdr err)) (car (cdr (cdr err)))))
+    (define trail '())
+    (catch 'escape
+      (dynamic-wind
+        (lambda () (set! trail (cons 'before trail)))
+        (lambda () (raise 'escape 'x))
+        (lambda () (set! trail (cons 'after trail)))))
+    (out (reverse trail))))

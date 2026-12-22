@@ -1,0 +1,20 @@
+610
+500500
+(pong ping)
+(1 0 ())
+(1 2 (2 3))
+(3 2 30)
+(0 1 4 9 16)
+3
+12
+(7 12)
+(3 5.5 1.5 2 #t #t)
+9.9999999998e+21
+(#(0 0 two 0) 4 two)
+eta
+(#t #t #t x (y))
+41
+early
+15
+(runtime-error runtime.type-error car: not a pair)
+(before after)

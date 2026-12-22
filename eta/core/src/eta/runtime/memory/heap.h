@@ -323,6 +323,9 @@ namespace eta::runtime::memory::heap {
             stats.num_objects.fetch_add(1, std::memory_order_relaxed);
             stats.heap_bytes.fetch_add(sizeof(T), std::memory_order_relaxed);
             total_heap_bytes.fetch_add(sizeof(T), std::memory_order_relaxed);
+#ifdef ETA_BENCH_COUNTERS
+            allocations_.fetch_add(1, std::memory_order_relaxed);
+#endif
             eta::runtime::prof::runtime_profiler().on_allocation(sizeof(T));
             return id;
         }
@@ -340,6 +343,16 @@ namespace eta::runtime::memory::heap {
          * Exposes the aggregate atomic, useful for statistics (e.g., GC stats).
          */
         size_t total_bytes() const { return total_heap_bytes.load(std::memory_order_relaxed); }
+
+        /// Objects allocated since the heap was made (cons cells included);
+        /// always 0 unless the build defines ETA_BENCH_COUNTERS.
+        std::uint64_t allocations() const {
+#ifdef ETA_BENCH_COUNTERS
+            return allocations_.load(std::memory_order_relaxed);
+#else
+            return 0;
+#endif
+        }
 
         /// Soft heap size limit (bytes).
         size_t soft_limit() const { return max_heap_soft_limit_; }
@@ -491,6 +504,9 @@ namespace eta::runtime::memory::heap {
 
         //! 'Global Stat'.
         cache_align std::atomic<std::size_t> total_heap_bytes{ 0 };
+#ifdef ETA_BENCH_COUNTERS
+        std::atomic<std::uint64_t> allocations_{ 0 };
+#endif
 
         //! GC pause flag - when true, allocations are rejected
         std::atomic<bool> gc_in_progress_{ false };

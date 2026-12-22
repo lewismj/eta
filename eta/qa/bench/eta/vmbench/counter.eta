@@ -1,0 +1,12 @@
+;;; vmbench.counter: a closure that updates captured state with set!.
+;;; Measures captured-variable cells: load, add, store.
+(module vmbench.counter
+  (export run)
+  (begin
+    (defun make-counter ()
+      (let ((n 0))
+        (lambda () (set! n (+ n 1)) n)))
+    (defun run ()
+      (let ((tick (make-counter)))
+        (let loop ((i 0) (last 0))
+          (if (= i 150000) last (loop (+ i 1) (tick))))))))

@@ -4,8 +4,8 @@
  * Chrome (planes, ink, borders, accent) follows the Eta VS Code themes
  * (editors/vscode/themes/eta-{dark,light}-color-theme.json); dark is the
  * default. Chart colours follow the validated reference palette (dataviz skill,
- * references/palette.md): series and status steps are the documented dark /
- * light values; do not hand-tune them. The engine reads the --series-*,
+ * references/palette.md): series steps are the documented dark / light
+ * values; do not hand-tune them. The engine reads the --series-*,
  * --surface-chart, --grid and --axis tokens from CSS at runtime, so CSS and
  * GPU rendering share one source of truth.
  */
@@ -41,11 +41,15 @@
   --series-7: #9085e9;
   --series-8: #e66767;
 
-  /* Status (reserved, always with an icon + label) */
-  --good: #0ca30c;
+  /* Status (reserved, always with an icon + label). Good and critical are
+     Rainette Green and Old Rose, combination 162 in Sanzo Wada's "A Dictionary
+     of Color Combinations": both at least 4.5:1 on the planes above. */
+  --good: #8fa071;
   --warning: #fab219;
   --serious: #ec835a;
-  --critical: #d03b3b;
+  --critical: #d46d7a;
+  /* Progress bars: the same green, so a bar settles rather than changes hue */
+  --progress: #8fa071;
 
   /* Interactive accent (Eta Dark button/focus) and highlight (cursor) */
   --accent: #8ea8c0;
@@ -62,8 +66,6 @@
 
   /* Eta source in the info drawer's Code tab: the Eta Dark editor theme
      (editors/vscode/themes/eta-dark-color-theme.json), scope for scope */
-  /* progress bars: lime green */
-  --progress: #9ccc3c;
   --code-bg: #1d2128;
   --code-fg: #e7e2dc;
   --code-comment: #8a9099;
@@ -122,8 +124,11 @@
   --accent-ink: #000000;
   --accent-soft: rgba(149, 168, 184, 0.25);
   --highlight: #9e5b72;
-  /* the Eta Light editor theme (eta-light-color-theme.json) */
+  /* Status: darker than Eta Dark's, to read on the light planes */
+  --good: #0ca30c;
+  --critical: #d03b3b;
   --progress: #6aa300;
+  /* the Eta Light editor theme (eta-light-color-theme.json) */
   --code-bg: #f5f5f4;
   --code-fg: #000000;
   --code-comment: #5b5b5b;
@@ -212,7 +217,7 @@ body {
 }
 .status-dot.live {
   background: var(--good);
-  box-shadow: 0 0 0 3px rgba(12, 163, 12, 0.18);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 18%, transparent);
 }
 .status-dot.reconnecting {
   background: var(--warning);

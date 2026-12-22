@@ -10,6 +10,9 @@
  *   --path <dirs>          Module search path (colon/semicolon-separated)
  *   --format tap|junit     Output format (default: tap)
  *   --quiet                No per-file progress on stderr
+ *   --optimize, -O         Compile with the IR optimisation passes (as etac -O)
+ *   --compare-optimize     Run each file without and with the passes; a file
+ *                          fails unless both report the same tests and verdicts
  *   --help                 Show this message
  *
  * Any argument beginning with `--` that isn't in this list is a hard error
@@ -35,6 +38,7 @@
  */
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -49,6 +53,9 @@
 #include "eta/session/driver.h"
 #include "eta/interpreter/module_path.h"
 #include "eta/runtime/port.h"
+#include "eta/semantics/optimization_pipeline.h"
+#include "eta/semantics/passes/constant_folding.h"
+#include "eta/semantics/passes/dead_code_elimination.h"
 
 namespace fs = std::filesystem;
 
@@ -86,6 +93,54 @@ static std::string incomplete_results(const std::string& tap_output)
     if (*planned != reported) {
         return "planned " + std::to_string(*planned) + " tests, reported "
             + std::to_string(reported);
+    }
+    return {};
+}
+
+/**
+ * The result lines of a file's TAP output, without their numbers: "ok - name"
+ * or "not ok - name". Two runs of the same file report the same tests with the
+ * same verdicts exactly when these lists are equal.
+ */
+static std::vector<std::string> tap_verdicts(const std::string& tap_output)
+{
+    std::vector<std::string> out;
+    std::istringstream ss(tap_output);
+    std::string line;
+    while (std::getline(ss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::string verdict;
+        std::size_t rest = 0;
+        if (line.rfind("not ok ", 0) == 0) { verdict = "not ok"; rest = 7; }
+        else if (line.rfind("ok ", 0) == 0) { verdict = "ok"; rest = 3; }
+        else continue;
+        while (rest < line.size() && std::isdigit(static_cast<unsigned char>(line[rest]))) ++rest;
+        out.push_back(verdict + line.substr(rest));
+    }
+    return out;
+}
+
+/**
+ * Why two runs of a file disagree, or an empty string when they report the
+ * same load result and the same tests with the same verdicts.
+ */
+static std::string compare_runs(bool plain_ok, const std::string& plain_tap,
+                                 bool opt_ok, const std::string& opt_tap)
+{
+    if (plain_ok != opt_ok) {
+        return plain_ok ? "loads without -O but not with it" : "loads with -O but not without it";
+    }
+    const auto a = tap_verdicts(plain_tap);
+    const auto b = tap_verdicts(opt_tap);
+    if (a.size() != b.size()) {
+        return std::to_string(a.size()) + " results without -O, " + std::to_string(b.size())
+            + " with it";
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i] != b[i]) {
+            return "result " + std::to_string(i + 1) + " differs: \"" + a[i]
+                + "\" without -O, \"" + b[i] + "\" with it";
+        }
     }
     return {};
 }
@@ -265,6 +320,10 @@ static void print_usage(const char* prog) {
               << "  --format tap      Output TAP 13 (default).\n"
               << "  --format junit    Output JUnit XML.\n"
               << "  --quiet           No per-file progress on stderr.\n"
+              << "  -O, --optimize    Compile with the IR optimisation passes (as etac -O).\n"
+              << "  --compare-optimize\n"
+              << "                    Run each file without and with the passes; a file fails\n"
+              << "                    unless both runs report the same tests and verdicts.\n"
               << "  --help            Show this message.\n\n"
               << "If no paths are given, searches the current directory for tests.\n";
 }
@@ -273,6 +332,8 @@ int main(int argc, char* argv[]) {
     std::string cli_path;
     std::string format = "tap";
     bool quiet = false;
+    bool optimize = false;
+    bool compare_optimize = false;
     std::vector<std::string> raw_paths;
 
     /// Helper: append a dir to cli_path using the platform-native separator.
@@ -294,6 +355,8 @@ int main(int argc, char* argv[]) {
             append_to_cli_path(argv[++i]); continue;
         }
         if (arg == "--quiet" || arg == "-q") { quiet = true; continue; }
+        if (arg == "--optimize" || arg == "-O") { optimize = true; continue; }
+        if (arg == "--compare-optimize") { compare_optimize = true; continue; }
         if (arg == "--format") {
             if (i + 1 >= argc) { std::cerr << "error: --format requires a value\n"; return 1; }
             format = argv[++i];
@@ -353,22 +416,42 @@ int main(int argc, char* argv[]) {
         const std::size_t heap_bytes =
             eta::session::Driver::parse_heap_env_var("ETA_HEAP_SOFT_LIMIT");
 
-        /// Fresh resolver per file
-        auto resolver = base_resolver;
+        /// Run the file in a fresh driver; returns its TAP output and load result.
+        auto run_once = [&](bool with_passes) -> std::pair<std::string, bool> {
+            auto resolver = base_resolver;
+            eta::session::Driver driver(resolver, heap_bytes);
+            if (with_passes) {
+                /// The passes etac -O adds; the Driver already specialises primitives.
+                auto& pipeline = driver.optimization_pipeline();
+                pipeline.add_pass(std::make_unique<eta::semantics::passes::ConstantFolding>());
+                pipeline.add_pass(std::make_unique<eta::semantics::passes::DeadCodeElimination>());
+            }
+            /// Redirect VM output to a StringPort
+            auto sp = std::make_shared<eta::runtime::StringPort>(
+                eta::runtime::StringPort::Mode::Output);
+            driver.set_output_port(sp);
 
-        eta::session::Driver driver(resolver, heap_bytes);
-        /// Redirect VM output to a StringPort
-        auto sp = std::make_shared<eta::runtime::StringPort>(
-            eta::runtime::StringPort::Mode::Output);
-        driver.set_output_port(sp);
+            const bool loaded = driver.run_file(fs::absolute(test_file));
+            if (!loaded) {
+                std::cerr << "eta-test: error in " << test_file.filename()
+                          << (with_passes ? " (with -O)" : "") << ":\n";
+                driver.diagnostics().print_all(std::cerr, false, driver.file_resolver());
+            }
+            return { sp->get_string(), loaded };
+        };
 
-        bool ok = driver.run_file(fs::absolute(test_file));
-        if (!ok) {
-            std::cerr << "eta-test: error in " << test_file.filename() << ":\n";
-            driver.diagnostics().print_all(std::cerr, false, driver.file_resolver());
+        auto [tap, ok] = run_once(optimize && !compare_optimize);
+        if (compare_optimize) {
+            auto [opt_tap, opt_ok] = run_once(true);
+            if (const std::string diff = compare_runs(ok, tap, opt_ok, opt_tap); !diff.empty()) {
+                std::cerr << "eta-test: " << test_file.filename() << ": -O changes the results: "
+                          << diff << "\n";
+                /// Report the file as failed: one result line naming the difference.
+                tap = "1..1\nnot ok 1 - optimised run differs: " + diff + "\n";
+            }
         }
 
-        file_results.push_back({ test_file, sp->get_string(), ok });
+        file_results.push_back({ test_file, std::move(tap), ok });
 
         if (!quiet) {
             /// Count the file's own TAP lines: "ok N" and "not ok N".

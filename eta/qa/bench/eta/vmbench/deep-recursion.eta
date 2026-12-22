@@ -1,0 +1,9 @@
+;;; vmbench.deep-recursion: deep non-tail recursion.
+;;; Measures frame push and pop and stack growth to depth 10000.
+(module vmbench.deep-recursion
+  (export run)
+  (begin
+    (defun depth-sum (n) (if (= n 0) 0 (+ n (depth-sum (- n 1)))))
+    (defun run ()
+      (let loop ((round 0) (acc 0))
+        (if (= round 40) acc (loop (+ round 1) (+ acc (depth-sum 10000))))))))

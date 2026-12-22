@@ -18,7 +18,7 @@ import { formatNumber } from '../format';
 import { heatScale, sequentialScale } from './color';
 import { theme } from '../theme';
 import { easeInOutCubic, ticks } from './scale';
-import { forceWebGL, reducedMotion } from './engine';
+import { disposeRenderer, forceWebGL, reducedMotion } from './engine';
 import { InfoButton, hasInfo } from '../info';
 import {
   Box, boxCoord, boxX, boxZ, displayResolution, nearestCell, parseSurface, resampleGrid, validateSurface, zRange,
@@ -60,6 +60,7 @@ export function Surface(props: { node: UiNode }) {
   const [drawn, setDrawn] = createSignal(false);
 
   let renderer: THREE.WebGPURenderer | null = null;
+  let started: Promise<unknown> | null = null;
   let controls: OrbitControls | null = null;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(32, 1, 0.01, 50);
@@ -339,7 +340,8 @@ export function Surface(props: { node: UiNode }) {
     buildFrame();
     rebuildGeometry(ox, oy);
 
-    renderer.init().then(() => {
+    started = renderer.init();
+    started.then(() => {
       ready = true;
       requestFrame();
     }).catch((err) => setFailed(`GPU rendering unavailable: ${err}`));
@@ -364,7 +366,7 @@ export function Surface(props: { node: UiNode }) {
       gridLines.geometry.dispose();
       frame3d.geometry.dispose();
       stems.geometry.dispose();
-      renderer?.dispose();
+      if (renderer && started) disposeRenderer(renderer, started);
       renderer = null;
     });
   });

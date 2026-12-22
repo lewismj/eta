@@ -1,0 +1,12 @@
+;;; vmbench.closure: calls through closures that capture a variable.
+;;; Measures closure creation, upvalue loads and indirect calls.
+(module vmbench.closure
+  (export run)
+  (begin
+    (defun make-adder (k) (lambda (x) (+ x k)))
+    (defun run ()
+      (let ((add3 (make-adder 3)) (add5 (make-adder 5)))
+        (let loop ((i 0) (acc 0))
+          (if (= i 150000)
+              acc
+              (loop (+ i 1) (modulo (add5 (add3 acc)) 1000003))))))))

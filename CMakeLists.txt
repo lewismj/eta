@@ -46,6 +46,15 @@ if(ETA_ENABLE_ASAN)
     message(STATUS "AddressSanitizer enabled")
 endif()
 
+# Benchmark counters: instructions executed and objects allocated, read by
+# eta_vm_bench. Off in every shipped build; a benchmark build turns it on:
+#   cmake -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DETA_BENCH_COUNTERS=ON
+option(ETA_BENCH_COUNTERS "Count VM instructions and heap allocations (benchmark builds only)" OFF)
+if(ETA_BENCH_COUNTERS)
+    add_compile_definitions(ETA_BENCH_COUNTERS=1)
+    message(STATUS "Benchmark counters enabled")
+endif()
+
 include(cmake/FetchXeus.cmake)
 
 add_subdirectory(eta)

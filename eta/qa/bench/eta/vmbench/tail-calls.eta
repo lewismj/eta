@@ -1,0 +1,8 @@
+;;; vmbench.tail-calls: mutually tail-recursive functions.
+;;; Measures tail calls between functions (not a loop back edge).
+(module vmbench.tail-calls
+  (export run)
+  (begin
+    (defun ping (n acc) (if (= n 0) acc (pong (- n 1) (+ acc 1))))
+    (defun pong (n acc) (if (= n 0) acc (ping (- n 1) (+ acc 2))))
+    (defun run () (ping 500000 0))))

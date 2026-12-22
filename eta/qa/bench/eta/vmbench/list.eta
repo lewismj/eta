@@ -1,0 +1,16 @@
+;;; vmbench.list: build lists with cons, walk them, reverse them.
+;;; Measures cons allocation, car/cdr and collection of short-lived cells.
+(module vmbench.list
+  (export run)
+  (begin
+    (defun build (n)
+      (let loop ((i 0) (acc '()))
+        (if (= i n) acc (loop (+ i 1) (cons i acc)))))
+    (defun sum (xs)
+      (let loop ((xs xs) (acc 0))
+        (if (null? xs) acc (loop (cdr xs) (+ acc (car xs))))))
+    (defun run ()
+      (let loop ((round 0) (acc 0))
+        (if (= round 12)
+            acc
+            (loop (+ round 1) (+ acc (sum (reverse (build 10000))))))))))

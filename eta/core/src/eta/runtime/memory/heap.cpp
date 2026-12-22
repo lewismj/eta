@@ -113,6 +113,9 @@ namespace eta::runtime::memory::heap {
         auto result = cons_pool_->alloc(car, cdr);
         if (result.has_value()) {
             total_heap_bytes.fetch_add(sizeof(types::Cons), std::memory_order_relaxed);
+#ifdef ETA_BENCH_COUNTERS
+            allocations_.fetch_add(1, std::memory_order_relaxed);
+#endif
             eta::runtime::prof::runtime_profiler().on_allocation(sizeof(types::Cons));
         }
         return result;

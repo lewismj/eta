@@ -1,0 +1,11 @@
+;;; vmbench.uncaptured: vmbench.captured without the capture.
+;;; The variable lives in a local slot; no closure touches it.
+(module vmbench.uncaptured
+  (export run)
+  (begin
+    (defun run ()
+      (let ((acc 0))
+        (let loop ((i 0))
+          (if (= i 200000)
+              acc
+              (begin (set! acc (+ (+ acc (modulo i 9)) 1)) (loop (+ i 1)))))))))

@@ -1,0 +1,16 @@
+;;; vmbench.let-star-chain: let* chains, each binding reading the one before.
+;;; Measures nested scopes and their locals.
+(module vmbench.let-star-chain
+  (export run)
+  (begin
+    (defun step (i)
+      (let* ((a (+ i 1))
+             (b (+ a 2))
+             (c (* b 3))
+             (d (- c a))
+             (e (+ d b))
+             (f (modulo e 13)))
+        f))
+    (defun run ()
+      (let loop ((i 0) (acc 0))
+        (if (= i 50000) acc (loop (+ i 1) (+ acc (step i))))))))

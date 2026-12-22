@@ -40,3 +40,28 @@ endif()
 
 install(TARGETS eta_qp_bench RUNTIME DESTINATION bin)
 install(TARGETS eta_prof_off_bench RUNTIME DESTINATION bin)
+
+# The VM benchmarks: qa/bench/eta/vmbench/*.eta, run by eta_vm_bench. Configure
+# with -DETA_BENCH_COUNTERS=ON to count instructions and allocations as well.
+add_executable(eta_vm_bench src/vm_benchmark.cpp)
+set_target_properties(eta_vm_bench PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+target_include_directories(eta_vm_bench PRIVATE
+    ${ETA_INTERPRETER_SRC_DIR}
+    ${ETA_SESSION_SRC_DIR}
+)
+target_link_libraries(eta_vm_bench PRIVATE eta_core)
+eta_link_sidecar_builtin_runtime(eta_vm_bench)
+target_compile_definitions(eta_vm_bench PRIVATE
+    ETA_HAS_TORCH=1 ETA_HAS_NNG=1 ETA_HAS_STATS=1
+    ETA_STDLIB_DIR="${ETA_STDLIB_SOURCE_DIR}"
+    ETA_VM_BENCH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/eta"
+)
+eta_copy_torch_dlls(eta_vm_bench)
+eta_copy_nng_dlls(eta_vm_bench)
+eta_copy_log_dlls(eta_vm_bench)
+if(WIN32)
+    target_link_libraries(eta_vm_bench PRIVATE psapi)
+endif()
+if(NOT MSVC)
+    target_link_libraries(eta_vm_bench PRIVATE stdc++ m)
+endif()

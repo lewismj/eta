@@ -1,0 +1,21 @@
+;;; vmbench.higher-order: map, filter and fold from std.collections.
+;;; Measures calls to closures passed as arguments and list building.
+(module vmbench.higher-order
+  (export run)
+  (import std.collections)
+  (begin
+    (defun numbers (n)
+      (let loop ((i (- n 1)) (acc '()))
+        (if (< i 0) acc (loop (- i 1) (cons i acc)))))
+    (defun run ()
+      (let ((xs (numbers 5000)))
+        (let loop ((round 0) (acc 0))
+          (if (= round 12)
+              acc
+              (loop
+                (+ round 1)
+                (+ acc
+                   (foldl
+                     (lambda (s x) (+ s x))
+                     0
+                     (filter (lambda (x) (= (modulo x 3) 0)) (map* (lambda (x) (* x 2)) xs)))))))))))

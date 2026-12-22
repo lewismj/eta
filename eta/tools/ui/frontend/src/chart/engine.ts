@@ -63,6 +63,14 @@ function kindOf(layer: AnyLayer): Mark['kind'] {
   return 'bars';
 }
 
+/**
+ * Dispose a renderer once it has started. three's own dispose() throws before
+ * then, which would break the page update that is removing the chart.
+ */
+export function disposeRenderer(renderer: { dispose(): void }, init: Promise<unknown>): void {
+  void init.then(() => renderer.dispose(), () => {});
+}
+
 export class PlotEngine {
   readonly u: FrameUniforms = makeFrameUniforms();
   private readonly renderer: THREE.WebGPURenderer;
@@ -290,6 +298,6 @@ export class PlotEngine {
     this.disposed = true;
     if (this.raf) cancelAnimationFrame(this.raf);
     for (const id of [...this.layers.keys()]) this.removeLayer(id);
-    this.renderer.dispose();
+    disposeRenderer(this.renderer, this.init);
   }
 }

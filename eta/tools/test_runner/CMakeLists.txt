@@ -63,5 +63,17 @@ add_test(
 set_tests_properties(eta_stdlib_tests PROPERTIES
     ENVIRONMENT "ETA_MODULE_PATH=;ETA_ETAI=$<TARGET_FILE:etai>")
 
+# The same suite compiled with the IR optimisation passes (etac -O). It must
+# report the same tests with the same verdicts; to compare the two runs file
+# by file, run eta_test --compare-optimize.
+add_test(
+    NAME eta_stdlib_tests_opt
+    COMMAND eta_test --optimize
+        --path "${ETA_STDLIB_SOURCE_DIR}"
+        "${ETA_STDLIB_SOURCE_DIR}/tests"
+)
+set_tests_properties(eta_stdlib_tests_opt PROPERTIES
+    ENVIRONMENT "ETA_MODULE_PATH=;ETA_ETAI=$<TARGET_FILE:etai>")
+
 install(TARGETS eta_test RUNTIME DESTINATION bin)
 

@@ -1,0 +1,12 @@
+;;; vmbench.captured: a loop whose variable is captured (and set!) by a closure.
+;;; Compare with vmbench.uncaptured: the same loop, the variable not captured.
+(module vmbench.captured
+  (export run)
+  (begin
+    (defun run ()
+      (let ((acc 0))
+        (let ((add! (lambda (x) (set! acc (+ acc x)))))
+          (let loop ((i 0))
+            (if (= i 200000)
+                acc
+                (begin (add! (modulo i 9)) (set! acc (+ acc 1)) (loop (+ i 1))))))))))

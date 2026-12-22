@@ -460,6 +460,27 @@ public:
      */
     void reset_reductions() noexcept { reductions_ = 0; }
 
+    /// Garbage collections this VM has run.
+    [[nodiscard]] std::size_t gc_collections() const noexcept { return gc_collections_; }
+
+    /// True when the build counts instructions (ETA_BENCH_COUNTERS).
+    static constexpr bool bench_counters_enabled() noexcept {
+#ifdef ETA_BENCH_COUNTERS
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    /// Instructions run_loop has dispatched; always 0 unless ETA_BENCH_COUNTERS.
+    [[nodiscard]] std::uint64_t instructions_executed() const noexcept {
+#ifdef ETA_BENCH_COUNTERS
+        return instructions_executed_;
+#else
+        return 0;
+#endif
+    }
+
     /// operand is a TapeRef, enabling tape-based reverse-mode AD.
     std::expected<LispVal, RuntimeError> tape_binary_op(OpCode op, LispVal a, LispVal b);
 
@@ -715,7 +736,10 @@ private:
     std::size_t execute_depth_{0};
 
     std::unique_ptr<memory::gc::MarkSweepGC> gc_;
-    std::size_t gc_collections_{0};  ///< DEBUG: count GC runs
+    std::size_t gc_collections_{0};  ///< GC runs, read by gc_collections()
+#ifdef ETA_BENCH_COUNTERS
+    std::uint64_t instructions_executed_{0};  ///< benchmark builds only
+#endif
 
     /// Max pending finalizers to execute in one VM safe-point drain pass.
     static constexpr std::size_t kDefaultFinalizerBudget = 64;

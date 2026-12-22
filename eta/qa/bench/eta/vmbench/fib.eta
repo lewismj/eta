@@ -1,0 +1,7 @@
+;;; vmbench.fib: doubly recursive calls on small integers.
+;;; Measures non-tail call and return, fixnum compare and add.
+(module vmbench.fib
+  (export run)
+  (begin
+    (defun fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+    (defun run () (fib 25))))

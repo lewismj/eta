@@ -1,0 +1,14 @@
+;;; vmbench.closure-recursion: recursion that makes a closure at every level.
+;;; Measures closure allocation inside calls and the collection it causes.
+(module vmbench.closure-recursion
+  (export run)
+  (begin
+    (defun build (n k)
+      (if (= n 0)
+          (k 0)
+          (build (- n 1) (lambda (v) (k (+ v n))))))
+    (defun run ()
+      (let loop ((round 0) (acc 0))
+        (if (= round 50)
+            acc
+            (loop (+ round 1) (+ acc (build 3000 (lambda (v) v)))))))))

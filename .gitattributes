@@ -10,3 +10,7 @@ eta/qa/test/fixtures/linter/*.json text eol=lf
 # and wire-format frames); never let git convert them.
 eta/qa/fuzz/samples/** -text
 eta/qa/fuzz/dict/** -text
+
+# Old-format .etac fixtures are byte-exact: every later VM must load them as
+# they were written.
+eta/qa/test/fixtures/etac/** -text

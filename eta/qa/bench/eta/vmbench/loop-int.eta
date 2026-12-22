@@ -1,0 +1,10 @@
+;;; vmbench.loop-int: a tail-recursive named let over fixnums.
+;;; Measures the loop back edge, local loads and stores, fixnum arithmetic.
+(module vmbench.loop-int
+  (export run)
+  (begin
+    (defun run ()
+      (let loop ((i 0) (acc 0))
+        (if (= i 500000)
+            acc
+            (loop (+ i 1) (+ acc (modulo i 7))))))))

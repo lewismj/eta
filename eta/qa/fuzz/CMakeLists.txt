@@ -1,6 +1,29 @@
 cmake_minimum_required(VERSION 3.28)
 project(eta_core_fuzz LANGUAGES CXX)
 
+# eta_vm_difftest: random Eta programs run from source, with -O and as .etac,
+# compared. It is an ordinary program (not libFuzzer), so it builds with every
+# compiler. A short run is a CTest entry; longer runs: eta_vm_difftest --count N.
+add_executable(eta_vm_difftest src/vm_difftest.cpp)
+set_target_properties(eta_vm_difftest PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+target_include_directories(eta_vm_difftest PRIVATE
+    ${ETA_INTERPRETER_SRC_DIR}
+    ${ETA_SESSION_SRC_DIR}
+)
+target_link_libraries(eta_vm_difftest PRIVATE eta_core)
+eta_link_sidecar_builtin_runtime(eta_vm_difftest)
+target_compile_definitions(eta_vm_difftest PRIVATE
+    ETA_HAS_TORCH=1 ETA_HAS_NNG=1 ETA_HAS_STATS=1
+    ETA_STDLIB_DIR="${ETA_STDLIB_SOURCE_DIR}"
+)
+eta_copy_torch_dlls(eta_vm_difftest)
+eta_copy_nng_dlls(eta_vm_difftest)
+eta_copy_log_dlls(eta_vm_difftest)
+if(NOT MSVC)
+    target_link_libraries(eta_vm_difftest PRIVATE stdc++ m)
+endif()
+add_test(NAME eta_vm_difftest COMMAND eta_vm_difftest --seed 1 --count 100 --quiet)
+
 # Only build fuzzers with Clang (LibFuzzer requirement)
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(STATUS "Fuzzing targets require Clang, skipping qa/fuzz directory")

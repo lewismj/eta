@@ -889,6 +889,9 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
         }
         const auto& instr = current_func_->code[pc_++];
         const OpCode dispatched_op = instr.opcode;
+#ifdef ETA_BENCH_COUNTERS
+        ++instructions_executed_;
+#endif
         /// Operands must come from this frame: never pop below fp_ into the caller's.
         if (stack_.size() < static_cast<std::size_t>(fp_) + stack_operands(instr)) [[unlikely]]
             return std::unexpected(make_stack_underflow_error(dispatched_op));

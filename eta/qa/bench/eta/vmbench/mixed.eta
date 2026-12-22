@@ -1,0 +1,10 @@
+;;; vmbench.mixed: arithmetic that mixes fixnums and flonums.
+;;; Measures the numeric tower's mixed-type paths.
+(module vmbench.mixed
+  (export run)
+  (begin
+    (defun run ()
+      (let loop ((i 0) (acc 0) (x 1.0))
+        (if (= i 200000)
+            (+ acc x)
+            (loop (+ i 1) (+ acc (modulo i 5)) (+ (* x 0.5) i)))))))

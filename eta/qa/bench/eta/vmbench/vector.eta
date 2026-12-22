@@ -1,0 +1,21 @@
+;;; vmbench.vector: fill a vector and read it back.
+;;; Measures vector-ref and vector-set! with fixnum indices.
+(module vmbench.vector
+  (export run)
+  (begin
+    (defun fill! (v n)
+      (let loop ((i 0))
+        (if (< i n)
+            (begin (vector-set! v i (* i 3)) (loop (+ i 1)))
+            v)))
+    (defun total (v n)
+      (let loop ((i 0) (acc 0))
+        (if (= i n) acc (loop (+ i 1) (+ acc (vector-ref v i))))))
+    (defun run ()
+      (let ((v (make-vector 10000 0)))
+        (let loop ((round 0) (acc 0))
+          (if (= round 12)
+              acc
+              (begin
+                (fill! v 10000)
+                (loop (+ round 1) (+ acc (total v 10000))))))))))

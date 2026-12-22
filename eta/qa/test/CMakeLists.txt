@@ -32,6 +32,7 @@ set(SOURCES
         src/compilation_session_tests.cpp
         src/display_classifier_tests.cpp
         src/etac_loader_tests.cpp
+        src/etac_fixture_tests.cpp
         src/repl_input_tests.cpp
         src/runtime_primitives_tests.cpp
         src/source_file_registry_tests.cpp
@@ -130,6 +131,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
     ETA_COOKBOOK_DIR="${ETA_COOKBOOK_SOURCE_DIR}"
     ETA_STDLIB_DIR="${ETA_STDLIB_SOURCE_DIR}"
     ETA_STDLIB_ETAC_DIR="${ETA_STDLIB_RUNTIME_DIR}"
+    ETA_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     ETA_TEST_NATIVE_SIDECAR_PATH="$<TARGET_FILE:eta_test_native_sidecar>"
 )
 
