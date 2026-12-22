@@ -22,6 +22,7 @@
 #include "eta/runtime/types/closure.h"
 #include "eta/runtime/types/primitive.h"
 #include "eta/runtime/vm/bytecode_serializer.h"
+#include "eta/runtime/vm/verifier.h"
 #include "eta/runtime/vm/vm.h"
 #include "eta/semantics/emitter.h"
 #include "eta/semantics/optimization_pipeline.h"
@@ -598,6 +599,18 @@ bool CompilationSession::run_source_impl(Host& host,
         semantics::Emitter emitter(mod, host.heap(), host.intern_table(), host.registry());
         auto* init_func = emitter.emit();
         const uint32_t module_func_end = static_cast<uint32_t>(host.registry().size());
+
+        /// A function the verifier rejects is a compiler bug: report it rather than run it.
+        if (auto verified = runtime::vm::verify_registry_range(
+                host.registry(), module_func_begin, module_func_end,
+                std::max<uint32_t>(static_cast<uint32_t>(globals.size()), mod.total_globals));
+            !verified) {
+            rollback_accumulated_forms();
+            host.diagnostics().emit_error(diagnostic::DiagnosticCode::InvalidInstruction, {},
+                                          verified.error());
+            return false;
+        }
+
         const uint32_t primitive_slot_limit =
             static_cast<uint32_t>(host.total_primitive_count());
 

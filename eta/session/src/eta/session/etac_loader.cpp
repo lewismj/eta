@@ -18,6 +18,7 @@
 #include "eta/runtime/types/closure.h"
 #include "eta/runtime/types/primitive.h"
 #include "eta/runtime/vm/bytecode_serializer.h"
+#include "eta/runtime/vm/verifier.h"
 #include "eta/runtime/vm/vm.h"
 #include "eta/session/runtime_primitives.h"
 
@@ -224,6 +225,37 @@ void EtacLoader::relocate_function_global_slots(
     }
 }
 
+std::optional<std::string> EtacLoader::verify_loaded_functions(std::uint32_t first_index) {
+    /**
+     * Global slots were checked against the file's own layout when it was
+     * read, and relocation maps them onto this program's; the run loop keeps
+     * its bound check, so no global limit here.
+     */
+    const auto end = static_cast<std::uint32_t>(host_.registry().size());
+    auto verified = runtime::vm::verify_registry_range(
+        host_.registry(), first_index, end, std::nullopt);
+    if (!verified) return verified.error();
+    return std::nullopt;
+}
+
+bool EtacLoader::fall_back_after_rejection(const std::string& reason,
+                                           const fs::path& artifact_path) {
+    const std::string message = "rejected .etac " + artifact_path.filename().string() + ": " + reason;
+    auto sibling_source = artifact_path;
+    sibling_source.replace_extension(".eta");
+    if (std::error_code ec; fs::is_regular_file(sibling_source, ec) && !ec) {
+        const bool fallback_ok = host_.run_source_file(sibling_source);
+        host_.diagnostics().emit_warning(
+            diagnostic::DiagnosticCode::InvalidInstruction, {},
+            message + "; falling back to source: " + sibling_source.string());
+        return fallback_ok;
+    }
+    host_.diagnostics().emit_error(
+        diagnostic::DiagnosticCode::InvalidInstruction, {},
+        message + "; no sibling source found for fallback");
+    return false;
+}
+
 bool EtacLoader::execute_deserialized_etac(runtime::vm::EtacFile& etac,
                                            const fs::path& artifact_path) {
     /// Auto-load imports
@@ -253,6 +285,9 @@ bool EtacLoader::execute_deserialized_etac(runtime::vm::EtacFile& etac,
             runtime::vm::BytecodeFunction copy = func;
             copy.rebase_func_indices(static_cast<int32_t>(base_idx));
             host_.registry().add(std::move(copy));
+        }
+        if (auto rejected = verify_loaded_functions(base_idx)) {
+            return fall_back_after_rejection(*rejected, artifact_path);
         }
 
         uint32_t accounted_globals = static_cast<uint32_t>(host_.vm().globals().size());
@@ -486,6 +521,9 @@ bool EtacLoader::execute_deserialized_etac(runtime::vm::EtacFile& etac,
         }
 
         host_.registry().add(std::move(copy));
+    }
+    if (auto rejected = verify_loaded_functions(base_idx)) {
+        return fall_back_after_rejection(*rejected, artifact_path);
     }
 
     uint32_t accounted_globals = static_cast<uint32_t>(host_.vm().globals().size());

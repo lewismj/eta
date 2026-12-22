@@ -354,6 +354,16 @@ void Emitter::emit_if(const core::If& n, Context& ctx, const Span& span) {
 
 void Emitter::emit_begin(const core::Begin& n, Context& ctx, const Span& span) {
     /**
+     * Every expression leaves one value. An empty (begin) leaves Nil, as an
+     * empty body does; it used to leave nothing, so whatever lay below on the
+     * stack took its place (the bytecode verifier found this).
+     */
+    if (n.exprs.empty()) {
+        emit_load_const(Nil, ctx, span);
+        return;
+    }
+
+    /**
      * Detect letrec-expanded pattern: a run of Set{Local} nodes whose values
      * are Lambdas.  After a run's closures are created, its earlier closures
      * may have captured placeholder ('()) values for later-assigned locals.

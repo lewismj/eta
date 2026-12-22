@@ -33,6 +33,7 @@ set(SOURCES
         src/display_classifier_tests.cpp
         src/etac_loader_tests.cpp
         src/etac_fixture_tests.cpp
+        src/verifier_tests.cpp
         src/repl_input_tests.cpp
         src/runtime_primitives_tests.cpp
         src/source_file_registry_tests.cpp

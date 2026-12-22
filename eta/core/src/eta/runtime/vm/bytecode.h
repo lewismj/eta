@@ -257,6 +257,14 @@ struct BytecodeFunction {
     std::vector<std::string> upval_names;
 
     /**
+     * Set by the bytecode verifier (verifier.h) once the code has passed, with
+     * the deepest operand stack it reaches above the locals.  Never serialized:
+     * whoever loads code verifies it again.
+     */
+    bool verified{false};
+    std::uint32_t max_stack_depth{0};
+
+    /**
      * Adjust every function-index constant by @p offset.
      * Used to rebase indices to file-relative (0-based) before serialization
      * (offset = -base_func_idx) and to relocate them to the runner's registry

@@ -124,6 +124,11 @@ void check_fixture(const std::string& version_dir, std::uint16_t format) {
     std::string output = port->get_string();
     std::erase(output, '\r');
     BOOST_TEST(output == read_text(dir / "vm_fixture.expected"));
+
+    /// Code from an older compiler passes today's bytecode verifier too.
+    for (const auto& func : driver.registry().all()) {
+        BOOST_CHECK_MESSAGE(func.verified, func.name << " was not verified");
+    }
 }
 
 }  // namespace

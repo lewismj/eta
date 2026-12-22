@@ -22,6 +22,7 @@
 #include "eta/runtime/primitive_runtime.h"
 #include "eta/runtime/types/closure.h"
 #include "eta/runtime/vm/bytecode_serializer.h"
+#include "eta/runtime/vm/verifier.h"
 #include "eta/semantics/passes/primitive_specialisation.h"
 #include "eta/session/repl_input.h"
 #include "eta/session/runtime_config.h"
@@ -1182,6 +1183,19 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
             state->child_registry->add(std::move(copy));
         }
 
+        /// The child's globals grow as captures arrive, so no global limit here.
+        if (auto verified = runtime::vm::verify_registry_range(
+                *state->child_registry, base_idx,
+                static_cast<std::uint32_t>(state->child_registry->size()), std::nullopt);
+            !verified) {
+            if (actor_system_) {
+                actor_system_->set_current_thread_last_yield_reason(
+                    runtime::actor::ActorSystem::YieldReason::Error);
+            }
+            std::cerr << "[actor-spawn] " << verified.error() << "\n";
+            return;
+        }
+
         auto* child_registry = state->child_registry.get();
 
         /**
@@ -1303,6 +1317,15 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
         state->actor_entry.code.push_back({runtime::vm::OpCode::LoadGlobal, closure_global_slot});
         state->actor_entry.code.push_back({runtime::vm::OpCode::Call, 0u});
         state->actor_entry.code.push_back({runtime::vm::OpCode::Return, 0u});
+        if (auto verified = runtime::vm::verify_standalone(state->actor_entry, std::nullopt);
+            !verified) {
+            if (actor_system_) {
+                actor_system_->set_current_thread_last_yield_reason(
+                    runtime::actor::ActorSystem::YieldReason::Error);
+            }
+            std::cerr << "[actor-spawn] " << verified.error() << "\n";
+            return;
+        }
 
         state->enable_yield = actor_scheduler_supports_vm_yield(actor_scheduler_mode_);
         state->scheduler_pool_mode = actor_scheduler_mode_ == ActorSchedulerMode::Pool;

@@ -109,6 +109,20 @@ private:
     bool execute_deserialized_etac(runtime::vm::EtacFile& etac,
                                    const std::filesystem::path& artifact_path);
 
+    /**
+     * Run the bytecode verifier over the functions just copied into the
+     * registry, from @p first_index on; the verifier's message on failure.
+     */
+    std::optional<std::string> verify_loaded_functions(std::uint32_t first_index);
+
+    /**
+     * Code the verifier rejected never runs. As with a stale .etac, run the
+     * sibling .eta instead when there is one (an .etac from an older compiler
+     * can carry a bug since fixed); otherwise report the failure.
+     */
+    bool fall_back_after_rejection(const std::string& reason,
+                                   const std::filesystem::path& artifact_path);
+
     Host& host_;
     CompilationSession& compilation_;
     CompilationSession::Host& compilation_host_;

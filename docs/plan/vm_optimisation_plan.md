@@ -1,12 +1,21 @@
 # Plan: VM optimisation
 
-Status: agreed, 2026-12-22, after review. Step 1 written 2026-12-22, not yet
-built or run: `eta_vm_bench` and `qa/bench/eta/vmbench/`, the
-`ETA_BENCH_COUNTERS` build option, `eta_test --optimize` and
-`--compare-optimize` with the CTest entry `eta_stdlib_tests_opt`,
-`eta_vm_difftest` (source, -O and .etac compared), and the format 9 fixture in
-`eta/qa/test/fixtures/etac/v9/`. Step 5 is step 3 of [the let plan](let_optimisation_plan.md), whose
-steps 1 and 2 shipped in 0.4.2.
+Status: agreed, 2026-12-22, after review. Step 5 is step 3 of
+[the let plan](let_optimisation_plan.md), whose steps 1 and 2 shipped in 0.4.2.
+
+- Step 1 done 2026-12-22: `eta_vm_bench` and `qa/bench/eta/vmbench/`, the
+  `ETA_BENCH_COUNTERS` build option, `eta_test --optimize` and
+  `--compare-optimize` with the CTest entry `eta_stdlib_tests_opt`,
+  `eta_vm_difftest` (source, -O and .etac compared), and the format 9 fixture in
+  `eta/qa/test/fixtures/etac/v9/`. Baseline: geometric mean 198 ms, actor
+  overhead +7.3%, noise 2-7% (one benchmark 16%).
+- Step 2 written 2026-12-22, not yet built: `runtime/vm/verifier.h`. The
+  deserializer runs its structural part; the stack-depth analysis runs wherever
+  code enters a VM (CompilationSession, EtacLoader, actor spawn), and marks
+  functions `verified`. It found that `(begin)` emitted no value (an empty
+  `when`/`unless` arm took a stray value from the frame); the emitter now
+  pushes Nil. The run loop keeps its global bound check: an actor's globals
+  grow while it runs.
 
 ## Rules
 - Correctness is absolute: results, output, errors and error messages are the same with and without each change.
@@ -27,6 +36,7 @@ steps 1 and 2 shipped in 0.4.2.
 - Make it a subsystem of its own, run on all code, including code compiled in memory.
 - Add stack-depth analysis: every path has enough operands, and paths that meet agree on depth.
 - Only verified functions reach the fast loop; the debugger keeps a defensive loop.
+- Every path must end in Return, a tail call, Throw or an unimplemented opcode, so the fast loop can drop its `pc_ < code.size()` test.
 
 ## 3. Per-instruction cost in run_loop
 - Finalizers: stop locking `finalizer_mutex_` on every instruction; check after a collection and at safepoints.

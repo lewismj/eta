@@ -94,6 +94,18 @@ public:
     }
 
     /**
+     * Record that the bytecode verifier passed a function.  The code is
+     * unchanged, so unlike get_mut() this keeps the serialized-bytes cache.
+     */
+    void mark_verified(uint32_t index, std::uint32_t max_stack_depth) {
+        std::unique_lock lock(mutex_);
+        if (index < functions_.size()) {
+            functions_[index].verified = true;
+            functions_[index].max_stack_depth = max_stack_depth;
+        }
+    }
+
+    /**
      * Get all functions (for iteration). Caller must ensure no concurrent modifications.
      * Note: Returns reference - caller should not hold while other threads might modify.
      */

@@ -12,6 +12,7 @@
 #include "eta/runtime/types/types.h"
 #include "eta/runtime/factory.h"
 #include "eta/runtime/numeric_ops.h"
+#include "eta/runtime/vm/verifier.h"
 
 namespace eta::runtime::vm {
 
@@ -993,7 +994,9 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
 } ///< namespace eta::runtime::vm
 
 /**
- * Bytecode verifier (lightweight structural check)
+ * Structural check of each deserialized function: the part of the bytecode
+ * verifier (verifier.h) that a well-formed file guarantees.  The stack-depth
+ * analysis runs when code is loaded into a VM.
  */
 
 namespace eta::runtime::vm {
@@ -1002,109 +1005,9 @@ std::expected<void, SerializerError>
 BytecodeSerializer::verify_function(const BytecodeFunction& func,
                                     const semantics::BytecodeFunctionRegistry& registry,
                                     uint32_t global_limit) {
-    const auto nconsts    = static_cast<uint32_t>(func.constants.size());
-    const auto stack_size = func.stack_size;
-    const auto nupvals    = static_cast<uint32_t>(func.upval_names.size());
-    const auto ncode      = static_cast<int64_t>(func.code.size());
-
-    /// A branch target must land on an instruction of this function.
-    auto target_ok = [ncode](int64_t target) { return target >= 0 && target < ncode; };
-
-    for (std::size_t pc = 0; pc < func.code.size(); ++pc) {
-        const auto& instr = func.code[pc];
-        const auto next_pc = static_cast<int64_t>(pc) + 1;
-
-        /**
-         * Reject completely unknown opcode bytes.
-         *
-         * WAM opcodes reserve a block at 0x80-0xBF, which means the enum
-         * is intentionally non-contiguous.  String-dispatch via to_string() is
-         * the canonical "known opcode" check.
-         */
-        if (std::strcmp(to_string(instr.opcode), "Unknown") == 0)
-            return std::unexpected(SerializerError::InvalidBytecode);
-
-        /// Constant-index instructions: arg is an index into constants[].
-        if (instr.opcode == OpCode::LoadConst) {
-            if (nconsts == 0 || instr.arg >= nconsts)
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /// Local-slot instructions: arg is a slot index in [0, stack_size).
-        else if (instr.opcode == OpCode::LoadLocal ||
-                 instr.opcode == OpCode::StoreLocal) {
-            if (stack_size > 0 && instr.arg >= stack_size)
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /**
-         * MakeClosure packs (const_idx << 16 | num_upvals) into arg.  The
-         * constant must name a function in this file, and the closure must
-         * capture exactly the upvalues that function's LoadUpval/StoreUpval
-         * were verified against.
-         */
-        else if (instr.opcode == OpCode::MakeClosure) {
-            const uint32_t const_idx  = instr.arg >> 16;
-            const uint32_t num_upvals = instr.arg & 0xFFFFu;
-            if (nconsts == 0 || const_idx >= nconsts)
-                return std::unexpected(SerializerError::InvalidBytecode);
-            const auto fval = func.constants[const_idx];
-            if (!is_func_index(fval))
-                return std::unexpected(SerializerError::InvalidBytecode);
-            const auto* target = registry.get(decode_func_index(fval));
-            if (!target || target->upval_names.size() != num_upvals)
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /// Upvalue instructions: arg indexes this closure's captured upvalues.
-        else if (instr.opcode == OpCode::LoadUpval ||
-                 instr.opcode == OpCode::StoreUpval) {
-            if (instr.arg >= nupvals)
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /// Global instructions: arg is an artifact-layout global slot.
-        else if (instr.opcode == OpCode::LoadGlobal ||
-                 instr.opcode == OpCode::StoreGlobal) {
-            if (instr.arg >= global_limit)
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /// Jump: arg is a signed offset from the next instruction.
-        else if (instr.opcode == OpCode::Jump) {
-            if (!target_ok(next_pc + static_cast<int32_t>(instr.arg)))
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /// JumpIfFalse: arg is an unsigned forward offset from the next instruction.
-        else if (instr.opcode == OpCode::JumpIfFalse) {
-            if (!target_ok(next_pc + static_cast<int64_t>(instr.arg)))
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /// SetupCatch packs (tag_const_idx << 16 | handler_offset) into arg.
-        else if (instr.opcode == OpCode::SetupCatch) {
-            if ((instr.arg >> 16) >= nconsts ||
-                !target_ok(next_pc + static_cast<int64_t>(instr.arg & 0xFFFFu)))
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /**
-         * Call/Values counts are stack operands; nothing can need more than
-         * a whole frame's worth.  Apply also needs the list operand.
-         */
-        else if (instr.opcode == OpCode::Call ||
-                 instr.opcode == OpCode::TailCall ||
-                 instr.opcode == OpCode::Values) {
-            if (instr.arg > MAX_FRAME_SLOTS)
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        else if (instr.opcode == OpCode::Apply ||
-                 instr.opcode == OpCode::TailApply) {
-            if (instr.arg == 0 || instr.arg > MAX_FRAME_SLOTS)
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        else if (instr.opcode == OpCode::NumCmp) {
-            if (instr.arg > numeric_ops::kMaxCmpOp)
-                return std::unexpected(SerializerError::InvalidBytecode);
-        }
-        /// All other opcodes: no index-based args requiring static validation.
-    }
-
+    const VerifyContext context{&registry, global_limit};
+    if (!check_structure(func, context)) return std::unexpected(SerializerError::InvalidBytecode);
     return {};
 }
 
 } ///< namespace eta::runtime::vm
-

@@ -69,6 +69,7 @@ target_sources(${PROJECT_NAME}
         src/eta/runtime/vm/vm_errors.cpp
         src/eta/runtime/vm/vm_unify.cpp
         src/eta/runtime/vm/bytecode_serializer.cpp
+        src/eta/runtime/vm/verifier.cpp
         src/eta/runtime/vm/sandbox.cpp
         src/eta/runtime/value_formatter.cpp
         src/eta/runtime/actor/mailbox.cpp

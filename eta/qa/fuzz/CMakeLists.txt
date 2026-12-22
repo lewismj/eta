@@ -129,7 +129,9 @@ endif()
 set(ETA_CORE_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../core/src)
 
 add_fuzz_target(eta_fuzz_etac src/fuzz_etac.cpp etac eta_core)
-target_sources(eta_fuzz_etac PRIVATE ${ETA_CORE_SRC_DIR}/eta/runtime/vm/bytecode_serializer.cpp)
+target_sources(eta_fuzz_etac PRIVATE
+    ${ETA_CORE_SRC_DIR}/eta/runtime/vm/bytecode_serializer.cpp
+    ${ETA_CORE_SRC_DIR}/eta/runtime/vm/verifier.cpp)
 
 add_fuzz_target(eta_fuzz_wire_format src/fuzz_wire_format.cpp wire_format eta_core)
 target_include_directories(eta_fuzz_wire_format PRIVATE
