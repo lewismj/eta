@@ -2,9 +2,11 @@
 ;;; page does the dragging; Eta hears once per finished move, through
 ;;; 'on-layout, and the app keeps the layout it is given. Import std.ui.
 ;;;
-;;; A layout is a list of (key w h), in order: each tile's key (a string),
-;;; its width in columns and its height in rows. Tiles are placed in that
-;;; order, row by row, filling gaps; they never overlap.
+;;; A layout is a list of (key x y w h): each tile's key (a string), the
+;;; column and row of its top-left cell (from 0), its width in columns and
+;;; its height in rows. Tiles never overlap, and each sits as high as it
+;;; can: one dropped onto another pushes it down, and the rest rise.
+;;; The page (frontend/src/gridModel.ts) follows the same rules.
 
 (module std.ui.grid
   (import std.core std.collections std.ui.base std.ui.state)
@@ -18,8 +20,10 @@
     ;; saved layouts and must be unique in its grid. 'w is its width in
     ;; columns (default: the whole grid), 'h its height in rows (default 4);
     ;; 'min-w and 'min-h stop a resize from making it smaller (default 1).
-    ;; 'label names it to screen readers when it moves (default: its child's
-    ;; title). Its child fills it.
+    ;; 'x and 'y (column and row of its top-left cell, from 0) place it when
+    ;; no saved layout does; without them it takes the first free place, in
+    ;; the order the tiles are given. 'label names it to screen readers when
+    ;; it moves (default: its child's title). Its child fills it.
     ;;@example
     ;; (ui:tile 'key "equity" 'w 8 'h 5 'min-w 4 (ui:panel 'title "Equity"))
     (defun ui:tile args (apply ui:node 'tile args))
@@ -27,14 +31,17 @@
     ;;@doc (ui:grid . props-and-tiles)
     ;;@category UI
     ;;@module std.ui
-    ;; Tiles the user can move and resize. Props: 'columns (default 12),
-    ;; 'row-height in pixels (default 80), 'layout (a saved layout, or #f for
-    ;; the tiles' own order and sizes) and 'on-layout, called with the new
-    ;; layout, a list of (key w h), after each move or resize. The app stores
-    ;; it and passes it back as 'layout; setting it to #f resets the grid.
-    ;; A saved layout is merged with the tiles: tiles it does not name come
-    ;; last with their own sizes, keys with no tile are dropped, and sizes
-    ;; are kept within the grid and each tile's minimum.
+    ;; Tiles the user can move and resize: drop one under, beside or above
+    ;; another. Props: 'columns (default 12), 'row-height in pixels (default
+    ;; 80), 'layout (a saved layout, or #f for the tiles' own sizes and
+    ;; places) and 'on-layout, called with the new layout, a list of
+    ;; (key x y w h), after each move or resize. The app stores it and passes
+    ;; it back as 'layout; setting it to #f resets the grid. A saved layout
+    ;; is merged with the tiles: keys with no tile are dropped, tiles it does
+    ;; not name take the first free place, sizes are kept within the grid and
+    ;; each tile's minimum, tiles that overlap are pushed down, and every
+    ;; tile then rises as far as it can. A layout of (key w h) entries, as
+    ;; Eta 0.4.7 saved, is still read: its tiles are placed in its order.
     ;;@example
     ;; (ui:grid 'layout (ui:get s 'layout) 'on-layout (lambda (l) (ui:set! s 'layout l))
     ;;   (ui:tile 'key "a" 'w 8 (ui:panel 'title "A"))
@@ -57,16 +64,19 @@
                       (let ((l (ui:event-ref ev "layout" #f)))
                         (when (or (vector? l) (list? l)) (f (%ug-layout (%ug-merge l tiles columns)))))))
               '())
-            (list (map (lambda (p) (%ug-sized (car p) (cadr p) (caddr p))) placed))))))
+            (list (map %ug-placed-tile placed))))))
 
     ;;@doc (ui:grid-layout grid)
     ;;@category UI
     ;;@module std.ui
-    ;; The layout a grid built by ui:grid shows, as a list of (key w h).
+    ;; The layout a grid built by ui:grid shows, as a list of (key x y w h),
+    ;; in reading order: by row, then by column.
     ;;@example
     ;; (ui:grid-layout (ui:grid (ui:tile 'key "a" 'w 6)))
     (defun ui:grid-layout (grid)
-      (map (lambda (tl) (list (%ug-key (ui:prop tl 'key)) (ui:prop tl 'w) (ui:prop tl 'h))) (ui:node-children grid)))
+      (map (lambda (tl)
+             (list (%ug-key (ui:prop tl 'key)) (ui:prop tl 'x) (ui:prop tl 'y) (ui:prop tl 'w) (ui:prop tl 'h)))
+           (ui:node-children grid)))
 
     ;; ------------------------------------------------------------------
 
@@ -97,41 +107,109 @@
             (mh (max 1 (or (%ug-whole (ui:prop tile 'min-h)) 1))))
         (list (max mw (min columns (%ug-whole w))) (max mh (%ug-whole h)))))
 
-    (defun %ug-default (tile columns)
+    (defun %ug-default-size (tile columns)
       (%ug-size tile (or (%ug-whole (ui:prop tile 'w)) columns) (or (%ug-whole (ui:prop tile 'h)) 4) columns))
 
-    ;; One entry of a saved layout as (key w h), or #f when it is not one.
+    ;; One entry of a saved layout, as (key x y w h), or (key #f #f w h)
+    ;; when it gives no place; #f when it is not an entry.
     (defun %ug-entry (x)
       (let ((xs (cond ((vector? x) (vector->list x)) ((list? x) x) (else '()))))
-        (and (= (length xs) 3)
-             (%ug-key (car xs))
-             (number? (cadr xs))
-             (number? (caddr xs))
-             (list (%ug-key (car xs)) (cadr xs) (caddr xs)))))
+        (cond ((and (= (length xs) 5) (%ug-key (car xs)) (every? number? (cdr xs)))
+               (cons (%ug-key (car xs)) (cdr xs)))
+          ((and (= (length xs) 3) (%ug-key (car xs)) (every? number? (cdr xs)))
+           (list (%ug-key (car xs)) #f #f (cadr xs) (caddr xs)))
+          (else #f))))
 
-    ;; ((tile w h) ...): the saved layout's tiles in its order, then the
-    ;; rest in the app's order.
-    (defun %ug-merge (layout tiles columns)
-      (let* ((by-key (foldl (lambda (m t1) (hash-map-assoc m (%ug-key (ui:prop t1 'key)) t1)) (hash-map) tiles))
-             (entries (cond ((vector? layout) (vector->list layout)) ((list? layout) layout) (else '()))))
+    ;; ---------------------------------------------------------- placing
+    ;; A placement is (tile x y w h); x is #f until the tile has a place.
+
+    (defun %ug-px (p) (list-ref p 1))
+    (defun %ug-py (p) (list-ref p 2))
+    (defun %ug-pw (p) (list-ref p 3))
+    (defun %ug-ph (p) (list-ref p 4))
+    (defun %ug-at (p x y) (list (car p) x y (%ug-pw p) (%ug-ph p)))
+
+    (defun %ug-overlap? (a b)
+      (and (< (%ug-px a) (+ (%ug-px b) (%ug-pw b)))
+           (< (%ug-px b) (+ (%ug-px a) (%ug-pw a)))
+           (< (%ug-py a) (+ (%ug-py b) (%ug-ph b)))
+           (< (%ug-py b) (+ (%ug-py a) (%ug-ph a)))))
+
+    (defun %ug-free? (p placed) (not (any? (lambda (q) (%ug-overlap? p q)) placed)))
+
+    ;; `p` moved down until it overlaps nothing in `placed`.
+    (defun %ug-drop (p placed)
+      (if (%ug-free? p placed) p (%ug-drop (%ug-at p (%ug-px p) (+ (%ug-py p) 1)) placed)))
+
+    ;; `tile`, w by h, at the first free place: the top row first, then left first.
+    (defun %ug-fit (tile w h placed columns)
+      (let loop ((x 0) (y 0))
+        (let ((p (list tile x y w h)))
+          (cond ((%ug-free? p placed) p)
+            ((< (+ x w) columns) (loop (+ x 1) y))
+            (else (loop 0 (+ y 1)))))))
+
+    (defun %ug-reading< (a b)
+      (or (< (%ug-py a) (%ug-py b)) (and (= (%ug-py a) (%ug-py b)) (< (%ug-px a) (%ug-px b)))))
+
+    ;; Every placement raised as far as it can go, top ones first; in reading order.
+    (defun %ug-compact (placed)
+      (sort %ug-reading<
+            (foldl
+              (lambda (acc p)
+                (let rise ((q p))
+                  (let ((up (%ug-at q (%ug-px q) (- (%ug-py q) 1))))
+                    (if (and (> (%ug-py q) 0) (%ug-free? up acc)) (rise up) (cons q acc)))))
+              '()
+              (sort %ug-reading< placed))))
+
+    ;; What each tile asks for, as placements whose x and y may be #f: the
+    ;; saved layout's entries, once each, then the tiles it does not name.
+    (defun %ug-wanted (layout tiles columns)
+      (let ((by-key (foldl (lambda (m t1) (hash-map-assoc m (%ug-key (ui:prop t1 'key)) t1)) (hash-map) tiles))
+            (entries (cond ((vector? layout) (vector->list layout)) ((list? layout) layout) (else '()))))
         (let loop ((es entries) (seen (hash-map)) (acc '()))
           (if (null? es)
             (append
               (reverse acc)
-              (map (lambda (t1) (cons t1 (%ug-default t1 columns)))
+              (map (lambda (t1)
+                     (let ((size (%ug-default-size t1 columns))
+                           (x (%ug-whole (ui:prop t1 'x)))
+                           (y (%ug-whole (ui:prop t1 'y))))
+                       (list t1 (and y x) (and x y) (car size) (cadr size))))
                    (filter (lambda (t1) (not (hash-map-ref seen (%ug-key (ui:prop t1 'key)) #f))) tiles)))
             (let* ((e (%ug-entry (car es))) (t1 (and e (hash-map-ref by-key (car e) #f))))
               (if (and t1 (not (hash-map-ref seen (car e) #f)))
-                (loop (cdr es) (hash-map-assoc seen (car e) #t) (cons (cons t1 (%ug-size t1 (cadr e) (caddr e) columns)) acc))
+                (let ((size (%ug-size t1 (list-ref e 3) (list-ref e 4) columns)))
+                  (loop (cdr es)
+                        (hash-map-assoc seen (car e) #t)
+                        (cons (list t1 (%ug-whole (list-ref e 1)) (%ug-whole (list-ref e 2)) (car size) (cadr size)) acc)))
                 (loop (cdr es) seen acc)))))))
 
+    ;; The tiles placed: those with a place where they asked, within the
+    ;; grid and pushed down off any above them; the rest at the first free
+    ;; place, in order; then every tile raised.
+    (defun %ug-merge (layout tiles columns)
+      (let* ((wanted (%ug-wanted layout tiles columns))
+             (fixed (sort %ug-reading<
+                          (map (lambda (p) (%ug-at p (max 0 (min (%ug-px p) (- columns (%ug-pw p)))) (max 0 (%ug-py p))))
+                               (filter %ug-px wanted))))
+             (placed (foldl (lambda (acc p) (cons (%ug-drop p acc) acc)) '() fixed))
+             (placed (foldl (lambda (acc p) (cons (%ug-fit (car p) (%ug-pw p) (%ug-ph p) acc columns) acc))
+                            placed
+                            (filter (lambda (p) (not (%ug-px p))) wanted))))
+        (%ug-compact placed)))
+
     (defun %ug-layout (placed)
-      (map (lambda (p) (list (%ug-key (ui:prop (car p) 'key)) (cadr p) (caddr p))) placed))
+      (map (lambda (p) (cons (%ug-key (ui:prop (car p) 'key)) (cdr p))) placed))
 
     ;; Props as a flat list, without `drop`.
     (defun %ug-flat (props drop)
       (apply append (map (lambda (p) (list (car p) (cdr p))) (filter (lambda (p) (not (member (car p) drop))) props))))
 
-    ;; `tile` with its size set to w by h.
-    (defun %ug-sized (tile w h)
-      (apply ui:node 'tile (append (%ug-flat (ui:node-props tile) '(w h)) (list 'w w 'h h (ui:node-children tile)))))))
+    ;; The placement's tile, with its place and size set.
+    (defun %ug-placed-tile (p)
+      (let ((tile (car p)))
+        (apply ui:node 'tile
+               (append (%ug-flat (ui:node-props tile) '(x y w h))
+                       (list 'x (%ug-px p) 'y (%ug-py p) 'w (%ug-pw p) 'h (%ug-ph p) (ui:node-children tile))))))))

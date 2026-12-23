@@ -1,9 +1,10 @@
 # Movable layout plan
 
-Status: steps 1 to 3 written, 2026-12-22 (std/ui/grid.eta; front end
+Status: steps 1 to 3 shipped in 0.4.7 (std/ui/grid.eta; front end
 grid.tsx, gridModel.ts; docs/guide/stdlib/ui.md). Step 4 is in Maui's run
-pages and the workbench's labs, uncommitted until 0.4.7 is released;
-saving layouts to local/ is still to do.
+pages and the workbench's labs; saving layouts to local/ is still to do.
+Step 5, placing a tile anywhere rather than reordering, written 2026-12-24,
+for the next Eta release.
 
 Widgets on a page can be moved and resized with the mouse or the keyboard,
 and the others make room. Each user's layout is kept. This is a std.ui
@@ -51,7 +52,7 @@ so a small tile fills a gap left by a large one. That placement is what
 optional `'min-w` and `'min-h` stop a resize from squeezing a chart until it
 cannot be read. The tile's child fills it.
 
-**A layout** is a list of `(key w h)`, in order. `ui:grid` merges it with the
+**A layout** (until step 5) is a list of `(key w h)`, in order. `ui:grid` merges it with the
 tiles before rendering:
 - Saved tiles come in their saved order, with their saved sizes.
 - Keys the app no longer has are dropped.
@@ -122,6 +123,31 @@ Tests (vitest):
 - **"Reset layout".** Each tab has one in its header.
 - **Tests.** Every tab still renders with no saved layout, with an old one,
   and with one that names a panel that has since been removed.
+
+## 5. Placing a tile anywhere
+
+Steps 1 to 4 reorder: a layout was `(key w h)` in order, and dropping on a
+tile took that tile's place in the order. "Put Seeds under IC" could not be
+said. Now:
+
+- **A layout is `(key x y w h)`**, the column and row of the top-left cell,
+  then the size, in reading order.
+- **Push, then rise.** A tile dropped onto others pushes them down, in a
+  cascade; then every tile rises as far as it can. Dropped on the lower half
+  of a tile, it goes under that tile instead. Resizing pushes the same way.
+  No overlaps, no gaps above a tile. Eta (`%ug-merge`) and the page
+  (`gridModel.ts`) apply the same rules, so a stale, hand-edited or
+  overlapping layout still gives a whole page.
+- **Old layouts still load.** `(key w h)` entries are placed in their order
+  at the first free place, then raised, much as 0.4.7 showed them.
+- **Keyboard.** Left and right move a column; up takes the place of the
+  nearest tile above; down goes under the nearest tile below.
+- **Narrow windows** stack tiles in reading order; a move there changes the
+  order.
+- **Apps.** Maui and the workbench store whatever `on-layout` gives; their
+  saved layouts upgrade on the next move. Maui's test that sends a
+  `(key w h)` layout and reads it back expects `(key x y w h)` once it runs
+  on this Eta.
 
 ## Later, not in this plan
 

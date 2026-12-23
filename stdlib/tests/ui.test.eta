@@ -596,7 +596,7 @@
 
     (define test-grid-defaults
       (make-test
-        "ui:grid keeps the tiles' order and sizes when there is no saved layout"
+        "ui:grid places the tiles in order at their own sizes when there is no saved layout"
         (lambda ()
           (let* ((g (ui:grid 'row-height 60 'layout #f
                       (ui:tile 'key "a" 'w 8 'h 5 (ui:panel 'title "A"))
@@ -604,50 +604,72 @@
                  (wire (car (ui:render g)))
                  (p (hash-map-ref wire "p"))
                  (kids (hash-map-ref wire "c")))
-            (assert-equal '(("a" 8 5) ("b" 12 4)) (ui:grid-layout g))
+            (assert-equal '(("a" 0 0 8 5) ("b" 0 5 12 4)) (ui:grid-layout g))
             (assert-equal "grid" (hash-map-ref wire "t"))
             (assert-equal 12 (hash-map-ref p "columns"))
             (assert-equal 60 (hash-map-ref p "row-height"))
             (assert-equal #f (hash-map-ref p "layout" #f))
             (assert-equal '("r/a" "r/b") (map (lambda (k) (hash-map-ref k "id")) kids))
             (assert-equal 8 (hash-map-ref (hash-map-ref (car kids) "p") "w"))
+            (assert-equal 5 (hash-map-ref (hash-map-ref (cadr kids) "p") "y"))
             (assert-equal "panel" (hash-map-ref (car (hash-map-ref (car kids) "c")) "t"))))))
 
     (define test-grid-merge
       (make-test
-        "ui:grid merges a saved layout: its order first, new tiles last, sizes kept in bounds"
+        "ui:grid reads a 0.4.7 layout of (key w h): its order first, new tiles after, sizes kept in bounds"
         (lambda ()
           (let ((tiles (list (ui:tile 'key "a" 'w 6 'min-w 4 'min-h 2)
                              (ui:tile 'key "b" 'w 6)
                              (ui:tile 'key "c" 'w 3 'h 2))))
-            (assert-equal '(("b" 3 2) ("a" 12 2) ("c" 3 2))
+            (assert-equal '(("b" 0 0 3 2) ("c" 3 0 3 2) ("a" 0 2 12 2))
                           (ui:grid-layout (ui:grid 'layout '(("b" 3 2) ("gone" 4 4) ("a" 20 0)) tiles)))
-            (assert-equal '(("a" 4 3) ("b" 1 1) ("c" 3 2))
+            (assert-equal '(("a" 0 0 4 3) ("b" 4 0 1 1) ("c" 5 0 3 2))
                           (ui:grid-layout (ui:grid 'layout '(("a" 1 3) ("b" 0.4 -2)) tiles)))
-            (assert-equal '(("a" 6 4) ("b" 6 4) ("c" 3 2)) (ui:grid-layout (ui:grid 'layout '() tiles)))
-            (assert-equal '(("a" 5 4) ("b" 5 4) ("c" 3 2)) (ui:grid-layout (ui:grid 'columns 5 tiles)))))))
+            (assert-equal '(("a" 0 0 6 4) ("b" 6 0 6 4) ("c" 0 4 3 2)) (ui:grid-layout (ui:grid 'layout '() tiles)))
+            (assert-equal '(("a" 0 0 5 4) ("b" 0 4 5 4) ("c" 0 8 3 2)) (ui:grid-layout (ui:grid 'columns 5 tiles)))))))
+
+    (define test-grid-places
+      (make-test
+        "ui:grid keeps tiles where a layout puts them: one under another, overlaps pushed down, gaps closed"
+        (lambda ()
+          (let ((tiles (list (ui:tile 'key "a" 'w 6 'min-h 2) (ui:tile 'key "b" 'w 6) (ui:tile 'key "c" 'w 3 'h 2))))
+            ;; a under c, b beside them: kept, in reading order.
+            (assert-equal '(("c" 0 0 3 2) ("b" 6 0 6 4) ("a" 0 2 6 4))
+                          (ui:grid-layout (ui:grid 'layout '(("c" 0 0 3 2) ("a" 0 2 6 4) ("b" 6 0 6 4)) tiles)))
+            ;; b overlaps a, so it goes below it; c rises until b stops it.
+            (assert-equal '(("a" 0 0 6 4) ("b" 2 4 6 2) ("c" 0 6 3 2))
+                          (ui:grid-layout (ui:grid 'layout '(("a" 0 0 6 4) ("b" 2 1 6 2) ("c" 0 10 3 2)) tiles)))
+            ;; Too far right: kept within the grid. c, not named, takes the
+            ;; first free place, top left, and a rises to just under it.
+            (assert-equal '(("c" 0 0 3 2) ("b" 6 0 6 4) ("a" 0 2 6 4))
+                          (ui:grid-layout (ui:grid 'layout '(("b" 10 0 6 4) ("a" 0 3 6 4)) tiles)))
+            ;; A tile's own 'x and 'y place it when no layout does.
+            (assert-equal '(("b" 0 0 6 4) ("a" 6 0 6 4))
+                          (ui:grid-layout (ui:grid (ui:tile 'key "a" 'x 6 'y 0 'w 6) (ui:tile 'key "b" 'w 6))))))))
 
     (define test-grid-layout-forms
       (make-test
         "ui:grid reads layouts as vectors or lists, with symbol keys; it skips duplicates and bad entries"
         (lambda ()
           (let ((tiles (list (ui:tile 'key 'a) (ui:tile 'key "b") (ui:tile 'key 7))))
-            (assert-equal '(("7" 2 2) ("b" 3 3) ("a" 12 4))
+            (assert-equal '(("7" 0 0 2 2) ("b" 4 0 3 3) ("a" 0 3 12 4))
                           (ui:grid-layout
-                            (ui:grid 'layout (vector (vector 7 2.0 2) (list 'b 3 3) (vector "b" 9 9) (vector "a" "wide" 1) 42 (list "a" 1))
+                            (ui:grid 'layout (vector (vector 7 2.0 2) (list 'b 4.0 0 3 3) (vector "b" 9 9) (vector "a" "wide" 1) 42 (list "a" 1))
                               tiles)))))))
 
     (define test-grid-on-layout
       (make-test
-        "ui:grid's on-layout gets the page's layout merged with the tiles, as (key w h) lists"
+        "ui:grid's on-layout gets the page's layout merged with the tiles, as (key x y w h) lists"
         (lambda ()
           (let* ((got (vector 'nothing))
                  (g (ui:grid 'on-layout (lambda (l) (vector-set! got 0 l))
                       (ui:tile 'key "a" 'w 6) (ui:tile 'key "b" 'w 6) (ui:tile 'key "c" 'w 6)))
                  (h (handler-of g "on-layout")))
             (h (hash-map "layout" (vector (vector "c" 4.0 3) (vector "a" 8 2))))
-            (assert-equal '(("c" 4 3) ("a" 8 2) ("b" 6 4)) (vector-ref got 0))
-            (assert-true (exact? (cadr (car (vector-ref got 0)))))
+            (assert-equal '(("c" 0 0 4 3) ("a" 4 0 8 2) ("b" 4 2 6 4)) (vector-ref got 0))
+            (assert-true (exact? (list-ref (car (vector-ref got 0)) 3)))
+            (h (hash-map "layout" (vector (vector "a" 0 0 6 4) (vector "b" 0 4 6 4) (vector "c" 6 0 6 4))))
+            (assert-equal '(("a" 0 0 6 4) ("c" 6 0 6 4) ("b" 0 4 6 4)) (vector-ref got 0))
             (vector-set! got 0 'nothing)
             (h (hash-map "other" 1))
             (assert-equal 'nothing (vector-ref got 0))
@@ -776,6 +798,7 @@
           test-source-excerpts
           test-grid-defaults
           test-grid-merge
+          test-grid-places
           test-grid-layout-forms
           test-grid-on-layout
           test-grid-errors)))

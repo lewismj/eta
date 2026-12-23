@@ -2,21 +2,26 @@
  * ui:grid: tiles the user moves and resizes (std/ui/grid.eta).
  *
  * All of the dragging happens here. Eta hears once per finished move or
- * resize, through 'on-layout, with the new layout [[key, w, h], ...]. Until
- * Eta renders a changed layout the page keeps showing the one it sent, so a
- * dropped tile does not jump back while Eta catches up.
+ * resize, through 'on-layout, with the new layout [[key, x, y, w, h], ...].
+ * Until Eta renders a changed layout the page keeps showing the one it sent,
+ * so a dropped tile does not jump back while Eta catches up.
  *
- * - A tile is dragged by its child's title bar (.panel-head) or by its grip.
- *   While it is dragged it is see-through and follows the pointer; a
- *   placeholder shows where it will go, and the other tiles slide aside.
+ * - A tile is dragged by its child's title bar (.panel-head) or by its grip,
+ *   and goes where it is dropped: under, beside or above another tile. While
+ *   it is dragged it is see-through and follows the pointer; a placeholder
+ *   shows the cells it will take, and the other tiles move out of the way
+ *   (gridModel.ts has the rules).
  * - Its bottom-right corner resizes it, in whole columns and rows.
  * - From the keyboard: Space or Enter on the grip picks the tile up, the
- *   arrow keys move it, Shift and the arrow keys resize it, Space or Enter
- *   drops it, Escape puts it back. Each step is announced.
+ *   left and right arrows move it a column, up and down move it past the
+ *   next tile, Shift and the arrow keys resize it, Space or Enter drops it,
+ *   Escape puts it back. Each step is announced.
  * - Tiles are keyed, so moving one moves its elements: a chart keeps its
  *   zoom, an input its text.
  * - Without 'on-layout the grid is fixed: no grips and no handles.
- * - In a narrow window (below 720 px) the tiles stack in one column (CSS).
+ * - In a narrow window (below 720 px) the tiles stack in one column (CSS),
+ *   in reading order; dropping a tile on another's upper half puts it
+ *   before that tile, on its lower half after it.
  */
 
 import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js';
@@ -26,14 +31,16 @@ import type { UiNode } from './model';
 import { emitHandler, isHandler } from './model';
 import type { Item } from './gridModel';
 import {
+  cellFromPixels,
   columnWidth,
   columnsOf,
   itemsOf,
   keyOf,
   labelOf,
   layoutKey,
-  moveItem,
-  resizeItem,
+  moveTo,
+  nudge,
+  resizeTo,
   rowHeightOf,
   sameLayout,
   spanFromPixels,
@@ -46,6 +53,9 @@ const FLIP_MS = 180;
 
 const reducedMotion = () =>
   typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** The width below which theme.css stacks the tiles in one column. */
+const narrow = () => typeof matchMedia !== 'undefined' && matchMedia('(max-width: 720px)').matches;
 
 type Drag = {
   key: string;
@@ -61,8 +71,10 @@ type Drag = {
   width: number;
   height: number;
   started: boolean;
-  /** The tile the pointer last moved it past, so hovering does not swap back and forth. */
-  last: string | null;
+  /** The layout when the drag began: each step is worked out from it. */
+  base: Item[];
+  /** Where the tile was last aimed, so the layout changes only when that does. */
+  aim: string | null;
 };
 
 let gridCount = 0;
@@ -104,7 +116,7 @@ export function Grid(props: { node: UiNode; child: (n: UiNode) => JSX.Element })
     const t = tiles().get(key);
     return t ? labelOf(t) : key;
   };
-  const place = (key: string) => `position ${shown().findIndex((it) => it.key === key) + 1} of ${shown().length}`;
+  const place = (key: string) => placeIn(shown(), key);
   const size = (key: string) => {
     const it = itemOf(key);
     return it ? `${it.w} columns by ${it.h} rows` : '';
@@ -175,7 +187,8 @@ export function Grid(props: { node: UiNode; child: (n: UiNode) => JSX.Element })
       width: r.width,
       height: r.height,
       started: false,
-      last: null,
+      base: settled(),
+      aim: null,
     });
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -218,29 +231,50 @@ export function Grid(props: { node: UiNode; child: (n: UiNode) => JSX.Element })
     }
     const next = { ...d, started: true, x: ev.clientX, y: ev.clientY };
     if (d.mode === 'move') {
-      const over = tileEls().find((el) => {
-        if (el.classList.contains('lifted')) return false;
-        const r = el.getBoundingClientRect();
-        return ev.clientX >= r.left && ev.clientX < r.right && ev.clientY >= r.top && ev.clientY < r.bottom;
-      });
-      const k = over?.dataset.key ?? null;
-      if (k && k !== d.key && k !== d.last) {
-        const items = preview() ?? settled();
-        const from = items.findIndex((it) => it.key === d.key);
-        const to = items.findIndex((it) => it.key === k);
-        flip(() => setPreview(moveItem(items, from, to)));
+      const aim = narrow() ? aimByTile(ev, d) : aimByCell(ev, d);
+      if (aim && aim.id !== d.aim) {
+        next.aim = aim.id;
+        flip(() => setPreview(moveTo(d.base, d.key, aim.x, aim.y, columns())));
       }
-      next.last = k;
     } else if (gridEl) {
-      const gap = parseFloat(getComputedStyle(gridEl).columnGap) || 12;
-      const rowGap = parseFloat(getComputedStyle(gridEl).rowGap) || gap;
+      const { gap, rowGap } = gaps();
       const w = spanFromPixels(d.width + ev.clientX - d.startX, columnWidth(gridEl.clientWidth, columns(), gap), gap);
       const h = spanFromPixels(d.height + ev.clientY - d.startY, rowHeight(), rowGap);
       const items = preview() ?? settled();
       const it = items.find((x) => x.key === d.key);
-      if (it && (it.w !== w || it.h !== h)) flip(() => setPreview(resizeItem(items, d.key, w, h, columns())));
+      if (it && (it.w !== w || it.h !== h)) flip(() => setPreview(resizeTo(d.base, d.key, w, h, columns())));
     }
     setDrag(next);
+  };
+
+  const gaps = () => {
+    const cs = gridEl ? getComputedStyle(gridEl) : null;
+    const gap = parseFloat(cs?.columnGap ?? '') || 12;
+    return { gap, rowGap: parseFloat(cs?.rowGap ?? '') || gap };
+  };
+
+  /** The cell under the dragged tile's top-left corner. */
+  const aimByCell = (ev: PointerEvent, d: Drag) => {
+    if (!gridEl) return null;
+    const r = gridEl.getBoundingClientRect();
+    const { gap, rowGap } = gaps();
+    const x = cellFromPixels(ev.clientX - d.offX - r.left, columnWidth(gridEl.clientWidth, columns(), gap), gap);
+    const y = cellFromPixels(ev.clientY - d.offY - r.top, rowHeight(), rowGap);
+    return { id: `${x},${y}`, x, y };
+  };
+
+  /** One column: before the tile under the pointer, or after it when the pointer is on its lower half. */
+  const aimByTile = (ev: PointerEvent, d: Drag) => {
+    const over = tileEls().find((el) => {
+      if (el.classList.contains('lifted')) return false;
+      const r = el.getBoundingClientRect();
+      return ev.clientX >= r.left && ev.clientX < r.right && ev.clientY >= r.top && ev.clientY < r.bottom;
+    });
+    const target = over && d.base.find((it) => it.key === over.dataset.key && it.key !== d.key);
+    if (!over || !target) return null;
+    const r = over.getBoundingClientRect();
+    const after = ev.clientY >= r.top + r.height / 2;
+    return { id: `${target.key}${after ? ' after' : ' before'}`, x: target.x, y: after ? target.y + target.h : target.y };
   };
 
   const onUp = () => {
@@ -270,7 +304,10 @@ export function Grid(props: { node: UiNode; child: (n: UiNode) => JSX.Element })
     onCancel();
   };
 
-  const placeIn = (items: Item[], key: string) => `position ${items.findIndex((it) => it.key === key) + 1} of ${items.length}`;
+  const placeIn = (items: Item[], key: string) => {
+    const it = items.find((x) => x.key === key);
+    return it ? `column ${it.x + 1}, row ${it.y + 1}` : '';
+  };
   const sizeIn = (items: Item[], key: string) => {
     const it = items.find((x) => x.key === key);
     return it ? `${it.w} columns by ${it.h} rows` : '';
@@ -314,15 +351,15 @@ export function Grid(props: { node: UiNode; child: (n: UiNode) => JSX.Element })
     if (!step) return;
     ev.preventDefault();
     const items = shown();
-    const i = items.findIndex((it) => it.key === key);
+    const it = items.find((x) => x.key === key);
+    if (!it) return;
     if (ev.shiftKey) {
-      const it = items[i];
-      flip(() => setPreview(resizeItem(items, key, it.w + step[0], it.h + step[1], columns())));
+      flip(() => setPreview(resizeTo(items, key, it.w + step[0], it.h + step[1], columns())));
       setSaid(`${label(key)}: ${size(key)}.`);
     } else {
-      const to = i + (step[0] || step[1]);
-      if (to < 0 || to >= items.length) return;
-      flip(() => setPreview(moveItem(items, i, to)));
+      const next = nudge(items, key, step[0], step[1], columns());
+      if (next === items) return;
+      flip(() => setPreview(next));
       setSaid(`${label(key)}: ${place(key)}.`);
     }
     refocus(key);
@@ -332,7 +369,9 @@ export function Grid(props: { node: UiNode; child: (n: UiNode) => JSX.Element })
 
   const span = (key: string): JSX.CSSProperties => {
     const it = itemOf(key);
-    return it ? { 'grid-column': `span ${Math.min(it.w, columns())}`, 'grid-row': `span ${it.h}` } : {};
+    return it
+      ? { 'grid-column': `${it.x + 1} / span ${Math.min(it.w, columns())}`, 'grid-row': `${it.y + 1} / span ${it.h}` }
+      : {};
   };
 
   const lifted = (key: string) => {
@@ -372,6 +411,8 @@ export function Grid(props: { node: UiNode; child: (n: UiNode) => JSX.Element })
               <div
                 class={`grid-tile${lifted(key) ? ' lifted' : ''}${picked() === key ? ' picked' : ''}${drag()?.key === key && drag()?.mode === 'resize' && drag()?.started ? ' resizing' : ''}`}
                 data-key={key}
+                data-x={itemOf(key)?.x}
+                data-y={itemOf(key)?.y}
                 data-w={itemOf(key)?.w}
                 data-h={itemOf(key)?.h}
                 role="listitem"
@@ -405,8 +446,8 @@ export function Grid(props: { node: UiNode; child: (n: UiNode) => JSX.Element })
       </div>
       <Show when={editable()}>
         <span id={helpId} class="sr-only">
-          Space or Enter picks the tile up. Then the arrow keys move it, Shift and the arrow keys resize it, Space or Enter drops
-          it, and Escape puts it back.
+          Space or Enter picks the tile up. Then the left and right arrows move it a column, the up and down arrows move it past
+          the next tile, Shift and the arrow keys resize it, Space or Enter drops it, and Escape puts it back.
         </span>
         <div class="sr-only" aria-live="assertive">
           {said()}

@@ -102,6 +102,16 @@
                 "label": "Eta Light",
                 "uiTheme": "vs",
                 "path": "./themes/eta-light-color-theme.json"
+            },
+            {
+                "label": "Sumi Dark",
+                "uiTheme": "vs-dark",
+                "path": "./themes/eta-sumi-dark-color-theme.json"
+            },
+            {
+                "label": "Sumi Light",
+                "uiTheme": "vs",
+                "path": "./themes/eta-sumi-light-color-theme.json"
             }
         ],
         "views": {

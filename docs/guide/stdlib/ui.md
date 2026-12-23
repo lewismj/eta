@@ -117,8 +117,9 @@ builder is a thin wrapper over it. `ui:node?`, `ui:node-type`,
 
 ## Pages people arrange
 
-`ui:grid` lays out tiles that the user can move and resize. The others make
-room as one moves, and the app keeps the layout it is given.
+`ui:grid` lays out tiles that the user can move and resize: a tile goes
+where it is dropped, under, beside or above another. The others make room as
+one moves, and the app keeps the layout it is given.
 
 ```scheme
 (defun honesty-view (s)
@@ -134,28 +135,42 @@ The grid has `'columns` (default 12) and `'row-height` in pixels (default 80).
 A tile is `'w` columns wide (default: the whole grid) and `'h` rows high
 (default 4). `'min-w` and `'min-h` stop a resize from making it smaller, and
 `'label` names it to screen readers (default: its child's title). Each tile
-needs a `'key` of its own. Tiles are placed in order, row by row, and a
-smaller tile fills a gap left by a larger one. Tiles never overlap. The tile
-sets its content's size: a `'width` the content asks for gives way.
+needs a `'key` of its own. `'x` and `'y`, the column and row of its top-left
+cell counted from 0, place it when no saved layout does; without them it takes
+the first free place, in the order the tiles are given. Tiles never overlap,
+and each sits as high as it can: there are no gaps above a tile. The tile sets
+its content's size: a `'width` the content asks for gives way.
 
 **Moving and resizing.** A tile is dragged by its panel's title bar, or by
 the grip at its top centre. While it moves it is see-through and follows the
-pointer, a placeholder shows where it will land, and the others slide aside.
-Its bottom-right corner resizes it in whole columns and rows. Escape puts it
+pointer, a placeholder shows the cells it will take, and the others move out
+of the way. Dropped on the lower half of another tile it goes under that
+tile; on the upper half, or anywhere else that is taken, the tiles there move
+down. Then every tile rises as far as it can. Its bottom-right corner resizes
+it in whole columns and rows, pushing the tiles below down. Escape puts it
 back. From the keyboard, Space or Enter on the grip picks the tile up; then
-the arrow keys move it, Shift and the arrow keys resize it, Space or Enter
-drops it and Escape puts it back. Each step is announced to screen readers.
-In a window narrower than 720 px the tiles stack in one column.
+the left and right arrows move it a column, the up arrow puts it in the place
+of the nearest tile above (which moves down), the down arrow puts it under the
+nearest tile below, Shift and the arrow keys resize it, Space or Enter drops
+it and Escape puts it back. Each step is announced to screen readers. In a
+window narrower than 720 px the tiles stack in one column, in reading order,
+and a move there changes the order.
 
-**The layout** is a list of `(key w h)`, in order, with keys as strings.
+**The layout** is a list of `(key x y w h)` with keys as strings, in reading
+order: by row, then by column.
 `'on-layout` is called once for each finished move or resize. While the user
 drags, Eta hears nothing. The app stores the layout and passes it back as
 `'layout`. Where it is saved, if anywhere, is the app's choice. A saved
 layout always gives a whole page:
 
-- tiles it does not name come last, with their own sizes;
+- tiles it does not name take the first free place, with their own sizes;
 - keys that have no tile any more are dropped;
-- sizes are kept within the grid and each tile's minimum.
+- sizes are kept within the grid and each tile's minimum, and places within
+  the grid;
+- tiles that overlap are pushed down, and then every tile rises as far as it
+  can;
+- a layout of `(key w h)` entries, as Eta 0.4.7 saved them, is still read: its
+  tiles are placed in its order, each at the first free place.
 
 So a layout saved before a panel was added or removed still works. Setting
 the stored layout to `#f` resets the page. `(ui:grid-layout grid)` gives the

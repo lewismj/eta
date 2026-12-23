@@ -2268,7 +2268,6 @@ pre.code {
 }
 .grid {
   display: grid;
-  grid-auto-flow: row dense;
   gap: var(--gap);
 }
 .grid-tile {
@@ -2387,8 +2386,9 @@ pre.code {
   border: 0;
 }
 
-/* A narrow window: one column, in order. Moving still works; resizing would
-   mean nothing here, so its handle goes. */
+/* A narrow window: one column, in reading order (the page keeps the tiles
+   in that order). Moving still works; resizing would mean nothing here, so
+   its handle goes. */
 @media (max-width: 720px) {
   .grid {
     grid-template-columns: minmax(0, 1fr) !important;
@@ -2396,6 +2396,7 @@ pre.code {
   .grid-tile,
   .grid-placeholder {
     grid-column: 1 / -1 !important;
+    grid-row: auto !important;
   }
   .grid-resize {
     display: none;
