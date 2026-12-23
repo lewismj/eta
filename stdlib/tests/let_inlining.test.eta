@@ -49,16 +49,17 @@
     (check-equal "two live calls keep their own slots" 5050 (sum-down 100))
 
     (defun count-down (n) (let ((m (- n 1))) (if (= m 0) 'done (count-down m))))
-    (check-equal "a tail call through a let runs in constant space" 'done
-      (count-down 1000000))
+    ;; Short enough for ETA_GC_TORTURE, where each pass collects: that the
+    ;; calls become jumps is checked on the bytecode in optimization_tests.
+    (check-equal "a tail call through a let" 'done (count-down 10000))
 
     (defun around (f) (+ (let ((a 1)) (f)) 10))
     (check-equal "the code after a non-tail let still runs" 15 (around (lambda () 5)))
     (check-equal "inside if and begin" 15
       (+ (let ((a 1)) (if (= a 1) (begin 'x ((lambda () 5))) 0)) 10))
 
-    (check-equal "a loop whose body has a let" 1000000
-      (let loop ((i 0)) (let ((j (+ i 1))) (if (= j 1000000) j (loop j)))))
+    (check-equal "a loop whose body has a let" 10000
+      (let loop ((i 0)) (let ((j (+ i 1))) (if (= j 10000) j (loop j)))))
     (check-equal "letrec inside a let" '(even odd)
       (let ((n 10))
         (letrec ((ev? (lambda (k) (if (= k 0) #t (od? (- k 1)))))
