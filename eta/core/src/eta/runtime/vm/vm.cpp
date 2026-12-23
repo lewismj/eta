@@ -47,6 +47,10 @@ constexpr std::string_view kNonLocalTransferSentinel = "__eta.non_local_transfer
                                 std::string(kNonLocalTransferSentinel)}};
 }
 
+[[nodiscard]] RuntimeError make_interrupted_error() {
+    return RuntimeError{VMError{RuntimeErrorCode::UserError, "Execution interrupted"}};
+}
+
 [[nodiscard]] RuntimeError make_stack_underflow_error(OpCode op) {
     return RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction,
                                 std::string("stack underflow in ") + to_string(op)}};
@@ -573,7 +577,7 @@ std::expected<LispVal, RuntimeError> VM::call_value(LispVal proc, std::vector<Li
     return result;
 }
 
-void VM::charge_reductions(std::uint64_t units) noexcept {
+void VM::account_reductions(std::uint64_t units) noexcept {
     if (units == 0) return;
 
     constexpr std::uint64_t max_reductions = std::numeric_limits<std::uint64_t>::max();
@@ -586,6 +590,11 @@ void VM::charge_reductions(std::uint64_t units) noexcept {
     if (actor_system_) {
         actor_system_->add_current_thread_reductions(units);
     }
+}
+
+void VM::charge_reductions(std::uint64_t units) noexcept {
+    if (units == 0) return;
+    account_reductions(units);
 
     if (!yielding_enabled()) return;
 
@@ -850,6 +859,25 @@ void VM::unpack_to_stack(LispVal value) {
     }
 }
 
+VM::Safepoint VM::fast_safepoint() {
+    /// Charge every instruction but this one, whose count stays until it runs.
+    if (unaccounted_reductions_ > 1) {
+        charge_reductions(unaccounted_reductions_ - 1);
+        unaccounted_reductions_ = 1;
+    }
+    if (pending_run_loop_status_.has_value()) return Safepoint::Leave;
+
+    if (prof::runtime_profiler().sampling_active()) [[unlikely]] {
+        prof::runtime_profiler().on_vm_safepoint();
+    }
+    if (interrupt_flag_.load(std::memory_order_relaxed)
+        && interrupt_flag_.exchange(false, std::memory_order_acq_rel)) {
+        return Safepoint::Interrupted;
+    }
+    if (debug_) return Safepoint::Leave;
+    return Safepoint::Proceed;
+}
+
 std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
     if (pending_run_loop_status_.has_value()) {
         const auto pending = *pending_run_loop_status_;
@@ -857,47 +885,125 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
         return pending;
     }
 
-    while (current_func_ && pc_ < current_func_->code.size()) {
-        if (pending_run_loop_status_.has_value()) {
-            const auto pending = *pending_run_loop_status_;
-            pending_run_loop_status_.reset();
-            return pending;
-        }
+    /**
+     * Verified code runs in the fast loop unless a debugger is attached;
+     * anything else in the checked loop. Each loop hands over when the
+     * current function stops suiting it, after a call or return.
+     */
+    for (;;) {
+        const bool fast = current_func_ && current_func_->verified && !debug_;
+        auto ran = fast ? run_loop_impl<false>() : run_loop_impl<true>();
+        flush_unaccounted_reductions();
+        if (!ran) return std::unexpected(std::move(ran.error()));
+        if (ran->has_value()) return **ran;
+    }
+}
 
-        if (prof::runtime_profiler().sampling_active()) [[unlikely]] {
-            prof::runtime_profiler().on_vm_safepoint();
-        }
+/**
+ * In the fast loop, what the checked loop does before every instruction is
+ * done before calls, returns and backward jumps (every loop passes one).
+ * Unless the safepoint says carry on, the instruction is put back to run
+ * when the loop resumes; Leave either yields the pending status or hands
+ * over to the checked loop for the debugger.
+ */
+#define ETA_FAST_SAFEPOINT()                                                   \
+    if constexpr (!Checked) {                                                  \
+        const Safepoint safepoint_ = fast_safepoint();                         \
+        if (safepoint_ != Safepoint::Proceed) [[unlikely]] {                   \
+            --pc_;                                                             \
+            unaccounted_reductions_ = 0;                                       \
+            if (safepoint_ == Safepoint::Interrupted)                          \
+                return std::unexpected(make_interrupted_error());             \
+            if (pending_run_loop_status_.has_value()) {                        \
+                const auto pending_ = *pending_run_loop_status_;               \
+                pending_run_loop_status_.reset();                              \
+                return std::optional<ExecuteSliceStatus>{pending_};            \
+            }                                                                  \
+            return std::optional<ExecuteSliceStatus>{};                        \
+        }                                                                      \
+    }
 
-        if (heap_.pending_finalizer_count() != 0u) {
-            process_pending_finalizers();
-        }
+template <bool Checked>
+std::expected<std::optional<VM::ExecuteSliceStatus>, RuntimeError> VM::run_loop_impl() {
+    using Outcome = std::optional<ExecuteSliceStatus>;
 
-        /**
-         * Debug hook and cooperative interrupt check.
-         * Both share the same fast-path branch to avoid extra hot-loop work.
-         */
-        if (debug_ || interrupt_flag_.load(std::memory_order_relaxed)) {
-            if (interrupt_flag_.exchange(false, std::memory_order_acq_rel)) {
-                return std::unexpected(RuntimeError{
-                    VMError{RuntimeErrorCode::UserError, "Execution interrupted"}
-                });
+    /// Fast loop: the function whose code `fast_code` points into.
+    [[maybe_unused]] const BytecodeFunction* fast_func = nullptr;
+    [[maybe_unused]] const Instruction* fast_code = nullptr;
+
+    for (;;) {
+        const Instruction* instr_ptr = nullptr;
+        if constexpr (Checked) {
+            if (!current_func_ || pc_ >= current_func_->code.size()) break;
+            if (pending_run_loop_status_.has_value()) {
+                const auto pending = *pending_run_loop_status_;
+                pending_run_loop_status_.reset();
+                return Outcome{pending};
             }
-            if (debug_) {
-                const auto sp = current_func_->span_at(pc_);
-                debug_->check_and_wait(sp, frames_.size());
+            if (!debug_ && current_func_->verified) return Outcome{};
+
+            if (prof::runtime_profiler().sampling_active()) [[unlikely]] {
+                prof::runtime_profiler().on_vm_safepoint();
             }
+
+            if (heap_.has_pending_finalizers()) [[unlikely]] {
+                process_pending_finalizers();
+            }
+
+            /**
+             * Debug hook and cooperative interrupt check.
+             * Both share the same fast-path branch to avoid extra hot-loop work.
+             */
+            if (debug_ || interrupt_flag_.load(std::memory_order_relaxed)) {
+                if (interrupt_flag_.exchange(false, std::memory_order_acq_rel)) {
+                    return std::unexpected(make_interrupted_error());
+                }
+                if (debug_) {
+                    const auto sp = current_func_->span_at(pc_);
+                    debug_->check_and_wait(sp, frames_.size());
+                }
+            }
+            instr_ptr = &current_func_->code[pc_++];
+        } else {
+            /**
+             * The verifier guarantees every path ends in a return, tail call
+             * or throw, so pc_ needs no bound; only a change of function is
+             * noticed here.
+             */
+            if (current_func_ != fast_func) [[unlikely]] {
+                if (!current_func_) break;
+                if (debug_ || !current_func_->verified) return Outcome{};
+                fast_func = current_func_;
+                fast_code = fast_func->code.data();
+            }
+            if (pending_run_loop_status_.has_value()) [[unlikely]] {
+                const auto pending = *pending_run_loop_status_;
+                pending_run_loop_status_.reset();
+                return Outcome{pending};
+            }
+            /// A lock-free load: finalizers still run at the first instruction after a collection.
+            if (heap_.has_pending_finalizers()) [[unlikely]] {
+                process_pending_finalizers();
+            }
+            instr_ptr = &fast_code[pc_++];
         }
-        const auto& instr = current_func_->code[pc_++];
-        const OpCode dispatched_op = instr.opcode;
+        const auto& instr = *instr_ptr;
+        [[maybe_unused]] const OpCode dispatched_op = instr.opcode;
 #ifdef ETA_BENCH_COUNTERS
         ++instructions_executed_;
 #endif
-        /// Operands must come from this frame: never pop below fp_ into the caller's.
-        if (stack_.size() < static_cast<std::size_t>(fp_) + stack_operands(instr)) [[unlikely]]
-            return std::unexpected(make_stack_underflow_error(dispatched_op));
-        charge_reductions();
-        const auto instr_span = current_func_ ? current_func_->span_at(pc_ > 0 ? pc_ - 1 : 0)
-                                              : reader::lexer::Span{};
+        if constexpr (Checked) {
+            /// Operands must come from this frame: never pop below fp_ into the caller's.
+            if (stack_.size() < static_cast<std::size_t>(fp_) + stack_operands(instr)) [[unlikely]]
+                return std::unexpected(make_stack_underflow_error(dispatched_op));
+            charge_reductions();
+        } else {
+            ++unaccounted_reductions_;
+        }
+        /// The source span is wanted only for calls and errors: look it up then.
+        const auto instr_span = [func = current_func_, at = pc_ - 1]() noexcept {
+            return func->span_at(at);
+        };
         switch (instr.opcode) {
             case OpCode::Nop:
                 break;
@@ -908,8 +1014,10 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                  */
                 const LispVal v = pop();
                 const std::size_t slot = static_cast<std::size_t>(fp_) + instr.arg;
-                if (slot >= stack_.size()) [[unlikely]]
-                    return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction, "StoreLocal: slot out of range"}});
+                if constexpr (Checked) {
+                    if (slot >= stack_.size()) [[unlikely]]
+                        return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction, "StoreLocal: slot out of range"}});
+                }
                 stack_[slot] = v;
                 break;
             }
@@ -937,12 +1045,13 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 break;
             }
             case OpCode::CallWithValues: {
+                ETA_FAST_SAFEPOINT()
                 /// Stack: [producer, consumer] (consumer on top)
                 LispVal consumer = pop();
                 LispVal producer = pop();
 
                 /// Call producer with 0 arguments. Return to consumer afterwards.
-                auto prod_dispatch = dispatch_callee(producer, 0, /*is_tail=*/false, instr_span);
+                auto prod_dispatch = dispatch_callee(producer, 0, /*is_tail=*/false, instr_span());
                 if (!prod_dispatch) return std::unexpected(prod_dispatch.error());
 
                 if (prod_dispatch->action == DispatchAction::SetupFrame) {
@@ -957,7 +1066,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                     uint32_t old_size = static_cast<uint32_t>(stack_.size());
                     unpack_to_stack(pop());
                     uint32_t argc = static_cast<uint32_t>(stack_.size() - old_size);
-                    auto cons_dispatch = dispatch_callee(consumer, argc, false, instr_span);
+                    auto cons_dispatch = dispatch_callee(consumer, argc, false, instr_span());
                     if (!cons_dispatch) return std::unexpected(cons_dispatch.error());
                     if (cons_dispatch->action == DispatchAction::SetupFrame) {
                         setup_frame(cons_dispatch->func, cons_dispatch->closure, argc);
@@ -968,6 +1077,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 break;
             }
             case OpCode::DynamicWind: {
+                ETA_FAST_SAFEPOINT()
                 /// Stack: [before, body, after] (after on top)
                 LispVal after_thunk = pop();
                 LispVal body_thunk = pop();
@@ -977,7 +1087,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
 
                 /// Call before() with 0 arguments. Return to body() afterwards.
                 temp_roots_.push_back(before_thunk);
-                auto before_dispatch = dispatch_callee(before_thunk, 0, /*is_tail=*/false, instr_span);
+                auto before_dispatch = dispatch_callee(before_thunk, 0, /*is_tail=*/false, instr_span());
                 temp_roots_.pop_back();
                 if (!before_dispatch) return std::unexpected(before_dispatch.error());
 
@@ -987,7 +1097,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                     break;
                 } else {
                     /// before was primitive. Call body() now.
-                    auto body_dispatch = dispatch_callee(body_thunk, 0, false, instr_span);
+                    auto body_dispatch = dispatch_callee(body_thunk, 0, false, instr_span());
                     if (!body_dispatch) return std::unexpected(body_dispatch.error());
                     if (body_dispatch->action == DispatchAction::SetupFrame) {
                         setup_frame(body_dispatch->func, body_dispatch->closure, 0, FrameKind::DynamicWindAfter, after_thunk);
@@ -996,7 +1106,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                     } else {
                         /// body was primitive. Call after() now.
                         LispVal body_res = pop();
-                        auto after_dispatch = dispatch_callee(after_thunk, 0, false, instr_span);
+                        auto after_dispatch = dispatch_callee(after_thunk, 0, false, instr_span());
                         if (!after_dispatch) return std::unexpected(after_dispatch.error());
                         if (after_dispatch->action == DispatchAction::SetupFrame) {
                             setup_frame(after_dispatch->func, after_dispatch->closure, 0, FrameKind::DynamicWindCleanup, body_res);
@@ -1012,17 +1122,19 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 break;
             }
             case OpCode::LoadConst: {
-                if (instr.arg < current_func_->constants.size()) {
-                    push(current_func_->constants[instr.arg]);
-                } else {
-                    return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction, "Constant index out of bounds"}});
+                if constexpr (Checked) {
+                    if (instr.arg >= current_func_->constants.size()) [[unlikely]]
+                        return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction, "Constant index out of bounds"}});
                 }
+                push(current_func_->constants[instr.arg]);
                 break;
             }
             case OpCode::LoadLocal: {
                 const std::size_t slot = static_cast<std::size_t>(fp_) + instr.arg;
-                if (slot >= stack_.size()) [[unlikely]]
-                    return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction, "LoadLocal: slot out of range"}});
+                if constexpr (Checked) {
+                    if (slot >= stack_.size()) [[unlikely]]
+                        return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction, "LoadLocal: slot out of range"}});
+                }
                 push(stack_[slot]);
                 break;
             }
@@ -1104,11 +1216,17 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 const auto rel = static_cast<int32_t>(instr.arg);
                 const auto target_pc =
                     static_cast<int64_t>(pc_) + static_cast<int64_t>(rel);
-                if (target_pc < 0 ||
-                    target_pc >= static_cast<int64_t>(current_func_->code.size())) {
-                    return std::unexpected(RuntimeError{
-                        VMError{RuntimeErrorCode::InvalidInstruction,
-                                "Jump: target out of range"}});
+                if constexpr (Checked) {
+                    if (target_pc < 0 ||
+                        target_pc >= static_cast<int64_t>(current_func_->code.size())) {
+                        return std::unexpected(RuntimeError{
+                            VMError{RuntimeErrorCode::InvalidInstruction,
+                                    "Jump: target out of range"}});
+                    }
+                }
+                /// Every loop runs a backward jump or a call: a safepoint.
+                if (rel < 0) {
+                    ETA_FAST_SAFEPOINT()
                 }
 
                 /**
@@ -1128,20 +1246,23 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
             case OpCode::JumpIfFalse: {
                 const auto target_pc =
                     static_cast<uint64_t>(pc_) + static_cast<uint64_t>(instr.arg);
-                if (target_pc >= current_func_->code.size()) [[unlikely]]
-                    return std::unexpected(RuntimeError{VMError{
-                        RuntimeErrorCode::InvalidInstruction,
-                        "JumpIfFalse: target out of range"}});
+                if constexpr (Checked) {
+                    if (target_pc >= current_func_->code.size()) [[unlikely]]
+                        return std::unexpected(RuntimeError{VMError{
+                            RuntimeErrorCode::InvalidInstruction,
+                            "JumpIfFalse: target out of range"}});
+                }
                 LispVal v = pop();
                 if (v == False) pc_ = static_cast<uint32_t>(target_pc);
                 break;
             }
             case OpCode::Call: {
+                ETA_FAST_SAFEPOINT()
                 uint32_t argc = instr.arg;
                 LispVal callee = pop();
 
                 temp_roots_.push_back(callee);
-                auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/false, instr_span,
+                auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/false, instr_span(),
                                                    /*retry_on_block=*/true);
                 temp_roots_.pop_back();
                 if (!dispatch_res) return std::unexpected(dispatch_res.error());
@@ -1160,8 +1281,10 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 uint32_t const_idx = instr.arg >> 16;
                 uint32_t num_upvals = instr.arg & 0xFFFF;
 
-                if (const_idx >= current_func_->constants.size()) [[unlikely]]
-                    return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction, "MakeClosure: constant index out of range"}});
+                if constexpr (Checked) {
+                    if (const_idx >= current_func_->constants.size()) [[unlikely]]
+                        return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::InvalidInstruction, "MakeClosure: constant index out of range"}});
+                }
 
                 /// The constant encodes a function index (high bit set) or legacy raw pointer
                 LispVal func_val = current_func_->constants[const_idx];
@@ -1219,7 +1342,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 auto cons = get_as_or_error<ObjectKind::Cons, Cons>(v, "car: not a pair");
                 if (!cons) {
                     /// Catchable, exactly like the equivalent primitive call
-                    auto handled = do_runtime_error(cons.error(), instr_span);
+                    auto handled = do_runtime_error(cons.error(), instr_span());
                     if (!handled) return std::unexpected(handled.error());
                     break;
                 }
@@ -1233,7 +1356,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 auto res = do_binary_arithmetic(instr.opcode);
                 if (!res) {
                     /// Catchable, exactly like the equivalent primitive call
-                    auto handled = do_runtime_error(res.error(), instr_span);
+                    auto handled = do_runtime_error(res.error(), instr_span());
                     if (!handled) return std::unexpected(handled.error());
                 }
                 break;
@@ -1241,7 +1364,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
             case OpCode::NumCmp: {
                 auto res = do_numeric_compare(instr.arg);
                 if (!res) {
-                    auto handled = do_runtime_error(res.error(), instr_span);
+                    auto handled = do_runtime_error(res.error(), instr_span());
                     if (!handled) return std::unexpected(handled.error());
                 }
                 break;
@@ -1257,7 +1380,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 auto cons = get_as_or_error<ObjectKind::Cons, Cons>(v, "cdr: not a pair");
                 if (!cons) {
                     /// Catchable, exactly like the equivalent primitive call
-                    auto handled = do_runtime_error(cons.error(), instr_span);
+                    auto handled = do_runtime_error(cons.error(), instr_span());
                     if (!handled) return std::unexpected(handled.error());
                     break;
                 }
@@ -1265,11 +1388,12 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 break;
             }
             case OpCode::TailCall: {
+                ETA_FAST_SAFEPOINT()
                 uint32_t argc = instr.arg;
                 LispVal callee = pop();
 
                 temp_roots_.push_back(callee);
-                auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/true, instr_span,
+                auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/true, instr_span(),
                                                    /*retry_on_block=*/true);
                 temp_roots_.pop_back();
                 if (!dispatch_res) return std::unexpected(dispatch_res.error());
@@ -1304,6 +1428,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 break;
             }
             case OpCode::CallCC: {
+                ETA_FAST_SAFEPOINT()
                 LispVal consumer = pop();
                 temp_roots_.push_back(consumer);
                 
@@ -1316,7 +1441,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 
                 push(*cont_res);
                 
-                auto dispatch_res = dispatch_callee(consumer, 1, /*is_tail=*/false, instr_span);
+                auto dispatch_res = dispatch_callee(consumer, 1, /*is_tail=*/false, instr_span());
                 temp_roots_.pop_back();
                 if (!dispatch_res) return std::unexpected(dispatch_res.error());
 
@@ -1327,6 +1452,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
             }
             case OpCode::Apply:
             case OpCode::TailApply: {
+                ETA_FAST_SAFEPOINT()
                 /// Stack: [arg1, ..., argN, proc] where argN (last explicit arg) is a list to unpack
                 uint32_t argc = instr.arg; ///< number of explicit args on stack (including the list)
                 if (argc == 0) [[unlikely]]
@@ -1364,7 +1490,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 uint32_t final_argc = static_cast<uint32_t>(explicit_args.size());
 
                 bool is_tail = (instr.opcode == OpCode::TailApply);
-                auto dispatch_res = dispatch_callee(proc, final_argc, is_tail, instr_span);
+                auto dispatch_res = dispatch_callee(proc, final_argc, is_tail, instr_span());
                 temp_roots_.pop_back();
                 if (!dispatch_res) return std::unexpected(dispatch_res.error());
 
@@ -1400,6 +1526,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 break;
             }
             case OpCode::Return: {
+                ETA_FAST_SAFEPOINT()
                 auto res = handle_return(pop());
                 if (!res) return std::unexpected(res.error());
                 break;
@@ -1408,10 +1535,12 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                 /// arg = (tag_const_idx << 16) | pc_offset_to_handler
                 uint32_t const_idx  = instr.arg >> 16;
                 uint32_t pc_offset  = instr.arg & 0xFFFF;
-                if (static_cast<uint64_t>(pc_) + pc_offset >= current_func_->code.size()) [[unlikely]]
-                    return std::unexpected(RuntimeError{VMError{
-                        RuntimeErrorCode::InvalidInstruction,
-                        "SetupCatch: handler out of range"}});
+                if constexpr (Checked) {
+                    if (static_cast<uint64_t>(pc_) + pc_offset >= current_func_->code.size()) [[unlikely]]
+                        return std::unexpected(RuntimeError{VMError{
+                            RuntimeErrorCode::InvalidInstruction,
+                            "SetupCatch: handler out of range"}});
+                }
                 LispVal  tag        = (const_idx < current_func_->constants.size())
                                       ? current_func_->constants[const_idx]
                                       : Nil;
@@ -1459,7 +1588,7 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                     last_unify_cycle_error_ = false;
                     auto handled = do_runtime_error(RuntimeError{VMError{
                         RuntimeErrorCode::UserError,
-                        "unify: occurs-check violation (cyclic term)"}}, instr_span);
+                        "unify: occurs-check violation (cyclic term)"}}, instr_span());
                     if (!handled) return std::unexpected(handled.error());
                     break;
                 }
@@ -1537,12 +1666,16 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
                     RuntimeErrorCode::NotImplemented,
                     std::string("OpCode not implemented: ") + to_string(instr.opcode)}});
         }
-        if (take_stack_fault()) [[unlikely]]
-            return std::unexpected(make_stack_underflow_error(dispatched_op));
+        if constexpr (Checked) {
+            if (take_stack_fault()) [[unlikely]]
+                return std::unexpected(make_stack_underflow_error(dispatched_op));
+        }
     }
     pending_run_loop_status_.reset();
-    return ExecuteSliceStatus::Finished;
+    return Outcome{ExecuteSliceStatus::Finished};
 }
+
+#undef ETA_FAST_SAFEPOINT
 
 /**
  * Numeric Helpers - Using ValueVisitor from value_visit.h

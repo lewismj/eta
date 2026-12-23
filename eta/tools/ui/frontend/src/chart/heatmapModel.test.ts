@@ -47,45 +47,45 @@ describe('validateHeatmap', () => {
 
 describe('heatmapScale', () => {
   it('diverging is symmetric around zero over the data', () => {
-    const s = heatmapScale(parseHeatmap(p), 'dark');
+    const s = heatmapScale(parseHeatmap(p), 'classic-dark');
     expect(s.kind).toBe('diverging');
     expect(s.domain).toEqual([-2.9, 0, 2.9]);
   });
   it('explicit bounds override the data extent', () => {
-    const s = heatmapScale(parseHeatmap({ ...p, max: 5 }), 'dark');
+    const s = heatmapScale(parseHeatmap({ ...p, max: 5 }), 'classic-dark');
     expect(s.domain).toEqual([-5, 0, 5]);
   });
   it('sequential spans the data', () => {
-    const s = heatmapScale(parseHeatmap({ ...p, scale: 'sequential' }), 'dark');
+    const s = heatmapScale(parseHeatmap({ ...p, scale: 'sequential' }), 'classic-dark');
     expect(s.domain).toEqual([-1.5, 2.9]);
   });
   it('an explicit mid centres the diverging scale, each arm on its own side', () => {
     const w = { ...p, values: [0.0, 0.02, 0.028, 0.03, 0.1, 0.15], mid: 0.028, min: 0 };
-    const s = heatmapScale(parseHeatmap(w), 'dark');
+    const s = heatmapScale(parseHeatmap(w), 'classic-dark');
     expect(s.domain).toEqual([0, 0.028, 0.15]);
     expect(cellColor(s, 0.028)).toBe('#3a4048');
     expect(cellColor(s, 0)).toBe(cellColor(s, -1)); // full negative pole
     expect(cellColor(s, 0.15)).toBe(cellColor(s, 1)); // full positive pole
   });
   it('the legend keeps the midpoint at its centre for an uneven domain', () => {
-    const s = heatmapScale(parseHeatmap({ ...p, values: [0, 0.15], mid: 0.03 }), 'dark');
+    const s = heatmapScale(parseHeatmap({ ...p, values: [0, 0.15], mid: 0.03 }), 'classic-dark');
     expect(s.legend(5)[2]).toBe('#3a4048');
   });
   it('zero maps to the neutral midpoint', () => {
-    const s = heatmapScale(parseHeatmap(p), 'dark');
+    const s = heatmapScale(parseHeatmap(p), 'classic-dark');
     expect(cellColor(s, 0)).toBe('#3a4048');
   });
 });
 
 describe('legend and ink', () => {
   it('diverging legend labels the ends, the midpoint and each arm halfway', () => {
-    const s = heatmapScale(parseHeatmap({ ...p, scale: 'diverging', mid: 1, min: -1, max: 5 }), 'dark');
+    const s = heatmapScale(parseHeatmap({ ...p, scale: 'diverging', mid: 1, min: -1, max: 5 }), 'classic-dark');
     const t = legendTicks(s, 'num');
     expect(t.map((x) => x.at)).toEqual([0, 0.25, 0.5, 0.75, 1]);
     expect(t.map((x) => x.label)).toEqual(['−1.00', '0', '1.00', '3.00', '5.00']);
   });
   it('sequential legend labels five evenly spaced values', () => {
-    const s = heatmapScale(parseHeatmap({ ...p, scale: 'sequential', min: 0, max: 0.2 }), 'dark');
+    const s = heatmapScale(parseHeatmap({ ...p, scale: 'sequential', min: 0, max: 0.2 }), 'classic-dark');
     const t = legendTicks(s, 'pct');
     expect(t.map((x) => x.at)).toEqual([0, 0.25, 0.5, 0.75, 1]);
     expect(t.map((x) => x.label)).toEqual(['0%', '5.00%', '10.00%', '15.00%', '20.00%']);
@@ -102,7 +102,7 @@ describe('legend and ink', () => {
     expect(columnLabelStride(151)).toBe(13);
   });
   it('gradient lists every stop with a position', () => {
-    const g = legendGradient(heatmapScale(parseHeatmap(p), 'dark'), 5);
+    const g = legendGradient(heatmapScale(parseHeatmap(p), 'classic-dark'), 5);
     expect(g.startsWith('linear-gradient(90deg,')).toBe(true);
     expect(g).toContain('0%');
     expect(g).toContain('100%');

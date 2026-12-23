@@ -6,7 +6,7 @@
 
 import * as THREE from 'three/webgpu';
 import { Fn, attribute, float, mix, pow, uniform, varying, vec3 } from 'three/tsl';
-import { CATEGORICAL } from '../color';
+import { CATEGORICAL, type Theme } from '../color';
 import { FrameUniforms, rawColor, clipToRect, dataToPixel, flatMaterial } from '../gpu';
 import type { AreaMark } from '../marks';
 import { lerp } from '../scale';
@@ -72,7 +72,7 @@ export class AreaLayer {
     g.setDrawRange(0, n);
   }
 
-  refreshColors(theme: 'dark' | 'light'): void {
+  refreshColors(theme: Theme): void {
     this.uColor.value.copy(rawColor(CATEGORICAL[theme][this.slot]));
   }
 
@@ -85,7 +85,7 @@ export class AreaLayer {
     return out;
   }
 
-  update(m: AreaMark, t: number, theme: 'dark' | 'light'): void {
+  update(m: AreaMark, t: number, theme: Theme): void {
     this.slot = m.slot;
     this.uOpacity.value = m.opacity;
     this.uGradient.value = m.fill === 'gradient' ? 1 : 0;

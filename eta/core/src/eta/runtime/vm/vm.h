@@ -453,12 +453,14 @@ public:
     /**
      * @brief Total reductions charged since the last reset.
      */
-    [[nodiscard]] std::uint64_t reductions() const noexcept { return reductions_; }
+    [[nodiscard]] std::uint64_t reductions() const noexcept {
+        return reductions_ + unaccounted_reductions_;
+    }
 
     /**
      * @brief Reset the VM-local reduction counter.
      */
-    void reset_reductions() noexcept { reductions_ = 0; }
+    void reset_reductions() noexcept { reductions_ = 0; unaccounted_reductions_ = 0; }
 
     /// Garbage collections this VM has run.
     [[nodiscard]] std::size_t gc_collections() const noexcept { return gc_collections_; }
@@ -769,6 +771,44 @@ private:
     std::optional<std::chrono::steady_clock::time_point> receive_deadline_{};
 
     void charge_reductions(std::uint64_t units = 1) noexcept;
+
+    /**
+     * The fast loop counts instructions here, a plain add; the totals, the
+     * actor's atomic counter and the slice budget see them at safepoints.
+     */
+    std::uint64_t unaccounted_reductions_{0};
+
+    /// Add to the totals (this VM's and the actor's) without touching the budget.
+    void account_reductions(std::uint64_t units) noexcept;
+
+    /// Move unaccounted reductions into the totals; for leaving the run loop.
+    void flush_unaccounted_reductions() noexcept {
+        account_reductions(std::exchange(unaccounted_reductions_, 0));
+    }
+
+    enum class Safepoint : std::uint8_t {
+        Proceed,      ///< carry on with the instruction
+        Leave,        ///< a status is pending or the debugger attached: leave the fast loop
+        Interrupted,  ///< request_interrupt() was called
+    };
+
+    /**
+     * The fast loop's checks, made before calls, returns and backward jumps:
+     * charge the budget, sample for the profiler, honour an interrupt, and
+     * hand over to the checked loop when a debugger attaches.
+     */
+    Safepoint fast_safepoint();
+
+    /**
+     * The interpreter loop. Checked (true) defends against any bytecode and
+     * serves the debugger: it checks operands, slots, indices and jump
+     * targets, and polls the debugger, interrupts and the budget at every
+     * instruction. Fast (false) runs only functions the verifier passed and
+     * polls at safepoints. Each runs while the current function suits it;
+     * nullopt means hand over to the other.
+     */
+    template <bool Checked>
+    std::expected<std::optional<ExecuteSliceStatus>, RuntimeError> run_loop_impl();
 
     /**
      * Drain pending heap finalizers at VM-safe points.

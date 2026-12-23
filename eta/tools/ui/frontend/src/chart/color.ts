@@ -1,8 +1,10 @@
 /**
  * Colour scales for charts.
  *
- * Values come from the validated reference palette (dataviz skill,
- * references/palette.md):
+ * Each look has its own palette. Classic's values come from the validated
+ * reference palette (dataviz skill, references/palette.md). Sumi's are quieter,
+ * after Sanzo Wada's "A Dictionary of Color Combinations", and its ramps have
+ * Classic's OKLab lightness, step for step. In both:
  *  - categorical: eight fixed slots, assigned in order, never cycled;
  *  - sequential: one hue (blue), magnitude = distance from the surface;
  *  - diverging: blue <-> red with a neutral grey midpoint, equal steps per arm,
@@ -12,11 +14,17 @@
  */
 
 export type Rgb = [number, number, number]; // sRGB, 0..1
-export type Theme = 'dark' | 'light';
+export type Look = 'sumi' | 'classic';
+export type Mode = 'dark' | 'light';
+export type Theme = `${Look}-${Mode}`;
+
+export const isDark = (theme: Theme): boolean => theme.endsWith('dark');
 
 export const CATEGORICAL: Record<Theme, string[]> = {
-  dark: ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9', '#e66767'],
-  light: ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948'],
+  'sumi-dark': ['#6a93c5', '#cf7646', '#72a88d', '#e7a244', '#bc6d75', '#78ad56', '#a49ac7', '#da8671'],
+  'sumi-light': ['#4d7297', '#b2522d', '#5a9d87', '#ca8332', '#b87072', '#396630', '#5c4c7d', '#a23626'],
+  'classic-dark': ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9', '#e66767'],
+  'classic-light': ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948'],
 };
 
 /** Sequential blue ramp, lightest (100) to darkest (700). */
@@ -28,6 +36,23 @@ const BLUE_RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f
  */
 const RED_RAMP = ['#fbd5d3', '#f3ada9', '#e78380', '#da5356', '#b43a3f', '#8c282c', '#64181c'];
 
+/** Sumi's blue and red ramps, 100 to 700: a slate blue and a burnt orange. */
+const SUMI_DARK = {
+  blue: ['#d9e2e1', '#b2c5cc', '#8aa9b9', '#628da6', '#4a7187', '#365567', '#233b47'],
+  red: ['#f5dac4', '#e5b798', '#d4926d', '#c36c3e', '#a15228', '#7c3c19', '#58280c'],
+};
+const SUMI_LIGHT = {
+  blue: ['#d8e2df', '#afc6ce', '#85aabd', '#5b8ead', '#44718d', '#31556c', '#203b4d'],
+  red: ['#f9d9c0', '#ebb493', '#dc8e67', '#cc6536', '#a84b21', '#833615', '#5d230a'],
+};
+
+const RAMPS: Record<Theme, { blue: string[]; red: string[]; mid: string }> = {
+  'sumi-dark': { ...SUMI_DARK, mid: '#373b37' },
+  'sumi-light': { ...SUMI_LIGHT, mid: '#ede8d9' },
+  'classic-dark': { blue: BLUE_RAMP, red: RED_RAMP, mid: '#3a4048' },
+  'classic-light': { blue: BLUE_RAMP, red: RED_RAMP, mid: '#f0efec' },
+};
+
 /**
  * Diverging arms, each listed from just past the midpoint out to the pole.
  * Negative = blue, positive = red (risk up reads warm). An arm is a
@@ -35,12 +60,14 @@ const RED_RAMP = ['#fbd5d3', '#f3ada9', '#e78380', '#da5356', '#b43a3f', '#8c282
  * theme: brighter; light theme: darker), so values bunched in one part of an
  * arm stay distinguishable instead of blending into one shade.
  */
-const DIVERGING: Record<Theme, { neg: string[]; mid: string; pos: string[] }> = {
-  // Dark: steps 600 -> 200 (L 0.43 -> 0.81) from a mid of L 0.37.
-  dark: { neg: BLUE_RAMP.slice(1, 6).reverse(), mid: '#3a4048', pos: RED_RAMP.slice(1, 6).reverse() },
-  // Light: steps 200 -> 700 (L 0.81 -> 0.34) from a mid of L 0.95.
-  light: { neg: BLUE_RAMP.slice(1), mid: '#f0efec', pos: RED_RAMP.slice(1) },
-};
+function diverging(theme: Theme): { neg: string[]; mid: string; pos: string[] } {
+  const { blue, red, mid } = RAMPS[theme];
+  return isDark(theme)
+    ? // Steps 600 -> 200 (L 0.43 -> 0.81) from a mid of about L 0.35.
+      { neg: blue.slice(1, 6).reverse(), mid, pos: red.slice(1, 6).reverse() }
+    : // Steps 200 -> 700 (L 0.81 -> 0.34) from a mid of about L 0.94.
+      { neg: blue.slice(1), mid, pos: red.slice(1) };
+}
 
 export function hexToRgb(hex: string): Rgb {
   const h = hex.trim().replace('#', '');
@@ -104,11 +131,12 @@ export interface ColorScale {
 }
 
 /** Sequential: low values recede toward the surface. */
-export function sequentialScale(min: number, max: number, theme: Theme = 'dark'): ColorScale {
+export function sequentialScale(min: number, max: number, theme: Theme = 'sumi-dark'): ColorScale {
   // On dark surfaces the darkest step is "near zero"; on light, the lightest.
   // Dark: step 600 -> 200 (no darker than 600, so low values stay >= 2:1
   // against the surface). Light: step 200 -> 700.
-  const stops = theme === 'dark' ? [...BLUE_RAMP].reverse().slice(1, 6) : BLUE_RAMP.slice(1);
+  const { blue } = RAMPS[theme];
+  const stops = isDark(theme) ? blue.slice(1, 6).reverse() : blue.slice(1);
   const span = max - min || 1;
   const color = (v: number) => rampAt(stops, (v - min) / span);
   return {
@@ -124,8 +152,8 @@ export function sequentialScale(min: number, max: number, theme: Theme = 'dark')
  * distances from the midpoint on either side get equal colour steps when the
  * domain is symmetric. Pass a symmetric domain to compare magnitudes fairly.
  */
-export function divergingScale(min: number, mid: number, max: number, theme: Theme = 'dark'): ColorScale {
-  const d = DIVERGING[theme];
+export function divergingScale(min: number, mid: number, max: number, theme: Theme = 'sumi-dark'): ColorScale {
+  const d = diverging(theme);
   const negArm = [d.mid, ...d.neg];
   const posArm = [d.mid, ...d.pos];
   const color = (v: number): Rgb => {
@@ -148,22 +176,25 @@ export function divergingScale(min: number, mid: number, max: number, theme: The
 }
 
 /**
- * Heat: a multi-hue ramp (matplotlib "plasma", 0.1 to 1.0) from deep indigo
- * through magenta and orange to yellow. Perceptually uniform, with lightness
- * rising monotonically, so it still reads as magnitude in greyscale and for
- * colour-vision deficiencies. The same direction in both themes: low = dark.
- * Used where a surface should read as a heat map (3D exposure).
+ * Heat: a multi-hue ramp whose lightness rises monotonically, so it still
+ * reads as magnitude in greyscale and for colour-vision deficiencies. The same
+ * in dark and light: low = dark. Used where a surface should read as a heat map
+ * (3D exposure). Classic's is matplotlib's "plasma", 0.1 to 1.0: deep indigo
+ * through magenta and orange to yellow. Sumi's goes from slate blue through
+ * clay to straw.
  */
+const SUMI_HEAT = ['#2f4a5a', '#3f5a68', '#56686f', '#74706c', '#96735c', '#b57749', '#cc8445', '#d99b52', '#e2b76f', '#ecd59a'];
 const HEAT_RAMP = ['#41049d', '#6a00a8', '#8f0da4', '#b12a90', '#cc4778', '#e16462', '#f2844b', '#fca636', '#fcce25', '#f0f921'];
 
-export function heatScale(min: number, max: number): ColorScale {
+export function heatScale(min: number, max: number, theme: Theme = 'sumi-dark'): ColorScale {
+  const stops = theme.startsWith('sumi') ? SUMI_HEAT : HEAT_RAMP;
   const span = max - min || 1;
-  const color = (v: number) => rampAt(HEAT_RAMP, (v - min) / span);
+  const color = (v: number) => rampAt(stops, (v - min) / span);
   return {
     kind: 'sequential',
     domain: [min, max],
     color,
-    legend: (n) => Array.from({ length: n }, (_, i) => rgbToHex(rampAt(HEAT_RAMP, n === 1 ? 1 : i / (n - 1)))),
+    legend: (n) => Array.from({ length: n }, (_, i) => rgbToHex(rampAt(stops, n === 1 ? 1 : i / (n - 1)))),
   };
 }
 
@@ -178,13 +209,14 @@ export function symmetricExtent(values: ArrayLike<number>): number {
 }
 
 /** Categorical colour for series slot `i` (0-based). Never cycles past 8. */
-export function seriesColor(i: number, theme: Theme = 'dark'): string {
+export function seriesColor(i: number, theme: Theme = 'sumi-dark'): string {
   const slots = CATEGORICAL[theme];
   return slots[Math.min(Math.max(0, i), slots.length - 1)];
 }
 
-/** Current theme from the document (data-theme attribute). */
+/** Current theme from the document (data-look and data-theme attributes). */
 export function currentTheme(): Theme {
-  if (typeof document === 'undefined') return 'dark';
-  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  if (typeof document === 'undefined') return 'sumi-dark';
+  const d = document.documentElement.dataset;
+  return `${d.look === 'classic' ? 'classic' : 'sumi'}-${d.theme === 'light' ? 'light' : 'dark'}`;
 }

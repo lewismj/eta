@@ -1,0 +1,168 @@
+/*
+ * Sumi (ink): the default theme, laid over theme.css.
+ *
+ * Quiet surfaces told apart by their colour, not by lines; one orange, for
+ * what a page is for. The colours are after Sanzo Wada's "A Dictionary of
+ * Color Combinations", not exact. Chart data colours are in chart/color.ts;
+ * the --series-* tokens repeat them and must match (color.test.ts checks).
+ */
+:root[data-look='sumi'] {
+  --page: #191b19;
+  --surface-1: #222522;
+  --surface-chart: #222522;
+  --surface-raised: #2b2f2b;
+  --border: #323632;
+  --border-strong: #4a4f49;
+  --text-primary: #ece5d6;
+  --text-secondary: #b9b3a5;
+  --text-muted: #979184;
+  /* The page's one strong colour, and the ink on it */
+  --signal: #de7a45;
+  --signal-ink: #191b19;
+  /* A dial's first tick and its last */
+  --tick-low: #8a5236;
+  --tick-high: #f2955f;
+  --accent: #7fa6bf;
+  --accent-ink: #191b19;
+  --accent-soft: rgba(127, 166, 191, 0.16);
+  --highlight: var(--signal);
+  --good: #9db07a;
+  --warning: #d9a94e;
+  --serious: #de7a45;
+  --critical: #d98590;
+  --progress: #9db07a;
+  --dag-pos: #d98a78;
+  --dag-neg: #7fa6bf;
+  --dag-outcome: var(--signal);
+  --code-bg: #1e211e;
+  --grid: #252824;
+  --axis: #3c403b;
+  --series-1: #6a93c5;
+  --series-2: #cf7646;
+  --series-3: #72a88d;
+  --series-4: #e7a244;
+  --series-5: #bc6d75;
+  --series-6: #78ad56;
+  --series-7: #a49ac7;
+  --series-8: #da8671;
+  --radius-s: 2px;
+  --radius-m: 3px;
+  --radius-l: 3px;
+}
+:root[data-look='sumi'][data-theme='light'] {
+  --page: #e6dfd0;
+  --surface-1: #f3eee2;
+  --surface-chart: #f3eee2;
+  --surface-raised: #fbf8f0;
+  --border: #ddd4c2;
+  --border-strong: #c6bba5;
+  --text-primary: #2a2826;
+  --text-secondary: #57524a;
+  --text-muted: #6b655a;
+  --signal: #b5481c;
+  --signal-ink: #fbf8f0;
+  --tick-low: #dba88b;
+  --tick-high: #a83c10;
+  --accent: #2f5f7f;
+  --accent-ink: #fbf8f0;
+  --accent-soft: rgba(47, 95, 127, 0.13);
+  --good: #5f6f3f;
+  --warning: #8a5f12;
+  --serious: #b5481c;
+  --critical: #a8404f;
+  --progress: #5f6f3f;
+  --dag-pos: #a83c34;
+  --dag-neg: #2f5f7f;
+  --code-bg: #ece6d8;
+  --grid: #e8e2d4;
+  --axis: #b9ae98;
+  --series-1: #4d7297;
+  --series-2: #b2522d;
+  --series-3: #5a9d87;
+  --series-4: #ca8332;
+  --series-5: #b87072;
+  --series-6: #396630;
+  --series-7: #5c4c7d;
+  --series-8: #a23626;
+}
+
+/* :where adds no weight, so each rule here is as strong as the one of
+   theme.css it changes, and hover and focus rules there still win. */
+:where(:root[data-look='sumi']) {
+  /* --------------------------------------------------------------- surfaces */
+  .panel,
+  .plot,
+  .table-card,
+  .file-picker,
+  .card {
+    border-color: transparent;
+  }
+  .card.clickable:hover {
+    border-color: var(--border-strong);
+  }
+  .status-dot.live {
+    box-shadow: none;
+  }
+
+  /* One kind of title. */
+  .panel-title,
+  .plot-title {
+    font-size: var(--fs-m);
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text-primary);
+  }
+  .card.clickable .panel-title {
+    font-size: var(--fs-l);
+  }
+  /* A table's text starts where its title does. */
+  .table-card th:first-child .th-sort,
+  .table-card td:first-child {
+    padding-left: 16px;
+  }
+  .stat-value {
+    font-size: 24px;
+    font-weight: 400;
+  }
+  .row:has(> .stat) {
+    gap: 32px;
+  }
+
+  /* There when wanted (theme.css brings the grip back on hover and focus). */
+  .grid-grip {
+    opacity: 0;
+  }
+  .info-button {
+    opacity: 0.4;
+  }
+  /* In a chart's corner, whatever the legend beside it takes. */
+  .plot-head {
+    position: relative;
+    padding-right: 32px;
+  }
+  .plot-head .info-button {
+    position: absolute;
+    top: -3px;
+    right: 0;
+  }
+  .table-card .plot-head {
+    padding-right: 48px;
+  }
+  .table-card .plot-head .info-button {
+    right: 16px;
+  }
+  .panel:hover > .panel-head .info-button,
+  .plot:hover > .plot-head .info-button,
+  .table-card:hover > .plot-head .info-button,
+  .info-button.open,
+  .info-button:focus-visible {
+    opacity: 1;
+  }
+
+  /* A variable's name in capitals, closer set: a long word stays in its box. */
+  .dag-label {
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+}

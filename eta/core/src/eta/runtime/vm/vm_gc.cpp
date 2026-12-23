@@ -143,7 +143,7 @@ void VM::collect_garbage_and_drain_finalizers_for_test() {
 
 void VM::process_pending_finalizers(const std::size_t budget) {
     if (processing_finalizers_ || budget == 0) return;
-    if (heap_.pending_finalizer_count() == 0u) return;
+    if (!heap_.has_pending_finalizers()) return;
 
     processing_finalizers_ = true;
     struct FinalizerProcessingReset {

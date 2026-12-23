@@ -6,7 +6,7 @@
 
 import * as THREE from 'three/webgpu';
 import { Fn, attribute, float, length, max, mix, positionGeometry, smoothstep, uniform, uv, varying, vec3 } from 'three/tsl';
-import { CATEGORICAL } from '../color';
+import { CATEGORICAL, type Theme, isDark } from '../color';
 import {
   FrameUniforms, rawColor, InstanceBuffer, clipToRect, cssColor, dataToPixel, flatMaterial, growInstances, quadGeometry,
 } from '../gpu';
@@ -81,9 +81,9 @@ export class PointsLayer {
     this.mesh.renderOrder = 3;
   }
 
-  refreshColors(theme: 'dark' | 'light'): void {
+  refreshColors(theme: Theme): void {
     this.uColor.value.copy(rawColor(CATEGORICAL[theme][this.slot]));
-    this.uSurface.value.copy(cssColor('--surface-chart', theme === 'dark' ? '#1a1a19' : '#fcfcfb'));
+    this.uSurface.value.copy(cssColor('--surface-chart', isDark(theme) ? '#1a1a19' : '#fcfcfb'));
   }
 
   stateAt(i: number, t: number) {
@@ -97,7 +97,7 @@ export class PointsLayer {
     };
   }
 
-  update(m: PointsMark, t: number, theme: 'dark' | 'light'): void {
+  update(m: PointsMark, t: number, theme: Theme): void {
     this.slot = m.slot;
     this.uSize.value = Math.max(8, m.size ?? 10);
     const now: InstanceNow[] = [];

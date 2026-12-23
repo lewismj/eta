@@ -461,6 +461,15 @@ namespace eta::runtime::memory::heap {
         /// Number of pending finalizer pairs.
         std::size_t pending_finalizer_count() const;
 
+        /**
+         * Whether any finalizer is pending, without taking the lock: the VM
+         * asks before every instruction, so this must cost one load. The
+         * count it reads is stored under the lock whenever the queue changes.
+         */
+        bool has_pending_finalizers() const noexcept {
+            return pending_finalizer_hint_.load(std::memory_order_relaxed) != 0u;
+        }
+
         /// Snapshot pending finalizers for GC root marking.
         std::vector<PendingFinalizer> pending_finalizers_snapshot() const;
 
@@ -542,6 +551,7 @@ namespace eta::runtime::memory::heap {
         mutable std::mutex finalizer_mutex_;
         std::unordered_map<ObjectId, LispVal> finalizer_table_;
         std::deque<PendingFinalizer> pending_finalizers_;
+        std::atomic<std::size_t> pending_finalizer_hint_{0};  ///< pending_finalizers_.size(), see has_pending_finalizers()
         mutable std::mutex guardian_mutex_;
         std::unordered_map<ObjectId, std::unordered_set<ObjectId>> guardian_to_tracked_;
         std::unordered_map<ObjectId, std::unordered_set<ObjectId>> tracked_to_guardians_;

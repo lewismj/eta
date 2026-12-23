@@ -18,6 +18,7 @@
 #include "eta/runtime/nanbox.h"
 #include "eta/runtime/vm/bytecode_serializer.h"
 #include "eta/runtime/vm/verifier.h"
+#include "eta/runtime/vm/vm.h"
 #include "eta/semantics/emitter.h"
 #include "eta/session/driver.h"
 
@@ -317,6 +318,138 @@ BOOST_AUTO_TEST_CASE(the_loader_rejects_an_etac_whose_stack_goes_wrong) {
                second_diagnostics);
     BOOST_TEST(second_diagnostics.find("falling back to source") != std::string::npos,
                second_diagnostics);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+/**
+ * The fast loop: verified functions run without per-instruction checks and
+ * poll at calls, returns and backward jumps; anything else runs checked.
+ */
+BOOST_AUTO_TEST_SUITE(fast_loop_tests)
+
+namespace {
+
+using eta::runtime::vm::VM;
+
+eta::runtime::nanbox::LispVal fixnum(std::int64_t n) {
+    auto v = eta::runtime::nanbox::ops::encode<std::int64_t>(n);
+    BOOST_REQUIRE(v.has_value());
+    return *v;
+}
+
+/// Sum 1..100 with a backward jump: (let loop ((i 100) (acc 0)) (if (eqv? i 0) acc (loop (- i 1) (+ acc i))))
+BytecodeFunction summing_loop() {
+    auto func = function_of({
+        {OpCode::LoadConst, 1}, {OpCode::StoreLocal, 0},   //  0: i = 100
+        {OpCode::LoadConst, 2}, {OpCode::StoreLocal, 1},   //  2: acc = 0
+        {OpCode::LoadLocal, 0}, {OpCode::LoadConst, 2},    //  4: loop: i == 0 ?
+        {OpCode::Eq, 0},        {OpCode::JumpIfFalse, 2},  //  6
+        {OpCode::LoadLocal, 1}, {OpCode::Return, 0},       //  8: return acc
+        {OpCode::LoadLocal, 1}, {OpCode::LoadLocal, 0},    // 10: acc = acc + i
+        {OpCode::Add, 0},       {OpCode::StoreLocal, 1},   // 12
+        {OpCode::LoadLocal, 0}, {OpCode::LoadConst, 3},    // 14: i = i - 1
+        {OpCode::Sub, 0},       {OpCode::StoreLocal, 0},   // 16
+        {OpCode::Jump, back(-15)},                         // 18: to 4
+    }, 2);
+    func.name = "summing_loop";
+    func.constants.push_back(fixnum(100));
+    func.constants.push_back(fixnum(0));
+    func.constants.push_back(fixnum(1));
+    return func;
+}
+
+std::string message_of(const eta::runtime::error::RuntimeError& err) {
+    if (const auto* vm_err = std::get_if<eta::runtime::error::VMError>(&err)) return vm_err->message;
+    return "(not a VM error)";
+}
+
+struct VmFixture {
+    eta::runtime::memory::heap::Heap heap{1024 * 1024};
+    eta::runtime::memory::intern::InternTable intern_table;
+    VM vm{heap, intern_table};
+};
+
+} // namespace
+
+BOOST_FIXTURE_TEST_CASE(verified_and_unverified_code_agree_on_result_and_reductions, VmFixture) {
+    auto checked = summing_loop();
+    auto fast = summing_loop();
+    BOOST_REQUIRE(eta::runtime::vm::verify_standalone(fast, std::nullopt).has_value());
+    BOOST_REQUIRE(fast.verified);
+    BOOST_REQUIRE(!checked.verified);
+
+    auto slow_result = vm.execute(checked);
+    BOOST_REQUIRE(slow_result.has_value());
+    const auto slow_reductions = vm.reductions();
+    vm.reset_reductions();
+
+    auto fast_result = vm.execute(fast);
+    BOOST_REQUIRE(fast_result.has_value());
+    BOOST_TEST(*fast_result == fixnum(5050));
+    BOOST_TEST(*fast_result == *slow_result);
+    /// One per instruction in both loops; the fast one adds them up at safepoints and on leaving.
+    BOOST_TEST(vm.reductions() == slow_reductions);
+}
+
+BOOST_FIXTURE_TEST_CASE(a_verified_loop_yields_at_backward_jumps_and_resumes, VmFixture) {
+    auto func = summing_loop();
+    BOOST_REQUIRE(eta::runtime::vm::verify_standalone(func, std::nullopt).has_value());
+
+    VM::ExecuteSliceOptions options;
+    options.enable_yield = true;
+    options.reduction_budget = 10;
+
+    int slices = 0;
+    for (;;) {
+        auto slice = vm.execute_with_status(func, options);
+        BOOST_REQUIRE_MESSAGE(slice.has_value(), message_of(slice.error()));
+        ++slices;
+        if (slice->status == VM::ExecuteSliceStatus::Finished) {
+            BOOST_TEST(slice->value == fixnum(5050));
+            break;
+        }
+        BOOST_REQUIRE(slice->status == VM::ExecuteSliceStatus::BudgetExhausted);
+        BOOST_REQUIRE(slices < 10000);
+    }
+    /// About 1500 instructions at 10 a slice, give or take a loop body.
+    BOOST_TEST(slices > 50);
+}
+
+BOOST_FIXTURE_TEST_CASE(an_interrupt_stops_a_verified_loop, VmFixture) {
+    /// Loops for ever: a jump back to the entry.
+    auto func = function_of({{OpCode::Jump, back(-1)}});
+    BOOST_REQUIRE(eta::runtime::vm::verify_standalone(func, std::nullopt).has_value());
+
+    vm.request_interrupt();
+    /// A budget, so a missed interrupt shows as a yield rather than a hang.
+    VM::ExecuteSliceOptions options;
+    options.enable_yield = true;
+    options.reduction_budget = 1000;
+    auto result = vm.execute_with_status(func, options);
+    BOOST_REQUIRE(!result.has_value());
+    BOOST_TEST(message_of(result.error()) == "Execution interrupted");
+}
+
+BOOST_FIXTURE_TEST_CASE(a_verified_function_hands_unverified_code_to_the_checked_loop, VmFixture) {
+    /// Pops an empty stack: only the checked loop's operand check stops it.
+    auto bad = function_of({{OpCode::Pop, 0}, {OpCode::LoadConst, 0}, {OpCode::Return, 0}}, 0);
+    bad.name = "bad";
+    vm.set_function_resolver([&](std::uint32_t index) -> const BytecodeFunction* {
+        return index == 0 ? &bad : nullptr;
+    });
+
+    BytecodeFunction main;
+    main.name = "main";
+    main.stack_size = 1;
+    main.constants.push_back(eta::runtime::vm::encode_func_index(0));
+    main.code = {{OpCode::MakeClosure, (0u << 16) | 0u}, {OpCode::Call, 0}, {OpCode::Return, 0}};
+    /// Verified with a function table in real use; marked by hand here.
+    main.verified = true;
+
+    auto result = vm.execute(main);
+    BOOST_REQUIRE(!result.has_value());
+    BOOST_TEST(message_of(result.error()) == "stack underflow in Pop");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

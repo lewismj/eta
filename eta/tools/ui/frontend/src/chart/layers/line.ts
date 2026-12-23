@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import {
   Fn, attribute, clamp, dot, float, length, max, mix, positionGeometry, select, smoothstep, uniform, varying, vec2, vec3,
 } from 'three/tsl';
-import { CATEGORICAL } from '../color';
+import { CATEGORICAL, type Theme } from '../color';
 import {
   FrameUniforms, rawColor, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, growInstances, quadGeometry,
 } from '../gpu';
@@ -79,7 +79,7 @@ export class LineLayer {
     this.mesh.renderOrder = 2;
   }
 
-  refreshColors(theme: 'dark' | 'light'): void {
+  refreshColors(theme: Theme): void {
     this.uColor.value.copy(rawColor(CATEGORICAL[theme][this.slot]));
   }
 
@@ -90,7 +90,7 @@ export class LineLayer {
     return lineVerticesAt(this.vFrom, this.vTo, t);
   }
 
-  update(m: LineMark, t: number, theme: 'dark' | 'light'): void {
+  update(m: LineMark, t: number, theme: Theme): void {
     this.slot = m.slot;
     this.uWidth.value = m.emphasis ? m.width + 1 : m.width;
     const next = interleave(m.xs, m.ys);

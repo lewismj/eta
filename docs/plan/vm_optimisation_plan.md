@@ -9,13 +9,25 @@ Status: agreed, 2026-12-22, after review. Step 5 is step 3 of
   `eta_vm_difftest` (source, -O and .etac compared), and the format 9 fixture in
   `eta/qa/test/fixtures/etac/v9/`. Baseline: geometric mean 198 ms, actor
   overhead +7.3%, noise 2-7% (one benchmark 16%).
-- Step 2 written 2026-12-22, not yet built: `runtime/vm/verifier.h`. The
+- Step 2 done 2026-12-22: `runtime/vm/verifier.h`. The
   deserializer runs its structural part; the stack-depth analysis runs wherever
   code enters a VM (CompilationSession, EtacLoader, actor spawn), and marks
   functions `verified`. It found that `(begin)` emitted no value (an empty
   `when`/`unless` arm took a stray value from the frame); the emitter now
   pushes Nil. The run loop keeps its global bound check: an actor's globals
   grow while it runs.
+- Step 3 written 2026-12-22, not yet built: `run_loop_impl<Checked>`. The
+  checked loop is the old loop (unverified code, and everything while a
+  debugger is attached). The fast loop runs verified code: no operand, slot,
+  constant or jump-target checks, no `pc_` bound, the source span looked up
+  only for calls and errors, and reductions counted in a plain counter. Budget,
+  actor accounting, profiler, interrupt and debugger checks happen at
+  safepoints (calls, returns, backward jumps). Finalizers: the heap keeps a
+  lock-free pending count, read before every instruction in both loops, so
+  finalizers still run at the first instruction after a collection. Reductions
+  are still one per instruction, so counts match the checked loop exactly;
+  charging per call and backward jump instead is not tried yet. Primitives do
+  not yet charge in proportion to their work (as before).
 
 ## Rules
 - Correctness is absolute: results, output, errors and error messages are the same with and without each change.

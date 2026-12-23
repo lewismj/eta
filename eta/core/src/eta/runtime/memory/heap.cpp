@@ -170,6 +170,7 @@ namespace eta::runtime::memory::heap {
             .obj = obj,
             .proc = proc,
         });
+        pending_finalizer_hint_.store(pending_finalizers_.size(), std::memory_order_relaxed);
     }
 
     std::optional<Heap::PendingFinalizer> Heap::dequeue_pending_finalizer() {
@@ -177,6 +178,7 @@ namespace eta::runtime::memory::heap {
         if (pending_finalizers_.empty()) return std::nullopt;
         auto next = pending_finalizers_.front();
         pending_finalizers_.pop_front();
+        pending_finalizer_hint_.store(pending_finalizers_.size(), std::memory_order_relaxed);
         return next;
     }
 
@@ -284,6 +286,7 @@ namespace eta::runtime::memory::heap {
                            && static_cast<ObjectId>(ops::payload(pending.obj)) == id;
                 }),
             pending_finalizers_.end());
+        pending_finalizer_hint_.store(pending_finalizers_.size(), std::memory_order_relaxed);
     }
 
     void Heap::erase_guardian_tracking_for_object_unsafe(const ObjectId id) {

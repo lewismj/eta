@@ -15,7 +15,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import type { UiNode } from '../model';
 import { formatNumber } from '../format';
-import { heatScale, sequentialScale } from './color';
+import { heatScale, isDark, sequentialScale } from './color';
 import { theme } from '../theme';
 import { easeInOutCubic, ticks } from './scale';
 import { disposeRenderer, forceWebGL, reducedMotion } from './engine';
@@ -82,7 +82,8 @@ export function Surface(props: { node: UiNode }) {
     new THREE.LineBasicNodeMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false }),
   );
   scene.add(mesh, gridLines, frame3d, stems);
-  scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x1a1a19, 1.6));
+  const sky = new THREE.HemisphereLight(0xdfe8ff, 0x1a1a19, 1.6);
+  scene.add(sky);
   const sun = new THREE.DirectionalLight(0xffffff, 1.9);
   sun.position.set(1.5, 3, 2);
   scene.add(sun);
@@ -204,10 +205,12 @@ export function Surface(props: { node: UiNode }) {
     const nx2 = displayResolution(s.nx), ny2 = displayResolution(s.ny);
     const z = resampleGrid(s.zs, s.nx, s.ny, nx2, ny2);
     const [lo, hi] = zRange(s.zs);
-    const scale = s.scale === 'heat' ? heatScale(lo, hi) : sequentialScale(lo, hi, theme());
+    const scale = s.scale === 'heat' ? heatScale(lo, hi, theme()) : sequentialScale(lo, hi, theme());
+    // Sumi's colours are warm: a blue sky would grey them.
+    sky.color.set(theme().startsWith('sumi') ? 0xf3eee2 : 0xdfe8ff);
     // The heat ramp is bright: black lines outline it; one-hue surfaces keep theme ink.
     const lines = gridLines.material as THREE.LineBasicNodeMaterial;
-    lines.color.set(s.scale === 'heat' ? 0x000000 : theme() === 'dark' ? 0xffffff : 0x1b1b1b);
+    lines.color.set(s.scale === 'heat' ? 0x000000 : isDark(theme()) ? 0xffffff : 0x1b1b1b);
     lines.opacity = s.scale === 'heat' ? 0.38 : 0.16;
     const colors = new Float32Array(nx2 * ny2 * 3);
     const c = new THREE.Color();
@@ -298,7 +301,7 @@ export function Surface(props: { node: UiNode }) {
       if (p.visible) out.push({ x: p.x, y: p.y, label: m.label, selected: m.selected });
     }
     setLinePositions(stems, pts);
-    (stems.material as THREE.LineBasicNodeMaterial).color.set(theme() === 'dark' ? 0xffffff : 0x1b1b1b);
+    (stems.material as THREE.LineBasicNodeMaterial).color.set(isDark(theme()) ? 0xffffff : 0x1b1b1b);
     // Selected last, so it is drawn on top.
     setMarkers(out.sort((p, q) => Number(p.selected) - Number(q.selected)));
   };

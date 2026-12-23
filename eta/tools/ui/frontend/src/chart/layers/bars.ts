@@ -9,7 +9,7 @@ import * as THREE from 'three/webgpu';
 import {
   Fn, abs, attribute, float, length, max, min, mix, positionGeometry, select, smoothstep, uniform, varying, vec2, vec3,
 } from 'three/tsl';
-import { CATEGORICAL } from '../color';
+import { CATEGORICAL, type Theme } from '../color';
 import {
   FrameUniforms, rawColor, InstanceBuffer, clipToRect, dataToPixel, flatMaterial, growInstances, quadGeometry,
 } from '../gpu';
@@ -99,7 +99,7 @@ export class BarsLayer {
     this.mesh.renderOrder = 1;
   }
 
-  refreshColors(theme: 'dark' | 'light'): void {
+  refreshColors(theme: Theme): void {
     this.uColor.value.copy(rawColor(CATEGORICAL[theme][this.slot]));
   }
 
@@ -119,7 +119,7 @@ export class BarsLayer {
     return out;
   }
 
-  update(m: BarsMark, t: number, theme: 'dark' | 'light'): void {
+  update(m: BarsMark, t: number, theme: Theme): void {
     this.slot = m.slot;
     const plan = planBars(this.nowAt(t), m.categories, m.values, m.selected ?? null);
     const buffers = [this.center, this.span, this.alpha, this.sel, this.hover];

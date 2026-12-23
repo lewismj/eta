@@ -1,5 +1,6 @@
 import '@fontsource-variable/inter';
 import './theme.css';
+import './sumi.css';
 
 import { For, Show, createEffect } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
@@ -11,7 +12,7 @@ import type { UiNode } from './model';
 import { setSender, str } from './model';
 import { Children } from './nodes';
 import { InfoDrawer, drawerOnCode, info } from './info';
-import { applyTheme, hostControlsTheme, initTheme, initialTheme, theme, toggleTheme } from './theme';
+import { LOOKS, chooseLook, hostControls, initTheme, look, mode, toggleMode, type Look } from './theme';
 
 interface Toast {
   id: number;
@@ -46,14 +47,6 @@ function pushToast(title: string, message: string): void {
 initTheme();
 let appThemeApplied = false;
 
-function readStoredTheme(): string | null {
-  try {
-    return localStorage.getItem('eta-ui-theme');
-  } catch {
-    return null;
-  }
-}
-
 let connection: Connection | null = null;
 
 function onMessage(msg: Message): void {
@@ -64,7 +57,7 @@ function onMessage(msg: Message): void {
       // The app's own 'theme applies once, unless the host or viewer chose.
       if (!appThemeApplied) {
         appThemeApplied = true;
-        applyTheme(initialTheme(location.search, readStoredTheme(), tree.p.theme));
+        initTheme(tree.p.theme);
       }
       // Keyed by node id so unchanged nodes keep their components (and the
       // charts keep their GPU state to animate from).
@@ -140,16 +133,21 @@ function App() {
           <span class="app-title">{title()}</span>
         </Show>
         <span class="app-brand">Eta</span>
-        <Show when={!hostControlsTheme(location.search)}>
+        <Show when={!hostControls(location.search).look}>
+          <select class="theme-select" aria-label="Theme" title="Theme" onChange={(e) => chooseLook(e.currentTarget.value as Look)}>
+            <For each={LOOKS}>{(l) => <option value={l.value} selected={look() === l.value}>{l.label}</option>}</For>
+          </select>
+        </Show>
+        <Show when={!hostControls(location.search).mode}>
           <button
             type="button"
             class="theme-toggle"
-            aria-label={theme() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            title={theme() === 'dark' ? 'Light theme' : 'Dark theme'}
-            onClick={toggleTheme}
+            aria-label={mode() === 'dark' ? 'Switch to light' : 'Switch to dark'}
+            title={mode() === 'dark' ? 'Light' : 'Dark'}
+            onClick={toggleMode}
           >
             <Show
-              when={theme() === 'dark'}
+              when={mode() === 'dark'}
               fallback={
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
