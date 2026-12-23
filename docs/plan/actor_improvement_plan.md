@@ -1,18 +1,20 @@
 # Plan: actor improvements
 
-Status: draft for review, 2026-12-22. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
+Status: agreed 2026-12-23; step 1 written 2026-12-23. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
 Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 
 ## Rules
 - Each fix starts with a test that fails today, and is its own commit.
 - Changes to messages or return values go in the release notes, with the old form kept where it can be.
-- Steps 1 to 3 land before step 3 of [the VM plan](vm_optimisation_plan.md), which moves the reduction and interrupt checks.
+- Step 3 of [the VM plan](vm_optimisation_plan.md) moved the reduction and interrupt checks before this plan began, so step 6's guards for it come early.
 
 ## 1. Exited actors leave nothing behind
 - Remove an actor's record from `processes_` when it exits and its last slice has ended; join its thread in thread-per-actor mode.
 - `process-info` of an exited actor gives `#f`. Monitoring one still gives `DOWN`, with reason `noproc` instead of `error`.
 - Finished `temporary` children leave the supervisor's list.
 - Test: 100,000 short-lived actors, with the process table and memory back to their starting level.
+- Written: a pool actor's record goes when it exits between slices, or when the slice it was killed in ends; a thread's record goes when its thread is done, and the next spawn or shutdown joins the thread. `noproc` is a new exit kind, also across nodes. Tests: 100,000 pool actors and 5,000 threads leave the table at its start size and free every entry; DOWN `noproc` locally and from another node; a temporary child leaves the list.
+- Left for step 3: a child that exits before its supervisor's monitor is set up gives `noproc`, so a `transient` child that finishes at once is restarted. A spawn that monitors as it starts would close this.
 
 ## 2. Failures say why
 - An uncaught error exits with `(error "message")`, plus the location when known, in `DOWN`, `EXIT`, supervisor events and across nodes.

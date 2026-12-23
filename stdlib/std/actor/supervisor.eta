@@ -79,7 +79,8 @@
     ;;@module std.actor.supervisor
     ;; One child: `start` is a zero-argument procedure, the child's body,
     ;; run in a new actor. Options: 'restart ('permanent, 'transient,
-    ;; 'temporary), 'shutdown (ms, 'brutal-kill or 'infinity), 'type
+    ;; 'temporary: never restarted, and gone from the supervisor's list
+    ;; once it exits), 'shutdown (ms, 'brutal-kill or 'infinity), 'type
     ;; ('worker or 'supervisor), 'doc (what the child does, shown by
     ;; std.actor.view) and 'modules (metadata).
     ;;@example
@@ -482,6 +483,9 @@
         (vector-set! entry 2 #f)
         (vector-set! entry 3 #f)
         (%log! st 'exit id reason)
+        ;; A temporary child is never restarted, so it leaves the list.
+        (when (eq? (%spec-ref spec 'restart 'permanent) 'temporary)
+          (vector-set! st 0 (%remove-index children idx)))
         (if (not (%should-restart? spec reason))
           'continue
           (let ((history (%record-restart (%st-history st) (%st-window-ms st))))

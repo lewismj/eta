@@ -138,6 +138,11 @@ that monitor reference:
 ;; => (DOWN ref process #<pid ...> normal)
 ```
 
+Monitoring a process that has already gone still gives one `DOWN`, at
+once, with reason `'noproc`. Here that happens if `doomed` finishes before
+`monitor` runs. An exited process leaves nothing behind: `process-info`
+gives `#f` for it.
+
 Use `demonitor` with `#t` to remove a monitor and flush any queued stale
 notification for that reference.
 

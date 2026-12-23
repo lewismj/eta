@@ -365,6 +365,8 @@ std::expected<LispVal, RuntimeError> decode_exit_reason(
             return memory::factory::make_symbol(intern_table, "noconnection");
         case ExitKind::BadCookie:
             return memory::factory::make_symbol(intern_table, "bad-cookie");
+        case ExitKind::NoProc:
+            return memory::factory::make_symbol(intern_table, "noproc");
         case ExitKind::Custom:
             return decode_binary_payload(reason.payload, heap, intern_table);
     }

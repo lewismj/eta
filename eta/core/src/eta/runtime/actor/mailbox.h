@@ -32,6 +32,8 @@ public:
             NoConnection,
             BadCookie,
             Custom,
+            /// The target was not running when the monitor was set up.
+            NoProc,
         };
 
         Kind kind{Kind::Normal};

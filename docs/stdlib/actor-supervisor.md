@@ -30,7 +30,7 @@ Erlang-style supervisors and supervision trees built on `std.actor`.
 Child spec options:
 
 - `'restart`: `'permanent` (always restarted, the default), `'transient`
-  (restarted after an abnormal exit only), `'temporary` (never restarted).
+  (restarted after an abnormal exit only), `'temporary` (never restarted, and removed from the supervisor's list when it exits).
 - `'shutdown`: milliseconds to wait for the child to stop after exit reason
   `'shutdown` before killing it (default 5000 for workers), `'brutal-kill`,
   or `'infinity` (default for supervisors, which stop their own children

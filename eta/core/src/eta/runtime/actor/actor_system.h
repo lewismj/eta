@@ -382,6 +382,8 @@ private:
         /// Set by prepare_receive_suspend, read once when the slice ends.
         std::atomic<bool> receive_suspended{false};
         std::atomic<std::size_t> receive_seen_size{0};
+        /// Thread-per-actor: the thread finished before spawn stored it in `worker`.
+        bool thread_finished{false};
     };
 
     /// What an exited actor no longer needs: its entry, which owns the
@@ -437,6 +439,14 @@ private:
      * is slow and runs destructors of native objects.
      */
     static void retire_actor_unsafe(ActorProcess& process, std::vector<RetiredActor>& retired);
+    /**
+     * Forget an exited actor whose code has stopped for good: its record
+     * leaves processes_, so the table holds only actors that can still run.
+     * A thread-per-actor actor's thread goes to finished_threads_.
+     */
+    void forget_actor_unsafe(const std::shared_ptr<ActorProcess>& process);
+    /// Join the threads of actors that have finished (see forget_actor_unsafe).
+    void join_finished_threads();
     static void free_retired_actors(std::vector<RetiredActor>& retired);
     static bool is_normal_exit(const ExitReason& reason);
     static ExitReason normalize_down_reason(const ExitReason& reason);
@@ -459,7 +469,10 @@ private:
     [[nodiscard]] static std::size_t default_scheduler_worker_count() noexcept;
 
     mutable std::mutex mutex_{};
+    /// Actors that can still run. An actor leaves when it has exited and its code has stopped.
     std::unordered_map<types::Pid, std::shared_ptr<ActorProcess>, PidHasher> processes_{};
+    /// Threads of finished actors, joined by the next spawn or by shutdown.
+    std::vector<std::thread> finished_threads_{};
     std::unordered_map<MonitorRef, MonitorSubscription> monitor_refs_{};
     std::unordered_map<types::Pid, std::vector<RemoteMonitorSubscription>, PidHasher>
         remote_watchers_by_target_{};

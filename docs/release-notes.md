@@ -21,8 +21,16 @@
 - In a `ui:tile`, a heatmap is as high as its tile, however many rows it has.
 - A long path in `ui:text` goes on to a second line, a slider at the edge of a
   column keeps its whole knob, and controls in a full panel keep their height.
+- An actor that has exited is gone: `process-info` gives `#f` for it, and
+  monitoring it gives `DOWN` at once with reason `'noproc` (was `'error`), on
+  this node or another. A `'temporary` child leaves its supervisor's list when
+  it exits.
 
 ### Fixed
+
+- Every exited actor kept a small record until the program ended, and in
+  thread-per-actor mode its thread as well, so a program that kept starting
+  actors kept growing.
 
 - A `ui:tile` that starts with buttons, not a panel, had its grip over them, so a
   click on the one in the middle missed it. The grip is now in the corner.

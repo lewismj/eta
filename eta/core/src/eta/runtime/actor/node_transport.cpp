@@ -1179,7 +1179,7 @@ private:
                 if (!down) return;
                 if (down->watcher.node_id != local_node_id_) return;
                 if (down->target.node_id != remote_id) return;
-                if (down->reason_kind > static_cast<std::uint8_t>(RemoteDownReasonKind::Custom)) return;
+                if (down->reason_kind > static_cast<std::uint8_t>(RemoteDownReasonKind::NoProc)) return;
                 if (callbacks_.remote_down) {
                     RemoteDownSignal signal;
                     signal.watcher = down->watcher;

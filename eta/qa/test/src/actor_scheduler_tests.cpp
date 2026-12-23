@@ -129,10 +129,9 @@ BOOST_AUTO_TEST_CASE(actor_run_state_transitions_and_shadow_scheduler_metrics_ar
     });
     BOOST_REQUIRE(observed_running);
 
+    /// An exited actor has no process info.
     const bool observed_exited = wait_until([&] {
-        auto info = system.process_info(*worker_pid);
-        return info.has_value()
-            && info->run_state == ActorSystem::RunState::Exited;
+        return !system.process_info(*worker_pid).has_value();
     }, std::chrono::milliseconds(2500));
     BOOST_REQUIRE(observed_exited);
 
@@ -454,10 +453,79 @@ BOOST_AUTO_TEST_CASE(finished_actor_frees_what_its_entry_owns) {
 
         BOOST_TEST(wait_until([&] { return watch.expired(); }));
 
-        /// The small record stays: the actor is still known to have exited.
-        const auto info = system.process_info(*pid);
-        BOOST_REQUIRE(info.has_value());
-        BOOST_TEST((info->run_state == ActorSystem::RunState::Exited));
+        /// The record goes too.
+        BOOST_TEST(wait_until([&] { return system.list_processes().size() == 1u; }));
+        BOOST_TEST(!system.process_info(*pid).has_value());
+        system.shutdown();
+    }
+}
+
+/**
+ * Exited actors leave nothing behind: after many short-lived actors the
+ * process table is back to its starting size and every entry was freed. In
+ * thread-per-actor mode each thread is joined; one left unjoined would end
+ * the program when its handle is destroyed.
+ */
+BOOST_AUTO_TEST_CASE(many_short_lived_actors_leave_nothing_behind) {
+    using eta::runtime::actor::ActorSystem;
+
+    const std::vector<std::pair<ActorSystem::SchedulerMode, int>> runs{
+        {ActorSystem::SchedulerMode::Pool, 100000},
+        {ActorSystem::SchedulerMode::ThreadPerActor, 5000},
+    };
+    for (const auto& [mode, count] : runs) {
+        ActorSystem system;
+        BOOST_REQUIRE(system.register_current_thread_actor().has_value());
+        system.set_scheduler_mode(mode);
+        const auto start_size = system.list_processes().size();
+
+        auto owned = std::make_shared<int>(1);
+        std::atomic<int> ran{0};
+        for (int i = 0; i < count; ++i) {
+            auto pid = system.spawn(
+                [owned, &ran](const eta::runtime::types::Pid&) {
+                    (void)*owned;
+                    ran.fetch_add(1, std::memory_order_relaxed);
+                });
+            BOOST_REQUIRE(pid.has_value());
+        }
+
+        BOOST_TEST(wait_until(
+            [&] { return ran.load() == count && owned.use_count() == 1; },
+            std::chrono::milliseconds(60000)));
+        BOOST_TEST(wait_until(
+            [&] { return system.list_processes().size() == start_size; },
+            std::chrono::milliseconds(10000)));
+        system.shutdown();
+    }
+}
+
+/// Monitoring an actor that has gone gives DOWN at once, with reason noproc.
+BOOST_AUTO_TEST_CASE(monitor_of_exited_actor_gives_down_noproc) {
+    using eta::runtime::actor::ActorSystem;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        auto main_pid = system.register_current_thread_actor();
+        BOOST_REQUIRE(main_pid.has_value());
+        system.set_scheduler_mode(mode);
+
+        auto pid = system.spawn([](const eta::runtime::types::Pid&) {});
+        BOOST_REQUIRE(pid.has_value());
+        BOOST_REQUIRE(wait_until([&] { return !system.pid_exists(*pid); }));
+
+        auto ref = system.monitor(*main_pid, *pid);
+        BOOST_REQUIRE(ref.has_value());
+        auto down = system.receive(*main_pid, std::chrono::milliseconds(1000));
+        BOOST_REQUIRE(down.has_value());
+        BOOST_TEST(
+            static_cast<int>(down->kind)
+            == static_cast<int>(ActorSystem::Message::Kind::DownSignal));
+        BOOST_TEST(down->monitor_ref == *ref);
+        BOOST_TEST(
+            static_cast<int>(down->reason.kind)
+            == static_cast<int>(ActorSystem::ExitReason::Kind::NoProc));
         system.shutdown();
     }
 }
@@ -518,9 +586,12 @@ BOOST_AUTO_TEST_CASE(actor_killed_while_running_frees_its_entry_only_when_it_sto
     BOOST_TEST(system.signal_exit(std::nullopt, *pid, killed, /*untrappable=*/true));
     BOOST_TEST(!system.pid_exists(*pid));
     BOOST_TEST(!watch.expired());
+    /// Its record stays while its code still runs, then goes.
+    BOOST_TEST(system.list_processes().size() == 2u);
 
     gate.set_value();
     BOOST_TEST(wait_until([&] { return watch.expired(); }));
+    BOOST_TEST(wait_until([&] { return system.list_processes().size() == 1u; }));
     system.shutdown();
 }
 

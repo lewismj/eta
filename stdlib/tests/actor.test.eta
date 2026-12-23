@@ -72,6 +72,28 @@
                   (assert-equal ref (car (cdr msg))))
                 (assert-equal #f (receive-after 300)))))
           (make-test
+            "an exited actor is gone: process-info is #f, a monitor gives DOWN noproc"
+            (lambda ()
+              (let* ((me (self)) (child (spawn (lambda () (send me 'gone-child-done)))))
+                (assert-equal
+                  'gone-child-done
+                  (receive-match (lambda (m) (eq? m 'gone-child-done)) 2000))
+                (let
+                  loop
+                  ((tries 40))
+                  (when (and (alive? child) (> tries 0))
+                    (receive-match (lambda (m) #f) 50)
+                    (loop (- tries 1))))
+                (assert-equal #f (alive? child))
+                (assert-equal #f (process-info child))
+                (let* ((ref (monitor child))
+                       (msg
+                         (receive-match
+                           (lambda (m) (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
+                           1000)))
+                  (assert-true (pair? msg))
+                  (assert-equal 'noproc (car (cdr (cdr (cdr (cdr msg))))))))))
+          (make-test
             "send and receive preserve fifo order"
             (lambda ()
               (let ((me (self)))

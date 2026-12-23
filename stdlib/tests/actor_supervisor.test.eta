@@ -221,6 +221,38 @@
                   (pair? (await-down ref-w 3000))
                   "the supervisor's worker did not stop when its parent exited"))))
           (make-test
+            "a temporary child leaves the list when it exits"
+            (lambda ()
+              (let* ((tag 'temporary)
+                     (parent (self))
+                     (sup
+                       (supervisor-start
+                         'strategy
+                         'one-for-one
+                         'children
+                         (list
+                           (child-spec 'stay (worker parent tag 'stay))
+                           (child-spec
+                             'once
+                             (lambda () (send parent (list tag 'once (self))))
+                             'restart
+                             'temporary))))
+                     (started (await-n tag 2 2000)))
+                (assert-true (pid? (pid-of started 'once)))
+                (assert-true (pid? (pid-of started 'stay)))
+                ;; The supervisor sees the exit a moment after the child sends.
+                (let ((kids
+                        (let
+                          loop
+                          ((tries 40))
+                          (let ((kids (supervisor-which-children sup)))
+                            (if (or (= (length kids) 1) (<= tries 0))
+                              kids
+                              (begin (receive-match (lambda (m) #f) 50) (loop (- tries 1))))))))
+                  (assert-equal 1 (length kids))
+                  (assert-equal 'stay (car (car kids))))
+                (kill sup))))
+          (make-test
             "supervisor-tree describes the nested tree"
             (lambda ()
               (let* ((tag 'describe)

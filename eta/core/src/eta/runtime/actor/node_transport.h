@@ -62,6 +62,8 @@ public:
         NoConnection,
         BadCookie,
         Custom,
+        /// Added after Custom so older values keep their numbers on the wire.
+        NoProc,
     };
 
     struct RemoteDownSignal {

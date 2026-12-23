@@ -147,6 +147,8 @@ void ActorSystem::init_node_transport() {
 
 ActorSystem::~ActorSystem() {
     shutdown();
+    /// A spawn that raced an earlier shutdown may have left a thread here.
+    join_finished_threads();
 }
 
 std::expected<types::Pid, std::string> ActorSystem::register_current_thread_actor() {
@@ -178,6 +180,8 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(ActorEntry entry) {
         return std::unexpected("spawn requires a non-empty actor entrypoint");
     }
 
+    join_finished_threads();
+
     auto process = std::make_shared<ActorProcess>();
     bool pool_managed = false;
     {
@@ -205,22 +209,21 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(ActorEntry entry) {
         return process->pid;
     }
 
+    std::thread worker;
     try {
-        process->worker = std::thread([this, process]() mutable {
+        worker = std::thread([this, process]() mutable {
                 const auto pid = process->pid;
                 ExitReason reason;
                 reason.kind = ExitReason::Kind::Normal;
 
                 if (!bind_current_thread_pid(pid)) {
                     reason.kind = ExitReason::Kind::Error;
-                    complete_actor(pid, reason);
-                    return;
-                }
-
-                try {
-                    process->entry(pid);
-                } catch (...) {
-                    reason.kind = ExitReason::Kind::Error;
+                } else {
+                    try {
+                        process->entry(pid);
+                    } catch (...) {
+                        reason.kind = ExitReason::Kind::Error;
+                    }
                 }
 
                 complete_actor(pid, reason);
@@ -233,11 +236,26 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(ActorEntry entry) {
                     retire_actor_unsafe(*process, retired);
                 }
                 free_retired_actors(retired);
+
+                /// Last, so whoever joins this thread does not wait for the heap to be freed.
+                std::lock_guard lock(mutex_);
+                forget_actor_unsafe(process);
             });
     } catch (...) {
         std::lock_guard lock(mutex_);
         processes_.erase(process->pid);
         return std::unexpected("failed to create actor thread");
+    }
+
+    {
+        std::lock_guard lock(mutex_);
+        /// The thread may already have finished, or shutdown already taken the
+        /// other threads: either way nobody will look in `worker` for it.
+        if (process->thread_finished || shutting_down_.load(std::memory_order_acquire)) {
+            finished_threads_.push_back(std::move(worker));
+        } else {
+            process->worker = std::move(worker);
+        }
     }
 
     return process->pid;
@@ -558,7 +576,7 @@ std::optional<ActorSystem::MonitorRef> ActorSystem::monitor(
             if (!target_process || !target_process->alive.load(std::memory_order_acquire)) {
                 erase_monitor_unsafe(ref);
                 ExitReason down_reason;
-                down_reason.kind = ExitReason::Kind::Error;
+                down_reason.kind = ExitReason::Kind::NoProc;
                 (void)enqueue_message_unsafe(
                     watcher,
                     Message::make_down(ref, target, down_reason),
@@ -889,7 +907,8 @@ std::optional<ActorSystem::ProcessInfo> ActorSystem::process_info(
     {
         std::lock_guard lock(mutex_);
         process = lookup_process_unsafe(pid);
-        if (!process) return std::nullopt;
+        /// An exited actor is gone, even while its code winds down.
+        if (!process || !process->alive.load(std::memory_order_acquire)) return std::nullopt;
 
         info.pid = process->pid;
         info.alive = process->alive.load(std::memory_order_acquire);
@@ -1174,8 +1193,11 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
             refreshed->in_dispatch.store(false, std::memory_order_release);
             alive = refreshed->alive.load(std::memory_order_acquire);
             yield_reason = refreshed->last_yield_reason.load(std::memory_order_relaxed);
-            /// Killed while its slice ran: the kill left the entry to us.
-            if (!alive) retire_actor_unsafe(*refreshed, retired);
+            /// Killed while its slice ran: the kill left the entry and the record to us.
+            if (!alive) {
+                retire_actor_unsafe(*refreshed, retired);
+                forget_actor_unsafe(refreshed);
+            }
         }
     }
 
@@ -1349,14 +1371,13 @@ void ActorSystem::shutdown() {
         node_transport_->shutdown();
     }
 
-    std::vector<std::shared_ptr<ActorProcess>> processes;
+    std::vector<std::thread> workers;
     {
         std::lock_guard lock(mutex_);
         monitor_refs_.clear();
         remote_watchers_by_target_.clear();
         registry_by_name_.clear();
         registry_by_pid_.clear();
-        processes.reserve(processes_.size());
         for (const auto& [_, process] : processes_) {
             process->alive.store(false, std::memory_order_release);
             process->run_state.store(RunState::Exited, std::memory_order_relaxed);
@@ -1366,7 +1387,8 @@ void ActorSystem::shutdown() {
             process->monitors.clear();
             process->registered_name.clear();
             process->mailbox->close();
-            processes.push_back(process);
+            /// Taken under the lock: a finishing thread moves its own handle under it too.
+            if (process->worker.joinable()) workers.push_back(std::move(process->worker));
         }
     }
 
@@ -1376,16 +1398,19 @@ void ActorSystem::shutdown() {
     }
 
     const auto current_thread = std::this_thread::get_id();
-    for (const auto& process : processes) {
-        if (!process->worker.joinable()) continue;
-        if (process->worker.get_id() == current_thread) continue;
-        process->worker.join();
+    for (auto& worker : workers) {
+        if (worker.get_id() == current_thread) {
+            worker.detach();
+        } else {
+            worker.join();
+        }
     }
 
     {
         std::lock_guard lock(mutex_);
         processes_.clear();
     }
+    join_finished_threads();
 
     unbind_current_thread_pid();
 }
@@ -1489,7 +1514,7 @@ void ActorSystem::handle_remote_monitor_request(
     signal.watcher = watcher;
     signal.target = target;
     signal.monitor_ref = ref;
-    signal.reason_kind = NodeTransport::RemoteDownReasonKind::Error;
+    signal.reason_kind = NodeTransport::RemoteDownReasonKind::NoProc;
     (void)node_transport_->send_remote_down(std::move(signal));
 }
 
@@ -1654,14 +1679,16 @@ void ActorSystem::terminate_actor_chain_unsafe(
         process->mailbox->close();
 
         /**
-         * A pool actor between slices will not run again, so its runtime can
-         * go now. One inside a slice (killed while running, or killing
-         * itself) is still using it: dispatch_pool_runnable retires it when
-         * the slice returns. An actor with its own thread is retired there.
+         * A pool actor between slices will not run again, so its runtime and
+         * its record can go now. One inside a slice (killed while running, or
+         * killing itself) is still using them: dispatch_pool_runnable retires
+         * it when the slice returns. An actor with its own thread is retired
+         * there. `process` keeps the record alive for the rest of this pass.
          */
         if (process->managed_by_scheduler
             && !process->in_dispatch.load(std::memory_order_acquire)) {
             retire_actor_unsafe(*process, retired);
+            forget_actor_unsafe(process);
         }
 
         if (!process->registered_name.empty()) {
@@ -1767,6 +1794,32 @@ void ActorSystem::retire_actor_unsafe(
         .mailbox = process.mailbox});
 }
 
+void ActorSystem::forget_actor_unsafe(const std::shared_ptr<ActorProcess>& process) {
+    auto it = processes_.find(process->pid);
+    if (it != processes_.end() && it->second == process) processes_.erase(it);
+    if (process->worker.joinable()) {
+        finished_threads_.push_back(std::move(process->worker));
+    } else {
+        process->thread_finished = true;
+    }
+}
+
+void ActorSystem::join_finished_threads() {
+    std::vector<std::thread> threads;
+    {
+        std::lock_guard lock(mutex_);
+        threads.swap(finished_threads_);
+    }
+    const auto current_thread = std::this_thread::get_id();
+    for (auto& thread : threads) {
+        if (thread.get_id() == current_thread) {
+            thread.detach();
+        } else {
+            thread.join();
+        }
+    }
+}
+
 void ActorSystem::free_retired_actors(std::vector<RetiredActor>& retired) {
     for (auto& actor : retired) {
         actor.entry = nullptr;
@@ -1801,6 +1854,8 @@ NodeTransport::RemoteDownReasonKind ActorSystem::encode_remote_down_reason(
             return NodeTransport::RemoteDownReasonKind::BadCookie;
         case ExitReason::Kind::Custom:
             return NodeTransport::RemoteDownReasonKind::Custom;
+        case ExitReason::Kind::NoProc:
+            return NodeTransport::RemoteDownReasonKind::NoProc;
     }
     return NodeTransport::RemoteDownReasonKind::Error;
 }
@@ -1830,6 +1885,9 @@ ActorSystem::ExitReason ActorSystem::decode_remote_down_reason(
         case NodeTransport::RemoteDownReasonKind::Custom:
             reason.kind = ExitReason::Kind::Custom;
             reason.payload = signal.reason_payload;
+            break;
+        case NodeTransport::RemoteDownReasonKind::NoProc:
+            reason.kind = ExitReason::Kind::NoProc;
             break;
     }
     return reason;

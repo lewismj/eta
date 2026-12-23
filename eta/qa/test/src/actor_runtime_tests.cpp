@@ -264,7 +264,7 @@ void run_remote_monitor_exit_case(
 
     /// Trigger over the same link, so it is ordered after the monitor request.
     /// A local server.send could wake the worker before the request arrives,
-    /// and a monitor on an already-dead pid is answered with an Error DOWN.
+    /// and a monitor on an already-dead pid is answered with a NoProc DOWN.
     eta::runtime::actor::ActorSystem::BinaryMessage trigger{0x01u};
     BOOST_TEST(client.send(*worker, std::move(trigger)));
 
@@ -1637,6 +1637,48 @@ BOOST_AUTO_TEST_CASE(actor_distribution_remote_monitor_down_error_exit_exactly_o
     run_remote_monitor_exit_case(
         /*crash=*/true,
         eta::runtime::actor::ActorSystem::ExitReason::Kind::Error);
+}
+
+/// A remote monitor on a process that has already gone gets DOWN noproc.
+BOOST_AUTO_TEST_CASE(actor_distribution_remote_monitor_of_exited_process_gives_noproc) {
+    using eta::runtime::actor::ActorSystem;
+
+    ActorSystem server;
+    ActorSystem client;
+
+    auto server_pid = server.register_current_thread_actor();
+    auto client_pid = client.register_current_thread_actor();
+    BOOST_REQUIRE(server_pid.has_value());
+    BOOST_REQUIRE(client_pid.has_value());
+
+    establish_distribution_link(
+        server,
+        client,
+        "eta@server",
+        "eta@client",
+        "cookie-remote-noproc",
+        loopback_endpoint());
+
+    auto worker = server.spawn([](const eta::runtime::types::Pid&) {});
+    BOOST_REQUIRE(worker.has_value());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    while (server.pid_exists(*worker) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    BOOST_REQUIRE(!server.pid_exists(*worker));
+
+    auto monitor_ref = client.monitor(*client_pid, *worker);
+    BOOST_REQUIRE(monitor_ref.has_value());
+
+    auto down = client.receive(*client_pid, std::chrono::milliseconds(5000));
+    BOOST_REQUIRE(down.has_value());
+    BOOST_TEST(
+        static_cast<int>(down->kind)
+        == static_cast<int>(ActorSystem::Message::Kind::DownSignal));
+    BOOST_TEST(down->monitor_ref == *monitor_ref);
+    BOOST_TEST(
+        static_cast<int>(down->reason.kind)
+        == static_cast<int>(ActorSystem::ExitReason::Kind::NoProc));
 }
 
 BOOST_AUTO_TEST_CASE(actor_distribution_remote_monitor_down_on_node_loss) {
