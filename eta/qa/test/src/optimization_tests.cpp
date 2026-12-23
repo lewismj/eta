@@ -10,6 +10,8 @@
 #include "eta/semantics/passes/constant_folding.h"
 #include "eta/semantics/passes/dead_code_elimination.h"
 #include "eta/semantics/passes/primitive_specialisation.h"
+#include "eta/semantics/passes/let_inlining.h"
+#include "eta/semantics/tail_marks.h"
 
 /// Full pipeline includes for end-to-end tests
 #include "eta/reader/lexer.h"
@@ -24,6 +26,10 @@
 #include "eta/runtime/builtin_env.h"
 #include "eta/runtime/core_primitives.h"
 #include "eta/runtime/factory.h"
+#include "eta/runtime/value_formatter.h"
+#include "eta/runtime/vm/verifier.h"
+
+#include <functional>
 
 using namespace eta::semantics;
 using namespace eta::runtime;
@@ -141,6 +147,64 @@ struct OptFixture {
         Emitter emitter(sem_mods[0], heap, intern_table, registry);
         emitter.emit();
         return registry.all().back(); ///< module init is last
+    }
+
+    /**
+     * As run_with_passes, and checks what LetInlining promises along the way:
+     * tail marks as a fresh computation sets them, and bytecode the verifier
+     * accepts (which also runs it in the VM's fast loop). @p prepare may
+     * change the IR before the passes run.
+     */
+    LispVal run_verified(std::string_view source,
+                         std::vector<std::unique_ptr<OptimizationPass>> passes,
+                         const std::function<void(ModuleSemantics&)>& prepare = {}) {
+        eta::reader::lexer::Lexer lex(0, source);
+        eta::reader::parser::Parser p(lex);
+        auto parsed = std::move(*p.parse_toplevel());
+
+        eta::reader::expander::Expander ex;
+        auto expanded = std::move(*ex.expand_many(parsed));
+
+        eta::reader::ModuleLinker linker;
+        (void) linker.index_modules(expanded);
+        (void) linker.link();
+
+        SemanticAnalyzer sa;
+        auto sem_mods = std::move(*sa.analyze_all(expanded, linker, builtins));
+        auto& sem_mod = sem_mods[0];
+        if (prepare) prepare(sem_mod);
+
+        OptimizationPipeline pipeline;
+        for (auto& pass : passes) pipeline.add_pass(std::move(pass));
+        pipeline.run_all(sem_mods);
+        BOOST_REQUIRE(tail_marks_consistent(sem_mod));
+
+        const auto first = static_cast<std::uint32_t>(registry.size());
+        Emitter emitter(sem_mod, heap, intern_table, registry);
+        auto* main_func = emitter.emit();
+        init_stack_size = main_func->stack_size;
+        auto verified = verify_registry_range(registry, first, static_cast<std::uint32_t>(registry.size()),
+                                              sem_mod.total_globals);
+        BOOST_REQUIRE_MESSAGE(verified.has_value(), (verified ? std::string() : verified.error()));
+
+        VM vm(heap, intern_table);
+        vm.set_function_resolver([this](uint32_t idx) { return registry.get(idx); });
+        (void)builtins.install(heap, vm.globals(), sem_mod.total_globals);
+
+        auto exec_res = vm.execute(*main_func);
+        if (!exec_res) throw std::runtime_error("Execution error");
+
+        for (const auto& bi : sem_mod.bindings) {
+            if (bi.name == "result") return vm.globals()[bi.slot];
+        }
+        return exec_res.value();
+    }
+
+    /// The module init's stack_size in the last run_verified.
+    std::uint32_t init_stack_size{0};
+
+    [[nodiscard]] std::string written(LispVal v) {
+        return format_value(v, FormatMode::Write, heap, intern_table);
     }
 
     int count_opcode(const BytecodeFunction& func, OpCode op) const {
@@ -946,6 +1010,219 @@ BOOST_FIXTURE_TEST_CASE(pipeline_fold_then_dce, OptFixture) {
     auto decoded = ops::decode<int64_t>(result);
     BOOST_REQUIRE(decoded.has_value());
     BOOST_CHECK_EQUAL(*decoded, 7);
+}
+
+// ---------------------------------------------------------------------------
+// LetInlining
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// The -O passes, with or without LetInlining.
+std::vector<std::unique_ptr<OptimizationPass>> o_passes(bool inline_lets) {
+    std::vector<std::unique_ptr<OptimizationPass>> out;
+    out.push_back(std::make_unique<passes::PrimitiveSpecialisation>());
+    if (inline_lets) out.push_back(std::make_unique<passes::LetInlining>());
+    out.push_back(std::make_unique<passes::ConstantFolding>());
+    out.push_back(std::make_unique<passes::DeadCodeElimination>());
+    return out;
+}
+
+std::int64_t fixnum(LispVal v) {
+    auto decoded = ops::decode<std::int64_t>(v);
+    BOOST_REQUIRE(decoded.has_value());
+    return *decoded;
+}
+
+const BytecodeFunction* function_named(const BytecodeFunctionRegistry& registry, std::string_view name) {
+    for (const auto& func : registry.all()) {
+        if (func.name == name) return &func;
+    }
+    return nullptr;
+}
+
+/// Runs @p source with and without LetInlining; the results, written, must match.
+std::string same_with_and_without(std::string_view source) {
+    OptFixture plain;
+    OptFixture inlined;
+    const auto expected = plain.written(plain.run_verified(source, o_passes(false)));
+    const auto got = inlined.written(inlined.run_verified(source, o_passes(true)));
+    BOOST_TEST(got == expected);
+    return got;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(let_inlining_removes_the_closure_and_the_call) {
+    const char* source =
+        "(module m "
+        "  (define (f x) (let ((a (+ x 1)) (b 2)) (* a b))) "
+        "  (define result (f 4)))";
+
+    OptFixture plain;
+    BOOST_CHECK_EQUAL(fixnum(plain.run_verified(source, o_passes(false))), 10);
+    BOOST_CHECK_EQUAL(plain.count_opcode_all(OpCode::MakeClosure), 2);
+    BOOST_CHECK_EQUAL(plain.count_opcode_all(OpCode::TailCall), 1);
+
+    OptFixture inlined;
+    BOOST_CHECK_EQUAL(fixnum(inlined.run_verified(source, o_passes(true))), 10);
+    BOOST_CHECK_EQUAL(inlined.count_opcode_all(OpCode::MakeClosure), 1);  ///< f's
+    BOOST_CHECK_EQUAL(inlined.count_opcode_all(OpCode::TailCall), 0);
+    BOOST_CHECK_EQUAL(inlined.count_opcode_all(OpCode::Call), 1);         ///< (f 4)
+}
+
+BOOST_FIXTURE_TEST_CASE(let_inlining_at_module_level_with_let_star_and_nesting, OptFixture) {
+    auto result = run_verified(
+        "(module m "
+        "  (define result "
+        "    (let* ((a 1) (b (+ a 1)) (c (* b 3))) "
+        "      (let ((d (- c a))) "
+        "        (+ (* a 1000) (* b 100) (* c 10) d)))))",
+        o_passes(true));
+    BOOST_CHECK_EQUAL(fixnum(result), 1265);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::MakeClosure), 0);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::Call), 0);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::TailCall), 0);
+    /// Four variables, now slots of the module's init function.
+    BOOST_CHECK_GE(init_stack_size, kFrameReserve + 4);
+}
+
+BOOST_AUTO_TEST_CASE(let_inlining_keeps_scopes_apart) {
+    /// Shadowing, an initialiser that has a let of its own, a parallel swap,
+    /// siblings, and a lambda three deep that captures from an inlined let.
+    BOOST_TEST(same_with_and_without(
+        "(module m "
+        "  (define (g x) (let ((a (let ((b (* x 2))) (+ b 1)))) (let ((x a)) (* x 10)))) "
+        "  (define result "
+        "    (list (g 3) "
+        "          (let ((x 1) (y 2)) (let ((x y) (y x)) (list x y))) "
+        "          (let ((x 1)) (list (let ((x 2)) x) x)) "
+        "          (list (let ((a 1)) a) (let ((b 'two)) b)) "
+        "          (let ((x 5)) (let ((f (lambda () (lambda () (lambda () x))))) (((f))))))))")
+        == "(70 (2 1) (2 1) (1 two) 5)");
+}
+
+BOOST_FIXTURE_TEST_CASE(let_inlining_leaves_other_calls, OptFixture) {
+    /// A rest parameter, and a callee that is a variable, stay calls.
+    auto result = run_verified(
+        "(module m "
+        "  (define f (lambda (y) y)) "
+        "  (define result (+ ((lambda (a . more) (+ a (car more))) 1 2) (f 4))))",
+        o_passes(true));
+    BOOST_CHECK_EQUAL(fixnum(result), 7);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::MakeClosure), 2);
+}
+
+BOOST_AUTO_TEST_CASE(let_inlining_leaves_a_wrong_argument_count_to_fail_as_before) {
+    const char* source =
+        "(module m "
+        "  (define result "
+        "    (let ((e (catch ((lambda (a b) a) 1)))) "
+        "      (list (car (cdr e)) (car (cdr (cdr e)))))))";
+    BOOST_TEST(same_with_and_without(source).find("runtime.invalid-arity") != std::string::npos);
+
+    OptFixture inlined;
+    (void)inlined.run_verified(source, o_passes(true));
+    BOOST_CHECK_EQUAL(inlined.count_opcode_all(OpCode::MakeClosure), 1);
+}
+
+BOOST_AUTO_TEST_CASE(let_inlining_keeps_error_messages_and_positions) {
+    /// Errors in an initialiser and in a body: same tag, message and span.
+    const auto got = same_with_and_without(
+        "(module m\n"
+        "  (define (where e) (list (car (cdr e)) (car (cdr (cdr e))) (car (cdr (cdr (cdr e))))))\n"
+        "  (define (in-init x)\n"
+        "    (let ((a (car x)))\n"
+        "      a))\n"
+        "  (define (in-body x)\n"
+        "    (let ((i 1))\n"
+        "      (vector-ref x i)))\n"
+        "  (define result (list (where (catch (in-init 5))) (where (catch (in-body 5))))))");
+    BOOST_TEST(got.find("(span 0 4 ") != std::string::npos);  ///< (car x), line 4
+    BOOST_TEST(got.find("(span 0 8 ") != std::string::npos);  ///< (vector-ref x i), line 8
+}
+
+BOOST_FIXTURE_TEST_CASE(let_inlining_call_in_the_tail_of_a_non_tail_let_returns_to_it, OptFixture) {
+    /// Were (g) still a tail call, f and h would return 5 instead of 15.
+    auto result = run_verified(
+        "(module m "
+        "  (define (g) 5) "
+        "  (define (f) (+ (let ((a 1)) (g)) 10)) "
+        "  (define (h) (+ (let ((a 1)) (if (= a 1) (begin (g) (g)) 0)) 10)) "
+        "  (define result (+ (f) (h))))",
+        o_passes(true));
+    BOOST_CHECK_EQUAL(fixnum(result), 30);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::TailCall), 0);
+}
+
+BOOST_FIXTURE_TEST_CASE(let_inlining_call_in_the_tail_of_a_tail_let_stays_a_tail_call, OptFixture) {
+    auto result = run_verified(
+        "(module m "
+        "  (define (count n) (let ((m (- n 1))) (if (= m 0) 'done (count m)))) "
+        "  (define (loop-sum) "
+        "    (let loop ((i 0)) (let ((j (+ i 1))) (if (= j 1000000) j (loop j))))) "
+        "  (define result (if (eq? (count 1000000) 'done) (loop-sum) 0)))",
+        o_passes(true));
+    BOOST_CHECK_EQUAL(fixnum(result), 1000000);
+
+    const auto* count = function_named(registry, "m:count");
+    BOOST_REQUIRE(count);
+    BOOST_CHECK_EQUAL(count_opcode(*count, OpCode::Call), 0);
+    BOOST_CHECK_EQUAL(count_opcode(*count, OpCode::TailCall), 1);
+
+    /// The loop's call, once inside a let of its own, is now its own tail: a jump.
+    const auto* loop = function_named(registry, "m:loop");
+    BOOST_REQUIRE(loop);
+    BOOST_CHECK_EQUAL(count_opcode(*loop, OpCode::Call), 0);
+    BOOST_CHECK_EQUAL(count_opcode(*loop, OpCode::TailCall), 0);
+    BOOST_CHECK_GE(count_opcode(*loop, OpCode::Jump), 1);
+}
+
+BOOST_AUTO_TEST_CASE(let_inlining_stops_at_the_slot_limit) {
+    const char* source = "(module m (define result (let ((a 2)) (* a 21))))";
+
+    /// A full frame: the let stays a call.
+    OptFixture full;
+    auto result = full.run_verified(source, o_passes(true), [](ModuleSemantics& mod) {
+        mod.stack_size = kFrameReserve + passes::LetInlining::kMaxSlots;
+    });
+    BOOST_CHECK_EQUAL(fixnum(result), 42);
+    BOOST_CHECK_EQUAL(full.count_opcode_all(OpCode::MakeClosure), 1);
+
+    /// One slot left: room for it.
+    OptFixture room;
+    result = room.run_verified(source, o_passes(true), [](ModuleSemantics& mod) {
+        mod.stack_size = kFrameReserve + passes::LetInlining::kMaxSlots - 1;
+    });
+    BOOST_CHECK_EQUAL(fixnum(result), 42);
+    BOOST_CHECK_EQUAL(room.count_opcode_all(OpCode::MakeClosure), 0);
+}
+
+BOOST_AUTO_TEST_CASE(let_inlining_keeps_letrec_and_named_let) {
+    BOOST_TEST(same_with_and_without(
+        "(module m "
+        "  (define (parity n) "
+        "    (letrec ((ev? (lambda (k) (if (= k 0) #t (od? (- k 1))))) "
+        "             (od? (lambda (k) (if (= k 0) #f (ev? (- k 1)))))) "
+        "      (if (ev? n) 'even 'odd))) "
+        "  (define (sum-to n) (let loop ((i 0) (acc 0)) (if (> i n) acc (loop (+ i 1) (+ acc i))))) "
+        "  (define result (list (parity 10) (parity 7) (sum-to 100))))")
+        == "(even odd 5050)");
+}
+
+BOOST_AUTO_TEST_CASE(let_inlining_gives_each_run_its_own_cell) {
+    /// Each pass of the loop binds n afresh; each closure keeps its own.
+    BOOST_TEST(same_with_and_without(
+        "(module m "
+        "  (define (counters) "
+        "    (let loop ((i 0) (acc '())) "
+        "      (if (= i 3) acc "
+        "          (let ((n (* i 10))) "
+        "            (loop (+ i 1) (cons (lambda () (set! n (+ n 1)) n) acc)))))) "
+        "  (define result "
+        "    (let ((cs (counters))) "
+        "      (list ((car cs)) ((car cs)) ((car (cdr cs))) ((car (cdr (cdr cs))))))))")
+        == "(21 22 11 1)");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

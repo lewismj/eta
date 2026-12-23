@@ -6,8 +6,26 @@ and the VM. Items are ordered by expected payoff per unit of work.
 
 ## Current state (April 2026)
 
-Three passes exist under
+Four passes exist under
 [`eta/core/src/eta/semantics/passes/`](../../../eta/core/src/eta/semantics/passes):
+
+- **`LetInlining`** (`-O`) - `let`, `let*`, `letrec`, named `let`, `do`
+  and inner defines expand to `((lambda (x ...) body) e ...)`. When the
+  lambda has no rest parameter and is given exactly its arguments, the pass
+  gives its variables slots in the enclosing frame and turns the call into
+  a `Let` node: no closure is made and no frame is pushed. The values are
+  all computed before any is stored, so `let` stays parallel; a variable
+  that closures share and assign gets a new cell each time the `let` runs.
+  A wrong argument count stays a call, so its error is unchanged. Results
+  do not change, but four things do:
+  - an inlined `let` has no frame of its own in error traces, profiles and
+    the debugger, whose variables list shows its variables among the
+    enclosing function's;
+  - a value held in one of its variables may stay alive until the enclosing
+    function returns, so a finalizer may run later;
+  - an actor is charged fewer reductions for the same work, so it is
+    switched out at different points;
+  - recursion can go deeper before reaching the stack limit.
 
 - **`ConstantFolding`** - folds binary `+ - * /` only when both operands
   are `Const` numeric literals and the callee resolves to a global named
@@ -20,15 +38,17 @@ Three passes exist under
   dedicated primitive IR nodes that emit VM opcodes
   (`Add/Sub/Mul/Div/Eq/Cons/Car/Cdr`).
 
-The optimisation pipeline is wired and active under `etac -O`:
+The optimisation pipeline:
 
-- `main_etac.cpp` registers `ConstantFolding`,
-  `PrimitiveSpecialisation`, and `DeadCodeElimination` when
-  `-O` / `--optimize` is set.
+- The `Driver` always registers `PrimitiveSpecialisation`.
+- `-O` / `--optimize` adds `LetInlining`, `ConstantFolding` and
+  `DeadCodeElimination`, in that order, through
+  `passes::add_optimising_passes` (`passes/optimising_passes.h`), which
+  `etac`, `eta_test --optimize`, the benchmarks and the differential
+  tester all use.
 - `Driver::run_source_impl` executes
   `optimization_pipeline_.run_all(sem_mods)` between semantic analysis and
   bytecode emission.
-- With `-O0` (or default), no passes are registered.
 
 Important correctness caveat: current `ConstantFolding` identifies
 arithmetic by global binding name only. If user code rebinds
@@ -115,7 +135,9 @@ Two cheap forms:
 
 - **Beta-reduce known-callee, single-use lambdas**:
   `((lambda (x y) body) a b)` -> substitute. Eta uses this pattern
-  extensively for `let`/`when`/macro expansions.
+  extensively for `let`/`when`/macro expansions. Done under `-O` by
+  `LetInlining`, which keeps the variables as slots rather than
+  substituting.
 - **Self-recursive tail calls**: when the callee resolves to the
   enclosing `Lambda` and the call is in tail position, emit a backward
   `Jump` instead of `TailCall`. Today `TailCall` still does full

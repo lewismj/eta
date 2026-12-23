@@ -903,6 +903,35 @@ private:
         current_closure_ = f.closure;
     }
 
+    /**
+     * The frames a continuation returns through: the current sentinel and
+     * those below it, then the captured frames above the captured sentinel.
+     * CallCC captures every frame, the sentinel and those below it included;
+     * appending all of them put the frames below the sentinel in twice, so
+     * frames_ was longer than when a catch frame recorded its size, and a
+     * raise caught after a continuation had been used in that catch lost
+     * the caller's frame and ended the run.
+     */
+    void restore_continuation_frames(const std::vector<Frame>& captured) {
+        std::size_t captured_from = 0;
+        for (std::size_t i = captured.size(); i-- > 0;) {
+            if (captured[i].kind == FrameKind::Sentinel) {
+                captured_from = i + 1;
+                break;
+            }
+        }
+        for (std::size_t i = frames_.size(); i-- > 0;) {
+            if (frames_[i].kind == FrameKind::Sentinel) {
+                frames_.resize(i + 1);
+                frames_.insert(frames_.end(),
+                               captured.begin() + static_cast<std::ptrdiff_t>(captured_from),
+                               captured.end());
+                return;
+            }
+        }
+        frames_ = captured;
+    }
+
     const BytecodeFunction* resolve_function(uint32_t index) {
         if (func_resolver_) return func_resolver_(index);
         return nullptr;

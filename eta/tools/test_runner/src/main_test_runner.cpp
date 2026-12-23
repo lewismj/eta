@@ -54,8 +54,7 @@
 #include "eta/interpreter/module_path.h"
 #include "eta/runtime/port.h"
 #include "eta/semantics/optimization_pipeline.h"
-#include "eta/semantics/passes/constant_folding.h"
-#include "eta/semantics/passes/dead_code_elimination.h"
+#include "eta/semantics/passes/optimising_passes.h"
 
 namespace fs = std::filesystem;
 
@@ -422,9 +421,7 @@ int main(int argc, char* argv[]) {
             eta::session::Driver driver(resolver, heap_bytes);
             if (with_passes) {
                 /// The passes etac -O adds; the Driver already specialises primitives.
-                auto& pipeline = driver.optimization_pipeline();
-                pipeline.add_pass(std::make_unique<eta::semantics::passes::ConstantFolding>());
-                pipeline.add_pass(std::make_unique<eta::semantics::passes::DeadCodeElimination>());
+                eta::semantics::passes::add_optimising_passes(driver.optimization_pipeline());
             }
             /// Redirect VM output to a StringPort
             auto sp = std::make_shared<eta::runtime::StringPort>(

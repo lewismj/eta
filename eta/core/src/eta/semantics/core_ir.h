@@ -170,6 +170,16 @@ struct Lambda {
 struct Call { Node* callee; std::vector<Node*> args; };
 
 /**
+ * @brief An inlined `((lambda (p ...) body) init ...)`, made by LetInlining.
+ *
+ * The lambda's variables are slots of the enclosing frame: each binding's
+ * BindingInfo::slot says which. Every init is evaluated, in order, before
+ * any is stored, so the binding stays parallel; a variable in a cell gets a
+ * new cell each time the Let runs, as it would in a new frame.
+ */
+struct Let { std::vector<BindingId> bindings; std::vector<Node*> inits; Node* body; };
+
+/**
  * @brief Discriminated union of all IR node types
  *
  * This is the core intermediate representation for semantic analysis.
@@ -187,6 +197,7 @@ using NodeData = std::variant<  Var,
                                 Set,
                                  Lambda,
                                  Call,
+                                 Let,
                                  PrimitiveCall,
                                  DynamicWind,
                                  Values,

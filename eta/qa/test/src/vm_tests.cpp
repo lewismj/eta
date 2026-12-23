@@ -1011,6 +1011,35 @@ BOOST_AUTO_TEST_CASE(test_continuation_in_tail_position_through_dynamic_wind) {
     BOOST_CHECK_EQUAL(nanbox::ops::decode<int64_t>(res).value(), 12101);
 }
 
+/**
+ * A continuation used inside a catch, then a raise that catch handles: the
+ * function must still return to its caller. Invoking a continuation used to
+ * put the frames below the sentinel in twice, so the catch's saved frame
+ * count cut off the caller and the run ended there, silently. Both ways of
+ * invoking one: directly, and after leaving a dynamic-wind.
+ */
+BOOST_AUTO_TEST_CASE(test_continuation_then_raise_in_the_same_catch_returns_to_the_caller) {
+    const auto as_int = [](LispVal v) { return nanbox::ops::decode<int64_t>(v).value(); };
+    BOOST_CHECK_EQUAL(as_int(run(
+        "(module m "
+        "  (define (h) (catch (begin (call/cc (lambda (k) (k 5))) (raise 'up 1)))) "
+        "  (define (g) (+ 10 (h))) "
+        "  (define result (+ 100 (g))))")), 111);
+    BOOST_CHECK_EQUAL(as_int(run(
+        "(module m "
+        "  (define (h) (catch (begin "
+        "    (call/cc (lambda (k) (dynamic-wind (lambda () 0) (lambda () (k 5)) (lambda () 0)))) "
+        "    (raise 'up 1)))) "
+        "  (define (g) (+ 10 (h))) "
+        "  (define result (+ 100 (g))))")), 111);
+    /// A runtime error rather than a raise, and the caller's own catch.
+    BOOST_CHECK_EQUAL(as_int(run(
+        "(module m "
+        "  (define (h) (+ 1 (call/cc (lambda (k) (k 5))) (car 1))) "
+        "  (define (g) (catch 'runtime.type-error (begin (h) 0))) "
+        "  (define result (+ 100 (if (pair? (g)) 7 0))))")), 107);
+}
+
 /// A module-level form that does not start with a symbol was dropped by the parser.
 BOOST_AUTO_TEST_CASE(test_module_level_call_of_an_expression) {
     LispVal res = run(

@@ -698,26 +698,10 @@ std::expected<DispatchResult, RuntimeError> VM::dispatch_callee(
         }
 
         if (common == winding_stack_.size() && common == cont->winding_stack.size()) {
-            /// Find current sentinel to define the boundary
-            int32_t sentinel_idx = -1;
-            for (int32_t i = static_cast<int32_t>(frames_.size()) - 1; i >= 0; --i) {
-                if (frames_[i].kind == FrameKind::Sentinel) {
-                    sentinel_idx = i;
-                    break;
-                }
-            }
-
             /// Restore state immediately if no winding/unwinding is needed.
             stack_ = cont->stack;
-            
-            /// Reconstruct frames: current sentinel and below, then the captured frames.
-            if (sentinel_idx != -1) {
-                frames_.resize(sentinel_idx + 1);
-                frames_.insert(frames_.end(), cont->frames.begin(), cont->frames.end());
-            } else {
-                frames_ = cont->frames;
-            }
-            
+            restore_continuation_frames(cont->frames);
+
             winding_stack_ = cont->winding_stack;
 
             if (debug_) debug_->notify_continuation_jump();
@@ -1830,24 +1814,8 @@ std::expected<void, RuntimeError> VM::handle_return(LispVal result) {
             if (!cont) return std::unexpected(make_type_error("Invalid target continuation"));
             prof::runtime_profiler().on_continuation_jump(cont->frames.size());
 
-            /// Find current sentinel to define the boundary
-            int32_t sentinel_idx = -1;
-            for (int32_t i = static_cast<int32_t>(frames_.size()) - 1; i >= 0; --i) {
-                if (frames_[i].kind == FrameKind::Sentinel) {
-                    sentinel_idx = i;
-                    break;
-                }
-            }
-
             stack_ = cont->stack;
-
-            /// Reconstruct frames: current sentinel and below, then the captured frames.
-            if (sentinel_idx != -1) {
-                frames_.resize(sentinel_idx + 1);
-                frames_.insert(frames_.end(), cont->frames.begin(), cont->frames.end());
-            } else {
-                frames_ = cont->frames;
-            }
+            restore_continuation_frames(cont->frames);
 
             winding_stack_ = cont->winding_stack;
 

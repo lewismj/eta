@@ -10,6 +10,7 @@
 #include "eta/reader/parser.h"
 #include "eta/semantics/cell_analysis.h"
 #include "eta/semantics/ir_visitor.h"
+#include "eta/semantics/tail_marks.h"
 
 namespace eta::semantics {
 
@@ -314,7 +315,7 @@ SemResult<core::Node*> handle_lambda(const List* lst, Scope& scope, AnalysisCont
     }
 
     lam->body = wrap_body(std::move(body_exprs), lst->span, ctx.mod);
-    lam->stack_size = lambda_scope.next_slot + 32; ///< Include some temporary space
+    lam->stack_size = lambda_scope.next_slot + kFrameReserve;
     return lam_node;
 }
 
@@ -636,34 +637,7 @@ SemResult<core::Node*> analyze(const SExprPtr& expr, Scope& scope, AnalysisConte
     return std::unexpected(SemanticError{SemanticError::Kind::InvalidFormShape, expr->span(), "Unsupported expression type"});
 }
 
-/**
- * Generic IR Visitor - Centralizes traversal over all IR node types
- */
-
-/**
- * The canonical IRVisitor CRTP base is defined in ir_visitor.h.
- * We reuse it here for the tail-position marker.
- */
 } ///< close anonymous namespace
-
-namespace {
-
-/**
- * Marks nodes with their tail context position.
- * Uses IRVisitor to avoid duplicating traversal logic.
- */
-struct TailMarker : eta::semantics::IRVisitor<TailMarker> {
-    void pre_visit(core::Node* node, bool in_tail_context) {
-        node->tail = in_tail_context;
-    }
-};
-
-inline void mark_tail(core::Node* node, bool in_tail_context) {
-    TailMarker marker;
-    marker.visit(node, in_tail_context);
-}
-
-} ///< namespace
 
 SemResult<std::vector<ModuleSemantics>>
 SemanticAnalyzer::analyze_all(std::span<const SExprPtr> forms, const ::eta::reader::ModuleLinker& linker) {
@@ -811,7 +785,7 @@ SemanticAnalyzer::analyze_all(std::span<const SExprPtr> forms,
         }
         for (auto* n : mod.toplevel_inits) mark_tail(n, false);
         mark_cell_bindings(mod);
-        mod.stack_size = toplevel.next_slot + 32;
+        mod.stack_size = toplevel.next_slot + kFrameReserve;
         for (const auto& ex : mtref->get().exports) {
             auto it = toplevel.table.find(ex);
             if (it == toplevel.table.end()) return std::unexpected(SemanticError{SemanticError::Kind::ExportOfUnknownBinding, f->span(), "unknown export"});

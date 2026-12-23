@@ -6,7 +6,7 @@
  * Each case is compiled three ways:
  *   - Primitive: no passes, so `+`, `<`, ... are generic primitive calls
  *   - Opcode:    PrimitiveSpecialisation (what the Driver always runs)
- *   - Optimised: PrimitiveSpecialisation + ConstantFolding + DCE (`etac -O`)
+ *   - Optimised: PrimitiveSpecialisation + the `etac -O` passes
  *
  * Results are compared exactly: fixnum vs flonum, the sign of zero, NaN,
  * and the text of any runtime error.
@@ -41,8 +41,7 @@
 #include "eta/runtime/vm/vm.h"
 #include "eta/semantics/emitter.h"
 #include "eta/semantics/optimization_pipeline.h"
-#include "eta/semantics/passes/constant_folding.h"
-#include "eta/semantics/passes/dead_code_elimination.h"
+#include "eta/semantics/passes/optimising_passes.h"
 #include "eta/semantics/passes/primitive_specialisation.h"
 #include "eta/semantics/semantic_analyzer.h"
 
@@ -159,8 +158,7 @@ struct Session {
             pipeline.add_pass(std::make_unique<passes::PrimitiveSpecialisation>());
         }
         if (mode == Mode::Optimised) {
-            pipeline.add_pass(std::make_unique<passes::ConstantFolding>());
-            pipeline.add_pass(std::make_unique<passes::DeadCodeElimination>());
+            passes::add_optimising_passes(pipeline);
         }
         pipeline.run_all(*sem_mods);
 

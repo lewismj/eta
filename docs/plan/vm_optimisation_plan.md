@@ -29,7 +29,8 @@ Status: agreed, 2026-12-22, after review. Step 5 is step 3 of
   are still one per instruction, so counts match the checked loop exactly;
   charging per call and backward jump instead is not tried yet. Primitives do
   not yet charge in proportion to their work (as before).
-- Step 4 written 2026-12-23, not yet built. A Call or TailCall to a closure
+- Step 4 done 2026-12-23 (geometric mean -56% against 0.4.7, -19% against
+  step 3; `-O` baseline `vm-baseline-step4-O.csv`, 74.9 ms). A Call or TailCall to a closure
   taking exactly its arguments skips `dispatch_callee` (same frame setup;
   the call's reduction still counted). Opcodes IsNull, IsPair, IsEq, Not,
   VectorRef and VectorLength, emitted by `PrimitiveSpecialisation` for direct
@@ -37,7 +38,32 @@ Status: agreed, 2026-12-22, after review. Step 5 is step 3 of
   primitives. Add/Sub/Mul/Div try `numeric_ops::try_fixnum_arith` in place
   first, the integer branch `try_arith_immediate` already used. `.etac`
   format 10; formats 3 to 9 still load. Parity test:
-  `stdlib/tests/vm_fast_paths.test.eta`.
+  `stdlib/tests/vm_fast_paths.test.eta`. While testing it, a spawn-thread
+  worker that outlived its Driver was found writing to the freed process
+  manager (intermittent heap corruption in `eta_core_test`); fixed in
+  `process_mgr.h`, whose workers now share the listener state.
+- Step 5 written 2026-12-23, not yet built. `passes/let_inlining.h`, added to
+  `-O` by `passes::add_optimising_passes`, now the one list of `-O` passes.
+  A Call whose callee is a literal lambda with no rest parameter and exactly
+  its arguments becomes a `core::Let`: the lambda's slots move up by the
+  enclosing frame's slot count, its captures become their sources there, and
+  nested lambdas' capture sources move with them. Inner lets first; slots are
+  not shared between lets (frame size to be measured). The pipeline now
+  recomputes tail marks after every pass (`tail_marks.h`, with
+  `tail_marks_consistent` for tests): PrimitiveSpecialisation had left its new
+  nodes in tail position marked non-tail, harmless only because no call node
+  is ever made by a pass. The emitter evaluates every init, then stores them all, wrapping a
+  cell variable in a new cell each run. Tests: `optimization_tests` (the
+  checker: tail marks and the bytecode verifier on every run) and
+  `stdlib/tests/let_inlining.test.eta`. The one-argument limit on the
+  emitter's self tail-call jump is unchanged; lifting it would help loops
+  like let-loop's.
+  The differential tester then found a VM bug as old as continuations
+  (0.4.7 has it): invoking a continuation put the frames below the sentinel
+  in twice, so a later raise caught by a catch around the call/cc cut off
+  the caller and the run ended silently. Plain and -O hid it by failing the
+  same way; inlining changed the frame count. Fixed in
+  `VM::restore_continuation_frames`; test in `vm_tests`.
 
 ## Rules
 - Correctness is absolute: results, output, errors and error messages are the same with and without each change.

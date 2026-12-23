@@ -47,6 +47,9 @@ struct IRVisitor {
             } else if constexpr (std::is_same_v<T, core::Call>) {
                 val.callee = derived->visit(val.callee, false);
                 for (auto*& a : val.args) a = derived->visit(a, false);
+            } else if constexpr (std::is_same_v<T, core::Let>) {
+                for (auto*& e : val.inits) e = derived->visit(e, false);
+                val.body = derived->visit(val.body, context);
             } else if constexpr (std::is_same_v<T, core::PrimitiveCall>) {
                 for (auto*& a : val.args) a = derived->visit(a, false);
             } else if constexpr (std::is_same_v<T, core::Set>) {

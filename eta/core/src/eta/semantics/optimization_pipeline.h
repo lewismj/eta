@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "eta/semantics/optimization_pass.h"
+#include "eta/semantics/tail_marks.h"
 
 namespace eta::semantics {
 
@@ -16,7 +17,9 @@ namespace eta::semantics {
  *   pipeline.add_pass(std::make_unique<MyConstantFolder>());
  *   pipeline.run(module_semantics);
  *
- * Passes execute in registration order over each module.
+ * Passes execute in registration order over each module. After each one
+ * the pipeline computes Node::tail again, so a pass that makes or moves
+ * nodes need not keep tail marks right itself.
  */
 class OptimizationPipeline {
 public:
@@ -31,6 +34,7 @@ public:
     void run(ModuleSemantics& mod) const {
         for (const auto& pass : passes_) {
             pass->run(mod);
+            mark_tail(mod);
         }
     }
 

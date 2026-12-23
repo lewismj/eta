@@ -46,8 +46,7 @@
 #include "eta/runtime/value_formatter.h"
 #include "eta/runtime/vm/vm.h"
 #include "eta/semantics/optimization_pipeline.h"
-#include "eta/semantics/passes/constant_folding.h"
-#include "eta/semantics/passes/dead_code_elimination.h"
+#include "eta/semantics/passes/optimising_passes.h"
 #include "eta/session/driver.h"
 
 #ifdef _WIN32
@@ -185,9 +184,7 @@ std::optional<Row> run_benchmark(const Options& opt,
     auto resolver = base_resolver;
     eta::session::Driver driver(resolver);
     if (opt.optimize) {
-        auto& pipeline = driver.optimization_pipeline();
-        pipeline.add_pass(std::make_unique<eta::semantics::passes::ConstantFolding>());
-        pipeline.add_pass(std::make_unique<eta::semantics::passes::DeadCodeElimination>());
+        eta::semantics::passes::add_optimising_passes(driver.optimization_pipeline());
     }
     /// Discard anything a benchmark prints.
     driver.set_output_port(std::make_shared<eta::runtime::StringPort>(

@@ -57,7 +57,7 @@ Usage: etac [options] <file.eta> [-o <file.etac>]
 | Flag | Description |
 |------|-------------|
 | `-o <output>` | Output file path. Defaults to `<input>.etac`. |
-| `-O`, `--optimize` | Enable IR optimization passes (constant folding, primitive specialisation, dead code elimination). |
+| `-O`, `--optimize` | Enable IR optimization passes (let inlining, constant folding, dead code elimination). |
 | `-O0` | Disable optimization (default). |
 | `--disasm` | Print disassembly to stdout instead of writing a `.etac` file. |
 | `--no-debug` | Strip debug info (source maps) from the output, producing a smaller file. |
@@ -102,15 +102,16 @@ flowchart LR
 
 ## Optimization Passes
 
-When the `-O` flag is supplied, `etac` runs an IR optimization pipeline
-between semantic analysis and bytecode emission. The following passes are
-currently implemented:
+Every compile runs an IR optimization pipeline between semantic analysis
+and bytecode emission. Primitive specialisation always runs; the `-O` flag
+adds the rest, in this order:
 
 | Pass | Description |
 |------|-------------|
-| **Constant Folding** | Evaluates compile-time-constant arithmetic expressions and replaces them with their result. |
-| **Primitive Specialisation** | Lowers proven builtin calls to dedicated VM opcodes (`Add/Sub/Mul/Div/Eq/Cons/Car/Cdr`). |
-| **Dead Code Elimination** | Removes pure non-tail expressions in `begin` blocks. |
+| **Primitive Specialisation** | Always. Lowers calls to the built-ins to dedicated VM opcodes (`+ - * /`, comparisons, `cons car cdr`, `null? pair? eq? not vector-ref vector-length`). |
+| **Let Inlining** | `-O`. Runs a `let` (and `let*`, `letrec`, named `let`, `do`) in the enclosing function's frame instead of making a closure and calling it. |
+| **Constant Folding** | `-O`. Evaluates compile-time-constant arithmetic expressions and replaces them with their result. |
+| **Dead Code Elimination** | `-O`. Removes pure non-tail expressions in `begin` blocks. |
 
 Passes are composable — the pipeline runs them in sequence and can be
 extended with additional passes in the future.

@@ -1,0 +1,113 @@
+;;; stdlib/tests/let_inlining.test.eta
+;;; `etac -O` inlines let: ((lambda (x ...) body) e ...) runs in the
+;;; enclosing frame instead of a closure of its own. Every result here must
+;;; be the same with and without it (eta_test --compare-optimize), and with
+;;; a collection at every allocation (ETA_GC_TORTURE=1).
+
+;; eta-lint:disable-file=ETA501
+(module let-inlining.tests
+  (import std.test std.core std.collections std.actor)
+  (begin
+
+    ;; ── Scoping ─────────────────────────────────────────────────────
+    (check-equal "parallel binding swaps" '(2 1)
+      (let ((x 1) (y 2)) (let ((x y) (y x)) (list x y))))
+    (check-equal "shadowing inside, beside and outside" '(3 2 1)
+      (let ((x 1)) (list (let ((x 2)) (let ((x 3)) x)) (let ((x 2)) x) x)))
+    (check-equal "an initialiser with a let of its own" 7
+      (let ((a (let ((b 3)) (* b 2)))) (+ a 1)))
+    (check-equal "siblings see only their own" '(1 two #f)
+      (list (let ((a 1)) a) (let ((b 'two)) b) (let ((c #f)) c)))
+    (check-equal "let* reads each binding before" 21
+      (let* ((a 1) (b (+ a 2)) (c (* b 3)) (d (- c a))) (+ a b c d)))
+    (check-equal "a lambda three deep captures from it" 5
+      (let ((x 5)) (let ((f (lambda () (lambda () (lambda () x))))) (((f))))))
+    (check-equal "an empty let" 'ok (let () 'ok))
+
+    ;; ── Closures and cells ──────────────────────────────────────────
+    (check-equal "a closure made in a loop keeps that pass's value" '(2 1 0)
+      (let loop ((i 0) (acc '()))
+        (if (= i 3)
+            (map (lambda (f) (f)) acc)
+            (let ((v i)) (loop (+ i 1) (cons (lambda () v) acc))))))
+    (check-equal "each pass gets its own cell" '(21 22 11 1)
+      (let ((cs (let loop ((i 0) (acc '()))
+                  (if (= i 3)
+                      acc
+                      (let ((n (* i 10)))
+                        (loop (+ i 1) (cons (lambda () (set! n (+ n 1)) n) acc)))))))
+        (list ((car cs)) ((car cs)) ((car (cdr cs))) ((car (cdr (cdr cs)))))))
+    (check-equal "set! on a captured let variable" 2
+      (let ((n 0)) (let ((inc (lambda () (set! n (+ n 1))))) (inc) (inc) n)))
+
+    (defun make-counter () (let ((n 0)) (lambda () (set! n (+ n 1)) n)))
+    (let* ((a (make-counter)) (b (make-counter)) (a1 (a)) (a2 (a)) (b1 (b)))
+      (check-equal "counters from two calls are apart" '(1 2 1) (list a1 a2 b1)))
+
+    ;; ── Recursion and tail calls ────────────────────────────────────
+    (defun sum-down (n) (let ((m n)) (if (= m 0) 0 (+ m (sum-down (- m 1))))))
+    (check-equal "two live calls keep their own slots" 5050 (sum-down 100))
+
+    (defun count-down (n) (let ((m (- n 1))) (if (= m 0) 'done (count-down m))))
+    (check-equal "a tail call through a let runs in constant space" 'done
+      (count-down 1000000))
+
+    (defun around (f) (+ (let ((a 1)) (f)) 10))
+    (check-equal "the code after a non-tail let still runs" 15 (around (lambda () 5)))
+    (check-equal "inside if and begin" 15
+      (+ (let ((a 1)) (if (= a 1) (begin 'x ((lambda () 5))) 0)) 10))
+
+    (check-equal "a loop whose body has a let" 1000000
+      (let loop ((i 0)) (let ((j (+ i 1))) (if (= j 1000000) j (loop j)))))
+    (check-equal "letrec inside a let" '(even odd)
+      (let ((n 10))
+        (letrec ((ev? (lambda (k) (if (= k 0) #t (od? (- k 1)))))
+                 (od? (lambda (k) (if (= k 0) #f (ev? (- k 1))))))
+          (list (if (ev? n) 'even 'odd) (if (ev? (- n 3)) 'even 'odd)))))
+    (check-equal "do with a let in its body" 30
+      (do ((i 0 (+ i 1)) (acc 0 (let ((d (* i 2))) (+ acc d)))) ((= i 6) acc)))
+
+    ;; ── Control flow ────────────────────────────────────────────────
+    (check-equal "a raise caught inside the let" 3
+      (let ((a 1)) (+ a (catch 'oops (let ((b 2)) (raise 'oops b))))))
+    (check-equal "a raise caught outside the let" 7
+      (catch 'oops (let ((a 7)) (raise 'oops a) 'not-reached)))
+    (check-equal "an error in an initialiser" 'runtime.type-error
+      (car (cdr (catch (let ((a (car 5))) a)))))
+    (check-equal "an error in the body" 'runtime.type-error
+      (car (cdr (catch (let ((a 5)) (car a))))))
+    (check-equal "the same message as a call" (car (cdr (cdr (catch (car 5)))))
+      (car (cdr (cdr (catch (let ((a 5)) (car a)))))))
+    (check-equal "call/cc escapes from a let" 42
+      (call/cc (lambda (k) (let ((a 1)) (k (+ a 41)) 0))))
+    (check-equal "a continuation re-enters a let" '(3 4)
+      (let ((k #f) (n 0))
+        (let ((bump (lambda () (set! n (+ n 1)))))
+          (let ((v (call/cc (lambda (c) (set! k c) 0))))
+            (bump)
+            (if (< v 3) (k (+ v 1)) (list v n))))))
+    (check-equal "dynamic-wind around a let" '(in 2 out)
+      (let ((trace '()))
+        (let ((note (lambda (x) (set! trace (cons x trace)))))
+          (dynamic-wind
+            (lambda () (note 'in))
+            (lambda () (let ((a 2)) (note a)))
+            (lambda () (note 'out))))
+        (reverse trace)))
+    (check-equal "call-with-values into a let" 3
+      (call-with-values (lambda () (values 1 2)) (lambda (a b) (let ((s (+ a b))) s))))
+    (check-equal "backtracking across a let" '(1 #t)
+      (let* ((v (logic-var)) (m (trail-mark)))
+        (let ((bound (unify v 1)))
+          (let ((seen (deref-lvar v)))
+            (unwind-trail m)
+            (list seen (logic-var? (deref-lvar v)))))))
+
+    ;; ── Actors ──────────────────────────────────────────────────────
+    (check-equal "a receive that waits inside a let" '(reply 8)
+      (let ((me (self)) (base 3))
+        (spawn (lambda () (let ((x 5)) (send me (list 'reply x)))))
+        (let ((msg (receive-match (lambda (m) (and (pair? m) (eq? (car m) 'reply))) 2000)))
+          (list (car msg) (+ base (car (cdr msg)))))))
+
+    (print-checks "let inlining")))

@@ -115,6 +115,8 @@ void Emitter::emit_node(const core::Node* node, Context& ctx) {
             emit_var(n, ctx, span);
         else if constexpr (std::is_same_v<T, core::Call>)
             emit_call(n, node->tail, ctx, span);
+        else if constexpr (std::is_same_v<T, core::Let>)
+            emit_let(n, ctx, span);
         else if constexpr (std::is_same_v<T, core::PrimitiveCall>)
             emit_primitive_call(n, ctx, span);
         else if constexpr (std::is_same_v<T, core::If>)
@@ -153,6 +155,8 @@ void Emitter::emit_node(const core::Node* node, Context& ctx) {
             emit_unwind_trail(n, ctx, span);
         else if constexpr (std::is_same_v<T, core::CopyTerm>)
             emit_copy_term(n, ctx, span);
+        else
+            static_assert(sizeof(T) == 0, "emit_node: a core IR node type is not emitted");
     }, node->data);
 }
 
@@ -320,6 +324,26 @@ void Emitter::emit_call(const core::Call& n, bool tail, Context& ctx, const Span
     emit_node(n.callee, ctx);
     ctx.emit_instr(tail ? OpCode::TailCall : OpCode::Call,
                    static_cast<uint32_t>(n.args.size()), span);
+}
+
+void Emitter::emit_let(const core::Let& n, Context& ctx, const Span& span) {
+    /// All the values first, then all the stores: the binding is parallel.
+    for (const auto* init : n.inits) emit_node(init, ctx);
+
+    for (std::size_t i = n.bindings.size(); i-- > 0;) {
+        const auto& info = sem_.bindings[n.bindings[i].id];
+        const std::size_t slot = info.slot;
+        /// A new cell on every run, as a new frame would have.
+        if (info.cell) ctx.emit_instr(OpCode::MakeCell, 0, span);
+        ctx.emit_instr(OpCode::StoreLocal, info.slot, span);
+
+        if (slot >= ctx.local_cells.size()) ctx.local_cells.resize(slot + 1u, false);
+        ctx.local_cells[slot] = info.cell;
+        if (slot >= ctx.func.local_names.size()) ctx.func.local_names.resize(slot + 1u);
+        if (ctx.func.local_names[slot].empty()) ctx.func.local_names[slot] = info.name;
+    }
+
+    emit_node(n.body, ctx);
 }
 
 void Emitter::emit_primitive_call(const core::PrimitiveCall& n, Context& ctx, const Span& span) {

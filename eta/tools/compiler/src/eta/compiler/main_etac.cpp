@@ -11,8 +11,7 @@
 #include "eta/runtime/vm/bytecode_serializer.h"
 #include "eta/runtime/vm/disassembler.h"
 #include "eta/semantics/optimization_pipeline.h"
-#include "eta/semantics/passes/constant_folding.h"
-#include "eta/semantics/passes/dead_code_elimination.h"
+#include "eta/semantics/passes/optimising_passes.h"
 
 namespace fs = std::filesystem;
 
@@ -96,12 +95,10 @@ int main(int argc, char* argv[]) {
 
     /**
      * Configure optimization pipeline.  The Driver already runs
-     * PrimitiveSpecialisation; ConstantFolding folds the lowered nodes.
+     * PrimitiveSpecialisation; -O adds add_optimising_passes's list.
      */
     if (optimize) {
-        auto& pipeline = driver.optimization_pipeline();
-        pipeline.add_pass(std::make_unique<eta::semantics::passes::ConstantFolding>());
-        pipeline.add_pass(std::make_unique<eta::semantics::passes::DeadCodeElimination>());
+        eta::semantics::passes::add_optimising_passes(driver.optimization_pipeline());
     }
 
     auto compile_result = driver.compile_file(fs::absolute(file_path));

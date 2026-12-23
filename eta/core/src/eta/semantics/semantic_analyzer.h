@@ -48,6 +48,12 @@ using ExternalExportSlotResolver =
                                           std::string_view export_name)>;
 
 /**
+ * Spare slots in every frame beyond its variables: a function's stack_size
+ * is its slot count plus this. LetInlining counts a frame's slots from it.
+ */
+inline constexpr std::uint32_t kFrameReserve = 32;
+
+/**
  * @brief Information about a binding (variable, parameter, etc.)
  */
 struct BindingInfo {

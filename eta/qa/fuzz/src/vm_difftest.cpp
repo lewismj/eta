@@ -45,8 +45,7 @@
 #include "eta/runtime/port.h"
 #include "eta/runtime/vm/bytecode_serializer.h"
 #include "eta/semantics/optimization_pipeline.h"
-#include "eta/semantics/passes/constant_folding.h"
-#include "eta/semantics/passes/dead_code_elimination.h"
+#include "eta/semantics/passes/optimising_passes.h"
 #include "eta/session/driver.h"
 
 namespace fs = std::filesystem;
@@ -364,9 +363,7 @@ eta::interpreter::ModulePathResolver resolver_for(const fs::path& dir) {
 Outcome run_source(const fs::path& file, bool optimize) {
     eta::session::Driver driver(resolver_for(file.parent_path()));
     if (optimize) {
-        auto& pipeline = driver.optimization_pipeline();
-        pipeline.add_pass(std::make_unique<eta::semantics::passes::ConstantFolding>());
-        pipeline.add_pass(std::make_unique<eta::semantics::passes::DeadCodeElimination>());
+        eta::semantics::passes::add_optimising_passes(driver.optimization_pipeline());
     }
     auto port = std::make_shared<eta::runtime::StringPort>(eta::runtime::StringPort::Mode::Output);
     driver.set_output_port(port);
