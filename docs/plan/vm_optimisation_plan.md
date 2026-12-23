@@ -16,7 +16,8 @@ Status: agreed, 2026-12-22, after review. Step 5 is step 3 of
   `when`/`unless` arm took a stray value from the frame); the emitter now
   pushes Nil. The run loop keeps its global bound check: an actor's globals
   grow while it runs.
-- Step 3 written 2026-12-22, not yet built: `run_loop_impl<Checked>`. The
+- Step 3 done 2026-12-23 (geometric mean -45%, actor rows level with direct):
+  `run_loop_impl<Checked>`. The
   checked loop is the old loop (unverified code, and everything while a
   debugger is attached). The fast loop runs verified code: no operand, slot,
   constant or jump-target checks, no `pc_` bound, the source span looked up
@@ -28,6 +29,15 @@ Status: agreed, 2026-12-22, after review. Step 5 is step 3 of
   are still one per instruction, so counts match the checked loop exactly;
   charging per call and backward jump instead is not tried yet. Primitives do
   not yet charge in proportion to their work (as before).
+- Step 4 written 2026-12-23, not yet built. A Call or TailCall to a closure
+  taking exactly its arguments skips `dispatch_callee` (same frame setup;
+  the call's reduction still counted). Opcodes IsNull, IsPair, IsEq, Not,
+  VectorRef and VectorLength, emitted by `PrimitiveSpecialisation` for direct
+  calls to the immutable built-ins; vector access shares `vector_ops.h` with the
+  primitives. Add/Sub/Mul/Div try `numeric_ops::try_fixnum_arith` in place
+  first, the integer branch `try_arith_immediate` already used. `.etac`
+  format 10; formats 3 to 9 still load. Parity test:
+  `stdlib/tests/vm_fast_paths.test.eta`.
 
 ## Rules
 - Correctness is absolute: results, output, errors and error messages are the same with and without each change.

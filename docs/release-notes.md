@@ -4,6 +4,31 @@
 
 ---
 
+## 0.4.8 (unreleased)
+
+### Added
+
+- **Sumi**, a new theme and now the default, in dark and light: quiet surfaces
+  without outlines, one orange for what a page is for, and its own chart colours.
+  The look until now is kept as **Classic**. A menu in the header chooses
+  between them, beside the dark and light button; each browser remembers both.
+- `'theme` on `ui:window` also takes a theme's name: `"classic"`, or
+  `"classic-light"` for both. `"dark"` and `"light"` work as before. An app that
+  should keep its old look by default needs `'theme "classic"`.
+
+### Changed
+
+- In a `ui:tile`, a heatmap is as high as its tile, however many rows it has.
+- A long path in `ui:text` goes on to a second line, a slider at the edge of a
+  column keeps its whole knob, and controls in a full panel keep their height.
+
+### Fixed
+
+- A `ui:tile` that starts with buttons, not a panel, had its grip over them, so a
+  click on the one in the middle missed it. The grip is now in the corner.
+
+---
+
 ## 0.4.7 (2026-12-22)
 
 ### Added

@@ -1,0 +1,125 @@
+;;; stdlib/tests/vm_fast_paths.test.eta
+;;; Direct calls to null? pair? eq? not vector-length vector-ref and + - * /
+;;; compile to VM opcodes, and the VM takes a shortcut for fixnum arithmetic
+;;; and for closures called with exactly their arity. A call through a
+;;; variable still goes to the primitive. Both must give the same results,
+;;; and the same errors.
+
+;; eta-lint:disable-file=ETA501
+(module vm_fast_paths.tests
+  (import std.test)
+  (begin
+
+    ;; Module globals: calls through these are ordinary calls to the primitives.
+    (define call-null? null?)
+    (define call-pair? pair?)
+    (define call-not not)
+    (define call-eq? eq?)
+    (define call-vector-length vector-length)
+    (define call-vector-ref vector-ref)
+    (define call+ +)
+    (define call- -)
+    (define call* *)
+    (define call/ /)
+
+    ;; A caught error as (error tag message); anything else as (value v).
+    (define (outcome result)
+      (if (and (pair? result) (eq? (car result) 'runtime-error))
+          (list 'error (car (cdr result)) (car (cdr (cdr result))))
+          (list 'value result)))
+
+    ;; Arithmetic errors are compared by tag only: the message is the
+    ;; general routine's in both cases, and that routine is not changed here.
+    (define (outcome-tag result)
+      (let ((o (outcome result)))
+        (if (eq? (car o) 'error) (list 'error (car (cdr o))) o)))
+
+    (define fixnum-max 70368744177663)
+    (define fixnum-min -70368744177664)
+
+    (define samples
+      (list '() 0 1 -1 7 #f #t 'sym "str" 1.5 (list 1 2) (cons 1 2)
+            (vector 1 2 3) (vector) fixnum-max fixnum-min))
+
+    (define numbers
+      (list 0 1 -1 2 3 7 -7 6 fixnum-max fixnum-min 1.5 -2.5 "x" '()))
+
+    (define (check-each items check)
+      (for-each check items)
+      'ok)
+
+    (define suite
+      (make-group
+        "vm-fast-paths"
+        (list
+          (make-test "null? not pair? vector-length agree with the primitives"
+            (lambda ()
+              (check-each samples
+                (lambda (v)
+                  (assert-equal (outcome (catch (call-null? v))) (outcome (catch (null? v))))
+                  (assert-equal (outcome (catch (call-not v))) (outcome (catch (not v))))
+                  (assert-equal (outcome (catch (call-pair? v))) (outcome (catch (pair? v))))
+                  (assert-equal (outcome (catch (call-vector-length v)))
+                                (outcome (catch (vector-length v))))))))
+
+          (make-test "eq? agrees with the primitive"
+            (lambda ()
+              (check-each samples
+                (lambda (a)
+                  (assert-equal (outcome (catch (call-eq? a a))) (outcome (catch (eq? a a))))
+                  (check-each samples
+                    (lambda (b)
+                      (assert-equal (outcome (catch (call-eq? a b)))
+                                    (outcome (catch (eq? a b))))))))))
+
+          (make-test "vector-ref agrees with the primitive, errors included"
+            (lambda ()
+              (let ((vectors (list (vector 10 20 30) (vector) '() "str" 5))
+                    (indexes (list 0 1 2 3 -1 1.0 "x" '() fixnum-max)))
+                (check-each vectors
+                  (lambda (v)
+                    (check-each indexes
+                      (lambda (i)
+                        (assert-equal (outcome (catch (call-vector-ref v i)))
+                                      (outcome (catch (vector-ref v i)))))))))))
+
+          (make-test "arithmetic agrees with the primitives at the fixnum edges"
+            (lambda ()
+              (check-each numbers
+                (lambda (a)
+                  (check-each numbers
+                    (lambda (b)
+                      (assert-equal (outcome-tag (catch (call+ a b))) (outcome-tag (catch (+ a b))))
+                      (assert-equal (outcome-tag (catch (call- a b))) (outcome-tag (catch (- a b))))
+                      (assert-equal (outcome-tag (catch (call* a b))) (outcome-tag (catch (* a b))))
+                      (assert-equal (outcome-tag (catch (call/ a b))) (outcome-tag (catch (/ a b))))))))))
+
+          (make-test "fixnum results"
+            (lambda ()
+              (assert-equal 3 (+ 1 2))
+              (assert-equal -1 (- 1 2))
+              (assert-equal 42 (* 6 7))
+              (assert-equal 3 (/ 9 3))
+              (assert-equal 3.5 (/ 7 2))
+              (assert-equal fixnum-max (+ (- fixnum-max 1) 1))
+              (assert-equal fixnum-min (- (+ fixnum-min 1) 1))
+              (assert-true (> (+ fixnum-max 1) fixnum-max))
+              (assert-true (< (- fixnum-min 1) fixnum-min))))
+
+          (make-test "closures by exact arity, rest lists, and wrong counts"
+            (lambda ()
+              (let ((two (lambda (a b) (list a b)))
+                    (rest (lambda (a . more) (list a more)))
+                    (count-down (lambda (n) n)))
+                (assert-equal '(1 2) (two 1 2))
+                (assert-equal '(1 (2 3)) (rest 1 2 3))
+                (assert-equal '(1 ()) (rest 1))
+                (assert-equal 'runtime.invalid-arity
+                              (car (cdr (outcome (catch (two 1))))))
+                (assert-equal 'runtime.invalid-arity
+                              (car (cdr (outcome (catch (rest))))))
+                (letrec ((loop (lambda (n acc) (if (= n 0) acc (loop (- n 1) (+ acc n))))))
+                  (assert-equal 5050 (loop 100 0)))
+                (assert-equal 9 (count-down 9))))))))
+
+    (print-tap (run suite))))

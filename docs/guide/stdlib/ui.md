@@ -260,11 +260,28 @@ export default function mount(el, props, emit) {
 
 ## Themes
 
-Apps use the Eta VS Code themes: **Eta Dark** by default, or **Eta Light**.
-`(ui:window title 'theme "light" ...)` sets an app's default. Viewers can
-switch with the header toggle (remembered per browser). In VS Code the panel
-follows the editor's theme. Chart data colours always come from the
-validated palette.
+There are two themes, each in dark and light:
+
+- **Sumi** (Japanese for ink), the default: quiet surfaces without outlines, one
+  orange for what a page is for, and chart colours after Sanzo Wada's *A
+  Dictionary of Color Combinations*.
+- **Classic**: the colours of the Eta VS Code themes, with rounded, outlined
+  panels and brighter chart colours. It was the only theme before Eta 0.4.8.
+
+Dark is the default. `'theme` on `ui:window` sets an app's own default, as a
+theme, a mode or both: `"classic"`, `"light"` or `"classic-light"`.
+
+```scheme
+(ui:window "My app" 'theme "classic-light" ...)
+```
+
+Viewers choose the theme from the menu in the header and dark or light with the
+button beside it. Each browser remembers both, and they win over the app's
+default. In VS Code the panel is dark or light as the editor is.
+
+Each theme has its own chart colours. A widget can use `var(--signal)` for the
+page's strong colour (Sumi's orange, Classic's accent), and `var(--series-1)` to
+`var(--series-8)` for the colours of a chart's series.
 
 ## State and events
 

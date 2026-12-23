@@ -249,7 +249,9 @@ public:
     /// v8 per-module extension bindings: extension primitives are linked by
     /// name, so the extension-environment hash is no longer checked.
     static constexpr uint16_t FORMAT_VERSION_V8 = 8;
-    static constexpr uint16_t FORMAT_VERSION = 9;    ///< v9 cell opcodes (layout unchanged from v8)
+    static constexpr uint16_t FORMAT_VERSION_V9 = 9; ///< v9 cell opcodes (layout unchanged from v8)
+    /// v10 opcodes for null? pair? eq? not vector-ref vector-length (layout unchanged)
+    static constexpr uint16_t FORMAT_VERSION = 10;
     static constexpr uint16_t FLAG_HAS_DEBUG = 0x0001;
     static constexpr uint16_t FLAG_HAS_PACKAGE_META = 0x0002;
     static constexpr uint16_t FLAG_HAS_DEPHASH = 0x0004;

@@ -565,6 +565,54 @@ BOOST_FIXTURE_TEST_CASE(primitive_specialisation_respects_shadowed_plus, OptFixt
     BOOST_CHECK_GE(count_opcode_all(OpCode::Call), 1);
 }
 
+BOOST_FIXTURE_TEST_CASE(primitive_specialisation_lowers_predicates_and_vector_access, OptFixture) {
+    std::vector<std::unique_ptr<OptimizationPass>> passes;
+    passes.push_back(std::make_unique<passes::PrimitiveSpecialisation>());
+
+    auto result = run_with_passes(
+        "(module m "
+        "  (define v (vector 10 20 30)) "
+        "  (define l (list 1)) "
+        "  (define result "
+        "    (if (null? l) 0 "
+        "      (if (pair? l) "
+        "        (if (not (eq? l v)) (+ (vector-ref v 1) (vector-length v)) 0) "
+        "        0))))",
+        std::move(passes));
+
+    auto decoded = ops::decode<int64_t>(result);
+    BOOST_REQUIRE(decoded.has_value());
+    BOOST_CHECK_EQUAL(*decoded, 23);
+
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::IsNull), 1);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::IsPair), 1);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::Not), 1);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::IsEq), 1);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::VectorRef), 1);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::VectorLength), 1);
+}
+
+BOOST_FIXTURE_TEST_CASE(primitive_specialisation_respects_shadowed_null, OptFixture) {
+    std::vector<std::unique_ptr<OptimizationPass>> passes;
+    passes.push_back(std::make_unique<passes::PrimitiveSpecialisation>());
+
+    /// The module's own null? and vector-ref are called, not the built-ins.
+    auto result = run_with_passes(
+        "(module m "
+        "  (define null? (lambda (x) 5)) "
+        "  (define vector-ref (lambda (v i) 6)) "
+        "  (define result (+ (null? '()) (vector-ref 0 0))))",
+        std::move(passes));
+
+    auto decoded = ops::decode<int64_t>(result);
+    BOOST_REQUIRE(decoded.has_value());
+    BOOST_CHECK_EQUAL(*decoded, 11);
+
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::IsNull), 0);
+    BOOST_CHECK_EQUAL(count_opcode_all(OpCode::VectorRef), 0);
+    BOOST_CHECK_GE(count_opcode_all(OpCode::Call), 2);
+}
+
 BOOST_FIXTURE_TEST_CASE(primitive_specialisation_rewrites_tail_primitive_call, OptFixture) {
     std::vector<std::unique_ptr<OptimizationPass>> passes;
     passes.push_back(std::make_unique<passes::PrimitiveSpecialisation>());

@@ -182,49 +182,77 @@ public:
     };
     using ThreadDebugListener = std::function<void(const ThreadDebugEvent&)>;
 
+    /**
+     * The debug listener, held apart from the manager: worker threads keep a
+     * share of it, because a thread still running when the manager is
+     * destroyed is detached and outlives it. The manager's destructor clears
+     * the listener, so such a thread then notifies nobody.
+     */
+    class ThreadEvents {
+    public:
+        void set_listener(ThreadDebugListener fn) {
+            std::lock_guard<std::mutex> lk(mu_);
+            listener_ = std::move(fn);
+        }
+
+        [[nodiscard]] ThreadDebugListener listener() const {
+            std::lock_guard<std::mutex> lk(mu_);
+            return listener_;
+        }
+
+        /**
+         * Called by the Driver-supplied worker lambda from inside the spawned
+         * thread, *after* it has constructed the child VM/Driver.
+         *
+         * Looks up the current thread's process-manager index from a thread-local
+         * cookie installed by spawn_thread_with / spawn_thread, then invokes the
+         * debug listener (if any) with a Started event.  Safe to call when no
+         * listener is installed.
+         */
+        void started(void* vm, void* driver, std::string name) const {
+            ThreadDebugListener cb = listener();
+            if (!cb) return;
+            ThreadDebugEvent ev;
+            ev.kind   = ThreadDebugEvent::Kind::Started;
+            ev.index  = current_thread_index();
+            ev.vm     = vm;
+            ev.driver = driver;
+            ev.name   = std::move(name);
+            try { cb(ev); } catch (...) {}
+        }
+
+        /// Counterpart of started, called just before worker exit.
+        void exited(void* vm = nullptr) const {
+            ThreadDebugListener cb = listener();
+            if (!cb) return;
+            ThreadDebugEvent ev;
+            ev.kind  = ThreadDebugEvent::Kind::Exited;
+            ev.index = current_thread_index();
+            ev.vm    = vm;
+            try { cb(ev); } catch (...) {}
+        }
+
+    private:
+        mutable std::mutex  mu_;
+        ThreadDebugListener listener_;
+    };
+
+    /// For worker threads: valid after this manager is destroyed.
+    [[nodiscard]] std::shared_ptr<const ThreadEvents> thread_events() const { return thread_events_; }
+
     /// Install / replace the debug listener.  May be called from any thread.
-    void set_debug_listener(ThreadDebugListener fn) {
-        std::lock_guard<std::mutex> lk(mu_);
-        debug_listener_ = std::move(fn);
-    }
+    void set_debug_listener(ThreadDebugListener fn) { thread_events_->set_listener(std::move(fn)); }
 
     /// Returns a copy of the current debug listener (may be empty).
-    ThreadDebugListener debug_listener_copy() const {
-        std::lock_guard<std::mutex> lk(mu_);
-        return debug_listener_;
-    }
+    ThreadDebugListener debug_listener_copy() const { return thread_events_->listener(); }
 
-    /**
-     * Called by the Driver-supplied worker lambda from inside the spawned
-     * thread, *after* it has constructed the child VM/Driver.
-     *
-     * Looks up the current thread's process-manager index from a thread-local
-     * cookie installed by spawn_thread_with / spawn_thread, then invokes the
-     * debug listener (if any) with a Started event.  Safe to call when no
-     * listener is installed.
-     */
+    /// See ThreadEvents::started; worker threads call thread_events() instead.
     void notify_thread_started(void* vm, void* driver, std::string name) {
-        ThreadDebugListener cb = debug_listener_copy();
-        if (!cb) return;
-        ThreadDebugEvent ev;
-        ev.kind   = ThreadDebugEvent::Kind::Started;
-        ev.index  = current_thread_index();
-        ev.vm     = vm;
-        ev.driver = driver;
-        ev.name   = std::move(name);
-        try { cb(ev); } catch (...) {}
+        thread_events_->started(vm, driver, std::move(name));
     }
 
-    /// Counterpart of notify_thread_started, called just before worker exit.
-    void notify_thread_exited(void* vm = nullptr) {
-        ThreadDebugListener cb = debug_listener_copy();
-        if (!cb) return;
-        ThreadDebugEvent ev;
-        ev.kind  = ThreadDebugEvent::Kind::Exited;
-        ev.index = current_thread_index();
-        ev.vm    = vm;
-        try { cb(ev); } catch (...) {}
-    }
+    /// See ThreadEvents::exited.
+    void notify_thread_exited(void* vm = nullptr) { thread_events_->exited(vm); }
 
     /// Returns the process-manager index for the *current* worker thread, or -1.
     static int current_thread_index() noexcept { return current_thread_index_tls_(); }
@@ -359,7 +387,7 @@ private:
     std::vector<ThreadHandle> threads_;
     ThreadWorkerFn            worker_factory_;
     ClosureWorkerFn           closure_worker_factory_;
-    ThreadDebugListener       debug_listener_;
+    std::shared_ptr<ThreadEvents> thread_events_ = std::make_shared<ThreadEvents>();
 
     /**
      * Thread-local cookie holding the process-manager index of the *current*
@@ -418,7 +446,12 @@ inline ProcessManager::~ProcessManager() {
         }
     }
 #endif
-    /// Detach actor threads (don't block on potentially-blocked recv!)
+    /**
+     * Detach actor threads (don't block on potentially-blocked recv!). They
+     * outlive this manager, so the listener, which may point into whoever
+     * installed it, is dropped first: their last notification goes nowhere.
+     */
+    thread_events_->set_listener({});
     for (auto& th : threads_) {
         if (th.thread.joinable()) th.thread.detach();
     }

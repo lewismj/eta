@@ -85,6 +85,12 @@ BOOST_AUTO_TEST_CASE(disasm_all_opcodes_have_names) {
     check(OpCode::MakeCell);
     check(OpCode::CellRef);
     check(OpCode::CellSet);
+    check(OpCode::IsNull);
+    check(OpCode::IsPair);
+    check(OpCode::IsEq);
+    check(OpCode::Not);
+    check(OpCode::VectorRef);
+    check(OpCode::VectorLength);
     check(OpCode::_Reserved1);
     check(OpCode::_Reserved2);
     check(OpCode::NumCmp);

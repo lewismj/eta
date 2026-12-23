@@ -121,6 +121,12 @@ public:
                 case OpCode::MakeCell:
                 case OpCode::CellRef:
                 case OpCode::CellSet:
+                case OpCode::IsNull:
+                case OpCode::IsPair:
+                case OpCode::IsEq:
+                case OpCode::Not:
+                case OpCode::VectorRef:
+                case OpCode::VectorLength:
                 case OpCode::_Reserved1:
                 case OpCode::_Reserved2:
                     /// No arg to display

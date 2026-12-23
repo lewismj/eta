@@ -163,9 +163,14 @@ bool SessionActorRuntime::install_mailbox(runtime::memory::heap::Heap& heap,
 void SessionActorRuntime::install_worker_factories(const std::string& module_search_path,
                                                    StreamSink stdout_sink,
                                                    StreamSink stderr_sink) {
-    auto* process_manager = &impl_->process_manager;
+    /**
+     * Not the manager itself: a worker still running when its Driver is
+     * destroyed is detached and outlives the manager, so it keeps its own
+     * share of the thread events.
+     */
+    auto thread_events = impl_->process_manager.native_process_manager().thread_events();
     ProcessManager::ThreadWorkerFn thread_worker_fn =
-        [module_search_path, process_manager, stdout_sink, stderr_sink](
+        [module_search_path, thread_events, stdout_sink, stderr_sink](
             const std::string& th_module_path,
             const std::string& th_func_name,
             const std::string& th_endpoint,
@@ -210,7 +215,7 @@ void SessionActorRuntime::install_worker_factories(const std::string& module_sea
              */
             std::string th_name = fs::path(th_module_path).stem().string();
             if (!th_func_name.empty()) th_name += " (" + th_func_name + ")";
-            process_manager->notify_thread_started(
+            thread_events->started(
                 static_cast<void*>(&child.vm()),
                 static_cast<void*>(&child),
                 std::move(th_name));
@@ -223,13 +228,13 @@ void SessionActorRuntime::install_worker_factories(const std::string& module_sea
             }
             call_src += ")";
             child.run_source(call_src);
-            process_manager->notify_thread_exited(static_cast<void*>(&child.vm()));
+            thread_events->exited(static_cast<void*>(&child.vm()));
         } catch (...) {}
         alive->store(false, std::memory_order_release);
     };
 
     ProcessManager::ClosureWorkerFn closure_worker_fn =
-        [module_search_path, process_manager, stdout_sink, stderr_sink](
+        [module_search_path, thread_events, stdout_sink, stderr_sink](
             const std::string& th_endpoint,
             ProcessManager::SerializedClosure sc,
             std::shared_ptr<std::atomic<bool>> alive) noexcept
@@ -342,14 +347,14 @@ void SessionActorRuntime::install_worker_factories(const std::string& module_sea
             }
 
             /// Call the thunk with 0 arguments.
-            process_manager->notify_thread_started(
+            thread_events->started(
                 static_cast<void*>(&child.vm()),
                 static_cast<void*>(&child),
                 "(spawn-thread)");
             auto result = child.vm().call_value(*closure_val, {});
             if (!result) {
             }
-            process_manager->notify_thread_exited(static_cast<void*>(&child.vm()));
+            thread_events->exited(static_cast<void*>(&child.vm()));
         } catch (const std::exception&) {
         } catch (...) {
         }

@@ -102,6 +102,20 @@ by index rather than raw pointer.
 | `Cons` | — | car cdr → pair | Allocate cons cell |
 | `Car` | — | pair → car | First element |
 | `Cdr` | — | pair → cdr | Rest element |
+| `IsNull` | — | v → bool | `(null? v)` |
+| `IsPair` | — | v → bool | `(pair? v)` |
+| `IsEq` | — | a b → bool | `(eq? a b)`: the same value bits |
+| `Not` | — | v → bool | `(not v)` |
+| `VectorRef` | — | vec idx → elem | `(vector-ref vec idx)` |
+| `VectorLength` | — | vec → n | `(vector-length vec)` |
+
+The compiler emits these for a direct call to the built-in procedure. A call
+to a module's own definition of the same name, or through a variable, stays an
+ordinary call. Results and errors are those of the primitive. `Add`, `Sub`,
+`Mul` and `Div` compute two fixnums in place when the exact result is a
+fixnum, and otherwise take the general numeric path. The opcodes from `IsNull`
+on are in `.etac` format 10, which Eta 0.4.8 and later read; files in formats 3
+to 9 still load.
 
 ### Exception Handling
 

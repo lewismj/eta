@@ -1,9 +1,11 @@
-import { readFileSync } from 'node:fs';
+/// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 import {
   CATEGORICAL, divergingScale, heatScale, hexToRgb, oklabToRgb, rampAt, rgbToHex, rgbToOklab, sequentialScale, seriesColor,
   symmetricExtent, type Theme,
 } from './color';
+import sumiCss from '../sumi.css?raw';
+import classicCss from '../theme.css?raw';
 
 const lightness = (hex: string) => rgbToOklab(hexToRgb(hex))[0];
 
@@ -168,9 +170,8 @@ describe('Sumi', () => {
 });
 
 describe('the --series-* tokens', () => {
-  const css = (file: string) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
   const series = (text: string) => [...text.matchAll(/--series-[1-8]: (#[0-9a-f]{6});/g)].map((m) => m[1]);
-  it.each([['sumi.css', 'sumi'], ['theme.css', 'classic']] as const)('of %s are the palette', (file, look) => {
-    expect(series(css(file))).toEqual([...CATEGORICAL[`${look}-dark`], ...CATEGORICAL[`${look}-light`]]);
+  it.each([['sumi', sumiCss], ['classic', classicCss]] as const)('of %s are its palette', (look, css) => {
+    expect(series(css)).toEqual([...CATEGORICAL[`${look}-dark`], ...CATEGORICAL[`${look}-light`]]);
   });
 });

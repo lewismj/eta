@@ -2341,6 +2341,13 @@ pre.code {
   opacity: 0.35;
   transition: opacity var(--t-fast) var(--ease-out);
 }
+/* A panel's top edge is empty; a tile that starts with anything else, such as
+   a row of buttons, has its grip in the corner, not over the buttons. */
+.grid-tile:not(:has(> .grid-body > :is(.panel, .plot, .table-card, .card))) > .grid-grip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
 .grid-tile:hover > .grid-grip,
 .grid-grip:focus-visible,
 .grid-grip[aria-pressed='true'] {

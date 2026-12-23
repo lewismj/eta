@@ -219,6 +219,7 @@ BytecodeSerializer::check_freshness(const EtacFile& file, const FreshnessContext
         && file.format_version != FORMAT_VERSION_V6
         && file.format_version != FORMAT_VERSION_V7
         && file.format_version != FORMAT_VERSION_V8
+        && file.format_version != FORMAT_VERSION_V9
         && file.format_version != FORMAT_VERSION) {
         return FreshnessResult{
             .status = FreshnessStatus::UnsupportedFormat,
@@ -722,6 +723,7 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
         && version != FORMAT_VERSION_V6
         && version != FORMAT_VERSION_V7
         && version != FORMAT_VERSION_V8
+        && version != FORMAT_VERSION_V9
         && version != FORMAT_VERSION) {
         return std::unexpected(SerializerError::VersionMismatch);
     }

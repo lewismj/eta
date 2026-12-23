@@ -6,6 +6,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <chrono>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@
 
 #include "eta/runtime/memory/heap.h"
 #include "eta/runtime/nanbox.h"
+#include "eta/nng/process_mgr.h"
 #include "eta/nng/session_actor_runtime.h"
 
 namespace {
@@ -67,6 +69,25 @@ BOOST_AUTO_TEST_CASE(actor_lifecycle_listener_maps_events_and_can_be_cleared) {
     runtime.on_actor_lifecycle({});
     pm->notify_thread_started(nullptr, nullptr, "worker-beta");
     BOOST_TEST(events.size() == 2u);
+}
+
+/**
+ * A worker still running when its Driver goes is detached and outlives the
+ * process manager. Its last notification must touch neither the destroyed
+ * manager nor the listener, which may point into whoever installed it.
+ */
+BOOST_AUTO_TEST_CASE(thread_events_outlive_their_process_manager) {
+    std::shared_ptr<const eta::nng::ProcessManager::ThreadEvents> events;
+    int calls = 0;
+    {
+        eta::nng::ProcessManager pm;
+        pm.set_debug_listener([&calls](const eta::nng::ProcessManager::ThreadDebugEvent&) { ++calls; });
+        events = pm.thread_events();
+        events->started(nullptr, nullptr, "worker");
+        BOOST_TEST(calls == 1);
+    }
+    events->exited();
+    BOOST_TEST(calls == 1);
 }
 
 BOOST_AUTO_TEST_CASE(install_mailbox_dials_endpoint_and_sets_mailbox_value) {

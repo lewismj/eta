@@ -13,8 +13,9 @@ time except the built files.
   Lucide's licence to `licenses/lucide.txt` beside the bundle.
 - **Output:** `stdlib/native/ui/web/` (git-ignored), which ships in
   the eta-ui sidecar package.
-- **Design tokens:** `src/theme.css`. Chart colours are the validated
-  reference palette; the GPU engine reads them from CSS.
+- **Themes:** `src/theme.css` has the design tokens, Classic's colours and every
+  shared rule; `src/sumi.css` lays Sumi, the default, over it. Data colours in
+  charts are in `src/chart/color.ts`, a palette for each. `src/theme.ts` chooses.
 
 ## Building
 

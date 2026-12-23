@@ -67,6 +67,10 @@ Effect effect_of(const Instruction& instr) {
         case CopyTerm:
         case MakeCell:
         case CellRef:
+        case IsNull:
+        case IsPair:
+        case Not:
+        case VectorLength:
             return {1, 1, Flow::Next};
         case Cons:
         case Add:
@@ -77,6 +81,8 @@ Effect effect_of(const Instruction& instr) {
         case NumCmp:
         case CallWithValues:
         case Unify:
+        case IsEq:
+        case VectorRef:
             return {2, 1, Flow::Next};
         case PatchClosureUpval:
         case CellSet:

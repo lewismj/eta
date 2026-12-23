@@ -20,6 +20,7 @@
 #include "eta/runtime/port.h"
 #include "eta/runtime/clp/domain.h"
 #include "eta/runtime/prof/profiler.h"
+#include "eta/runtime/vector_ops.h"
 #include <bit>
 
 namespace eta::runtime::vm {
@@ -78,6 +79,10 @@ constexpr std::string_view kNonLocalTransferSentinel = "__eta.non_local_transfer
         case OpCode::CopyTerm:
         case OpCode::MakeCell:
         case OpCode::CellRef:
+        case OpCode::IsNull:
+        case OpCode::IsPair:
+        case OpCode::Not:
+        case OpCode::VectorLength:
             return 1;
         case OpCode::Cons:
         case OpCode::Add:
@@ -91,6 +96,8 @@ constexpr std::string_view kNonLocalTransferSentinel = "__eta.non_local_transfer
         case OpCode::CellSet:
         case OpCode::Throw:
         case OpCode::Unify:
+        case OpCode::IsEq:
+        case OpCode::VectorRef:
             return 2;
         case OpCode::DynamicWind:
             return 3;
@@ -849,6 +856,36 @@ std::expected<DispatchResult, RuntimeError> VM::dispatch_callee(
     return route_runtime_error(RuntimeError{VMError{RuntimeErrorCode::TypeError, "Callee is not a function"}});
 }
 
+const BytecodeFunction* VM::exact_arity_closure(LispVal callee, uint32_t argc) {
+    const auto* closure = try_get_as<ObjectKind::Closure, Closure>(callee);
+    if (!closure) return nullptr;
+    const BytecodeFunction* func = closure->func;
+    return (!func->has_rest && func->arity == argc) ? func : nullptr;
+}
+
+std::expected<void, RuntimeError> VM::reuse_frame(const BytecodeFunction* func, LispVal closure,
+                                                  uint32_t argc) {
+    prof::runtime_profiler().on_tail_reuse(func);
+    current_func_ = func;
+    current_closure_ = closure;
+
+    /// Move new arguments to current fp_
+    const uint32_t new_args_start = static_cast<uint32_t>(stack_.size() - argc);
+    for (uint32_t i = 0; i < argc; ++i) {
+        stack_[fp_ + i] = stack_[new_args_start + i];
+    }
+    /// Ensure we don't chop off moved arguments if stack_size is small
+    const uint32_t needed_size = std::max(current_func_->stack_size, argc);
+    stack_.resize(fp_ + needed_size, Nil);
+    pc_ = 0;
+
+    if (current_func_->has_rest) {
+        auto r = pack_rest_args(argc, current_func_->arity);
+        if (!r) return std::unexpected(r.error());
+    }
+    return {};
+}
+
 void VM::unpack_to_stack(LispVal value) {
     if (auto* mv = try_get_as<ObjectKind::MultipleValues, types::MultipleValues>(value)) {
         for (const auto& v : mv->vals) {
@@ -921,6 +958,17 @@ std::expected<VM::ExecuteSliceStatus, RuntimeError> VM::run_loop() {
             }                                                                  \
             return std::optional<ExecuteSliceStatus>{};                        \
         }                                                                      \
+    }
+
+/**
+ * The reduction dispatch_callee charges for a call, for calls that skip it:
+ * at once in the checked loop, at the next safepoint in the fast one.
+ */
+#define ETA_CHARGE_CALL()                                                      \
+    if constexpr (Checked) {                                                   \
+        charge_reductions();                                                   \
+    } else {                                                                   \
+        ++unaccounted_reductions_;                                             \
     }
 
 template <bool Checked>
@@ -1261,6 +1309,13 @@ std::expected<std::optional<VM::ExecuteSliceStatus>, RuntimeError> VM::run_loop_
                 uint32_t argc = instr.arg;
                 LispVal callee = pop();
 
+                /// A closure taking exactly these arguments: straight to its frame.
+                if (const BytecodeFunction* target = exact_arity_closure(callee, argc)) {
+                    ETA_CHARGE_CALL()
+                    setup_frame(target, callee, argc);
+                    break;
+                }
+
                 temp_roots_.push_back(callee);
                 auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/false, instr_span(),
                                                    /*retry_on_block=*/true);
@@ -1353,6 +1408,18 @@ std::expected<std::optional<VM::ExecuteSliceStatus>, RuntimeError> VM::run_loop_
             case OpCode::Sub:
             case OpCode::Mul:
             case OpCode::Div: {
+                /// Two fixnums with a fixnum result: in place, without the general routine.
+                static_assert(static_cast<int>(OpCode::Sub) - static_cast<int>(OpCode::Add) == 1
+                           && static_cast<int>(OpCode::Mul) - static_cast<int>(OpCode::Add) == 2
+                           && static_cast<int>(OpCode::Div) - static_cast<int>(OpCode::Add) == 3);
+                const auto arith = static_cast<numeric_ops::ArithOp>(
+                    static_cast<int>(instr.opcode) - static_cast<int>(OpCode::Add));
+                const std::size_t top = stack_.size();
+                if (LispVal result{}; numeric_ops::try_fixnum_arith(arith, stack_[top - 2], stack_[top - 1], result)) {
+                    stack_[top - 2] = result;
+                    stack_.pop_back();
+                    break;
+                }
                 auto res = do_binary_arithmetic(instr.opcode);
                 if (!res) {
                     /// Catchable, exactly like the equivalent primitive call
@@ -1387,10 +1454,55 @@ std::expected<std::optional<VM::ExecuteSliceStatus>, RuntimeError> VM::run_loop_
                 push((*cons)->cdr);
                 break;
             }
+            /// The built-ins null? not eq? pair? vector-length vector-ref, inline.
+            case OpCode::IsNull:
+                stack_.back() = (stack_.back() == Nil) ? True : False;
+                break;
+            case OpCode::Not:
+                stack_.back() = (stack_.back() == False) ? True : False;
+                break;
+            case OpCode::IsEq: {
+                const LispVal b = pop();
+                stack_.back() = (stack_.back() == b) ? True : False;
+                break;
+            }
+            case OpCode::IsPair:
+                stack_.back() = try_get_as<ObjectKind::Cons, Cons>(stack_.back()) ? True : False;
+                break;
+            case OpCode::VectorLength: {
+                auto length = vector_ops::length(heap_, pop());
+                if (!length) {
+                    /// Catchable, exactly like the equivalent primitive call
+                    auto handled = do_runtime_error(length.error(), instr_span());
+                    if (!handled) return std::unexpected(handled.error());
+                    break;
+                }
+                push(*length);
+                break;
+            }
+            case OpCode::VectorRef: {
+                const LispVal index = pop();
+                const LispVal vec = pop();
+                auto element = vector_ops::ref(heap_, vec, index);
+                if (!element) {
+                    auto handled = do_runtime_error(element.error(), instr_span());
+                    if (!handled) return std::unexpected(handled.error());
+                    break;
+                }
+                push(*element);
+                break;
+            }
             case OpCode::TailCall: {
                 ETA_FAST_SAFEPOINT()
                 uint32_t argc = instr.arg;
                 LispVal callee = pop();
+
+                if (const BytecodeFunction* target = exact_arity_closure(callee, argc)) {
+                    ETA_CHARGE_CALL()
+                    auto reused = reuse_frame(target, callee, argc);
+                    if (!reused) return std::unexpected(reused.error());
+                    break;
+                }
 
                 temp_roots_.push_back(callee);
                 auto dispatch_res = dispatch_callee(callee, argc, /*is_tail=*/true, instr_span(),
@@ -1399,24 +1511,8 @@ std::expected<std::optional<VM::ExecuteSliceStatus>, RuntimeError> VM::run_loop_
                 if (!dispatch_res) return std::unexpected(dispatch_res.error());
 
                 if (dispatch_res->action == DispatchAction::TailReuse) {
-                    prof::runtime_profiler().on_tail_reuse(dispatch_res->func);
-                    current_func_ = dispatch_res->func;
-                    current_closure_ = dispatch_res->closure;
-
-                    /// Move new arguments to current fp_
-                    uint32_t new_args_start = static_cast<uint32_t>(stack_.size() - argc);
-                    for (uint32_t i = 0; i < argc; ++i) {
-                        stack_[fp_ + i] = stack_[new_args_start + i];
-                    }
-                    /// Ensure we don't chop off moved arguments if stack_size is small
-                    uint32_t needed_size = std::max(current_func_->stack_size, argc);
-                    stack_.resize(fp_ + needed_size, Nil);
-                    pc_ = 0;
-
-                    if (current_func_->has_rest) {
-                        auto r = pack_rest_args(argc, current_func_->arity);
-                        if (!r) return std::unexpected(r.error());
-                    }
+                    auto reused = reuse_frame(dispatch_res->func, dispatch_res->closure, argc);
+                    if (!reused) return std::unexpected(reused.error());
                 } else if (dispatch_res->action == DispatchAction::Continue) {
                     /**
                      * TailCall to primitive - result already pushed.
@@ -1501,22 +1597,8 @@ std::expected<std::optional<VM::ExecuteSliceStatus>, RuntimeError> VM::run_loop_
                         if (!r) return std::unexpected(r.error());
                     }
                 } else if (dispatch_res->action == DispatchAction::TailReuse) {
-                    prof::runtime_profiler().on_tail_reuse(dispatch_res->func);
-                    current_func_ = dispatch_res->func;
-                    current_closure_ = dispatch_res->closure;
-
-                    uint32_t new_args_start = static_cast<uint32_t>(stack_.size() - final_argc);
-                    for (uint32_t i = 0; i < final_argc; ++i) {
-                        stack_[fp_ + i] = stack_[new_args_start + i];
-                    }
-                    uint32_t needed_size = std::max(current_func_->stack_size, final_argc);
-                    stack_.resize(fp_ + needed_size, Nil);
-                    pc_ = 0;
-
-                    if (current_func_->has_rest) {
-                        auto r = pack_rest_args(final_argc, current_func_->arity);
-                        if (!r) return std::unexpected(r.error());
-                    }
+                    auto reused = reuse_frame(dispatch_res->func, dispatch_res->closure, final_argc);
+                    if (!reused) return std::unexpected(reused.error());
                 } else if (dispatch_res->action == DispatchAction::Continue) {
                     if (is_tail) {
                         auto res = handle_return(pop());
@@ -1676,6 +1758,7 @@ std::expected<std::optional<VM::ExecuteSliceStatus>, RuntimeError> VM::run_loop_
 }
 
 #undef ETA_FAST_SAFEPOINT
+#undef ETA_CHARGE_CALL
 
 /**
  * Numeric Helpers - Using ValueVisitor from value_visit.h

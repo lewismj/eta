@@ -38,6 +38,8 @@ export default defineConfig({
   // Unit tests cover pure logic (framing, scales, transitions): no DOM needed.
   test: {
     environment: 'node',
+    // color.test.ts reads the stylesheets; without this they come out empty.
+    css: true,
     include: ['src/**/*.test.{ts,tsx}'],
   },
 } as import('vite').UserConfig);

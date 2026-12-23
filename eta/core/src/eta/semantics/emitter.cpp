@@ -32,6 +32,12 @@ runtime::vm::OpCode opcode_for_primitive(core::PrimitiveKind kind) {
         case core::PrimitiveKind::Gt:
         case core::PrimitiveKind::Le:
         case core::PrimitiveKind::Ge:   return runtime::vm::OpCode::NumCmp;
+        case core::PrimitiveKind::NullP:        return runtime::vm::OpCode::IsNull;
+        case core::PrimitiveKind::PairP:        return runtime::vm::OpCode::IsPair;
+        case core::PrimitiveKind::EqP:          return runtime::vm::OpCode::IsEq;
+        case core::PrimitiveKind::Not:          return runtime::vm::OpCode::Not;
+        case core::PrimitiveKind::VectorRef:    return runtime::vm::OpCode::VectorRef;
+        case core::PrimitiveKind::VectorLength: return runtime::vm::OpCode::VectorLength;
     }
     return OpCode::Nop;
 }
@@ -53,6 +59,12 @@ uint32_t cmp_arg_for_primitive(core::PrimitiveKind kind) {
         case core::PrimitiveKind::Mul:
         case core::PrimitiveKind::Div:
         case core::PrimitiveKind::Eq:
+        case core::PrimitiveKind::NullP:
+        case core::PrimitiveKind::PairP:
+        case core::PrimitiveKind::EqP:
+        case core::PrimitiveKind::Not:
+        case core::PrimitiveKind::VectorRef:
+        case core::PrimitiveKind::VectorLength:
             break;
     }
     return 0;
@@ -317,6 +329,10 @@ void Emitter::emit_primitive_call(const core::PrimitiveCall& n, Context& ctx, co
     switch (n.kind) {
         case core::PrimitiveKind::Car:
         case core::PrimitiveKind::Cdr:
+        case core::PrimitiveKind::NullP:
+        case core::PrimitiveKind::PairP:
+        case core::PrimitiveKind::Not:
+        case core::PrimitiveKind::VectorLength:
             assert(n.args.size() == 1);
             break;
         case core::PrimitiveKind::Cons:
@@ -330,6 +346,8 @@ void Emitter::emit_primitive_call(const core::PrimitiveCall& n, Context& ctx, co
         case core::PrimitiveKind::Gt:
         case core::PrimitiveKind::Le:
         case core::PrimitiveKind::Ge:
+        case core::PrimitiveKind::EqP:
+        case core::PrimitiveKind::VectorRef:
             assert(n.args.size() == 2);
             break;
     }

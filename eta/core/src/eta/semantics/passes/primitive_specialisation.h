@@ -16,7 +16,8 @@ namespace eta::semantics::passes {
  *
  * The pass recognizes calls to immutable builtin globals and replaces them
  * with `core::PrimitiveCall`, which the emitter lowers directly to existing
- * VM opcodes (`Add`, `Sub`, `Mul`, `Div`, `NumCmp`, `Cons`, `Car`, `Cdr`).
+ * VM opcodes (`Add`, `Sub`, `Mul`, `Div`, `NumCmp`, `Cons`, `Car`, `Cdr`,
+ * `IsNull`, `IsPair`, `IsEq`, `Not`, `VectorRef`, `VectorLength`).
  * Arithmetic calls with three or more arguments become a left-associated
  * chain of binary opcodes.
  *
@@ -123,6 +124,10 @@ private:
         unary_primitive_from_name(std::string_view name) {
             if (name == "car") return core::PrimitiveKind::Car;
             if (name == "cdr") return core::PrimitiveKind::Cdr;
+            if (name == "null?") return core::PrimitiveKind::NullP;
+            if (name == "pair?") return core::PrimitiveKind::PairP;
+            if (name == "not") return core::PrimitiveKind::Not;
+            if (name == "vector-length") return core::PrimitiveKind::VectorLength;
             return std::nullopt;
         }
 
@@ -139,6 +144,8 @@ private:
             if (name == "<=") return core::PrimitiveKind::Le;
             if (name == ">=") return core::PrimitiveKind::Ge;
             if (name == "cons") return core::PrimitiveKind::Cons;
+            if (name == "eq?") return core::PrimitiveKind::EqP;
+            if (name == "vector-ref") return core::PrimitiveKind::VectorRef;
             return std::nullopt;
         }
     };

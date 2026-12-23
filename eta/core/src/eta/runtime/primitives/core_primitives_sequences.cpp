@@ -18,6 +18,7 @@
 #include "eta/runtime/numeric_value.h"
 #include "eta/runtime/string_view.h"
 #include "eta/runtime/util/siphash.h"
+#include "eta/runtime/vector_ops.h"
 #include "eta/runtime/vm/vm.h"
 
 namespace eta::runtime {
@@ -734,25 +735,13 @@ void PrimReg::register_sequences_collections_and_atoms_bridge() {
         return make_vector(heap, std::move(elems));
     });
 
+    /// Shared with the VM's VectorLength and VectorRef opcodes (vector_ops.h).
     env.register_builtin("vector-length", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject)
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "vector-length: not a vector"}});
-        auto* vec = heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(args[0]));
-        if (!vec) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "vector-length: not a vector"}});
-        return make_fixnum(heap, static_cast<int64_t>(vec->elements.size()));
+        return vector_ops::length(rt.heap(), args[0]);
     });
 
     env.register_builtin("vector-ref", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::HeapObject)
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "vector-ref: not a vector"}});
-        auto* vec = heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(args[0]));
-        if (!vec) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "vector-ref: not a vector"}});
-        auto idx = classify_numeric(args[1], heap);
-        if (!idx.is_valid() || idx.is_flonum() || idx.int_val < 0 || static_cast<size_t>(idx.int_val) >= vec->elements.size())
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "vector-ref: index out of bounds"}});
-        return vec->elements[static_cast<size_t>(idx.int_val)];
+        return vector_ops::ref(rt.heap(), args[0], args[1]);
     });
 
     env.register_builtin("vector-set!", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {

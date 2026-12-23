@@ -206,21 +206,14 @@ compare(Heap& heap, const CmpOp op, const LispVal a, const LispVal b) {
  * non-numbers, results outside the immediate fixnum range, exact division
  * that is not exact, division by zero).
  */
-[[nodiscard]] inline bool try_arith_immediate(const ArithOp op, const LispVal a, const LispVal b,
-                                              LispVal& out) noexcept {
-    NumericValue na{};
-    NumericValue nb{};
-    if (!classify_immediate(a, na) || !classify_immediate(b, nb)) return false;
-
-    if (na.is_flonum() || nb.is_flonum()) {
-        if (op == ArithOp::Div && nb.is_fixnum() && nb.int_val == 0) return false;
-        out = *ops::encode(apply_double(op, na.as_double(), nb.as_double()));
-        return true;
-    }
-
+/**
+ * x op y for two immediate fixnums, when the exact result is a fixnum too.
+ * False on overflow, a zero divisor or an inexact quotient: the general
+ * routine decides those.
+ */
+[[nodiscard]] inline bool fixnum_arith(const ArithOp op, const int64_t x, const int64_t y,
+                                       LispVal& out) noexcept {
     /// Both operands are 47-bit immediates, so Add/Sub cannot overflow int64.
-    const int64_t x = na.int_val;
-    const int64_t y = nb.int_val;
     int64_t r = 0;
     switch (op) {
         case ArithOp::Add: r = x + y; break;
@@ -236,6 +229,35 @@ compare(Heap& heap, const CmpOp op, const LispVal a, const LispVal b) {
     if (r < constants::FIXNUM_MIN || r > constants::FIXNUM_MAX) return false;
     out = ops::box(Tag::Fixnum, static_cast<uint64_t>(r));
     return true;
+}
+
+[[nodiscard]] inline bool try_arith_immediate(const ArithOp op, const LispVal a, const LispVal b,
+                                              LispVal& out) noexcept {
+    NumericValue na{};
+    NumericValue nb{};
+    if (!classify_immediate(a, na) || !classify_immediate(b, nb)) return false;
+
+    if (na.is_flonum() || nb.is_flonum()) {
+        if (op == ArithOp::Div && nb.is_fixnum() && nb.int_val == 0) return false;
+        out = *ops::encode(apply_double(op, na.as_double(), nb.as_double()));
+        return true;
+    }
+    return fixnum_arith(op, na.int_val, nb.int_val, out);
+}
+
+/**
+ * The VM's first try for + - * /: both operands immediate fixnums, tested
+ * with one mask each, and a fixnum result. Gives what try_arith_immediate
+ * gives for such operands; false sends everything else to the general path.
+ */
+[[nodiscard]] inline bool try_fixnum_arith(const ArithOp op, const LispVal a, const LispVal b,
+                                           LispVal& out) noexcept {
+    constexpr uint64_t kTagBits = constants::BOXED_PATTERN_MASK
+                                | (constants::TAG_MASK << constants::TAG_SHIFT);
+    constexpr uint64_t kFixnumBits = ops::box(Tag::Fixnum, 0);
+    if (((a & kTagBits) != kFixnumBits) | ((b & kTagBits) != kFixnumBits)) return false;
+    return fixnum_arith(op, ops::sign_extend_fixnum(ops::payload(a)),
+                        ops::sign_extend_fixnum(ops::payload(b)), out);
 }
 
 } ///< namespace eta::runtime::numeric_ops

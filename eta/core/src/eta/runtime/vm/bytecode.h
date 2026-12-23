@@ -117,6 +117,18 @@ enum class OpCode : std::uint8_t {
     CellSet,        ///< [value cell ->] pop cell, pop value; store value in the cell
 
     /**
+     * Built-in predicates and accessors, emitted for direct calls to the
+     * built-in (never one a module redefines). Each gives the result and
+     * error of the primitive it stands for.
+     */
+    IsNull,         ///< [v -> bool] (null? v)
+    IsPair,         ///< [v -> bool] (pair? v)
+    IsEq,           ///< [a b -> bool] (eq? a b): the same bits
+    Not,            ///< [v -> bool] (not v)
+    VectorRef,      ///< [vec idx -> elem] (vector-ref vec idx)
+    VectorLength,   ///< [vec -> n] (vector-length vec)
+
+    /**
      * WAM-style logic opcodes in the shared VM opcode table.
      *
      * Values are assigned in the 0x80-0xBF range so future WAM expansion
@@ -199,6 +211,12 @@ constexpr const char* to_string(OpCode op) noexcept {
         case MakeCell:          return "MakeCell";
         case CellRef:           return "CellRef";
         case CellSet:           return "CellSet";
+        case IsNull:            return "IsNull";
+        case IsPair:            return "IsPair";
+        case IsEq:              return "IsEq";
+        case Not:               return "Not";
+        case VectorRef:         return "VectorRef";
+        case VectorLength:      return "VectorLength";
         case WamGetVar:         return "WamGetVar";
         case WamGetVal:         return "WamGetVal";
         case WamGetConst:       return "WamGetConst";

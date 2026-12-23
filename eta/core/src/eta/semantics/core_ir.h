@@ -99,6 +99,12 @@ enum class PrimitiveKind : std::uint8_t {
     Gt,
     Le,
     Ge,
+    NullP,         ///< null?
+    PairP,         ///< pair?
+    EqP,           ///< eq?: the same bits (OpCode::IsEq); not eqv?
+    Not,           ///< not
+    VectorRef,     ///< vector-ref
+    VectorLength,  ///< vector-length
 };
 
 /**

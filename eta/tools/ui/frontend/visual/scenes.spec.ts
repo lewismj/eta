@@ -3,7 +3,7 @@ import {
   barsAndHeatmapScene, controlsScene, profileScene, render, scatterScene, surfaceScene, type Node,
 } from './scenes';
 
-async function show(page: Page, tree: Node, theme: 'dark' | 'light' = 'dark') {
+async function show(page: Page, tree: Node, theme = 'classic-dark') {
   await page.addInitScript((messages) => {
     (window as unknown as { __ETA_FIXTURE__: unknown }).__ETA_FIXTURE__ = messages;
   }, render(tree));
@@ -18,7 +18,39 @@ async function show(page: Page, tree: Node, theme: 'dark' | 'light' = 'dark') {
   await page.waitForTimeout(400);
 }
 
-test.describe('std.ui visual regression', () => {
+test.describe('Sumi, the default theme', () => {
+  const scenes: [string, () => Node][] = [
+    ['scatter', scatterScene], ['profile', profileScene], ['bars-heatmap', barsAndHeatmapScene],
+    ['controls', controlsScene], ['surface', surfaceScene],
+  ];
+  for (const [name, scene] of scenes) {
+    for (const mode of ['dark', 'light']) {
+      test(`${name}, ${mode}`, async ({ page }) => {
+        await show(page, scene(), mode);
+        await expect(page.locator('html')).toHaveAttribute('data-look', 'sumi');
+        await expect(page).toHaveScreenshot(`sumi-${name}-${mode}.png`);
+      });
+    }
+  }
+
+  test('the menu and the toggle each change their half, and both are remembered', async ({ page }) => {
+    await show(page, scatterScene(), '');
+    const root = page.locator('html');
+    const plane = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    await expect(root).toHaveAttribute('data-theme', 'dark');
+    expect(await plane()).toBe('rgb(25, 27, 25)');
+    await page.getByRole('combobox', { name: 'Theme' }).selectOption('Classic');
+    await expect(root).toHaveAttribute('data-look', 'classic');
+    expect(await plane()).toBe('rgb(23, 27, 33)');
+    await page.getByRole('button', { name: 'Switch to light' }).click();
+    await page.reload();
+    await expect(root).toHaveAttribute('data-look', 'classic');
+    await expect(root).toHaveAttribute('data-theme', 'light');
+    await expect(page.getByRole('combobox', { name: 'Theme' })).toHaveValue('classic');
+  });
+});
+
+test.describe('std.ui visual regression, in Classic', () => {
   test('scatter with a selected point', async ({ page }) => {
     await show(page, scatterScene());
     await expect(page).toHaveScreenshot('scatter.png');
@@ -48,13 +80,13 @@ test.describe('std.ui visual regression', () => {
   });
 
   test('light theme', async ({ page }) => {
-    await show(page, profileScene(), 'light');
+    await show(page, profileScene(), 'classic-light');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await expect(page).toHaveScreenshot('profile-light.png');
   });
 
   test('light theme controls', async ({ page }) => {
-    await show(page, controlsScene(), 'light');
+    await show(page, controlsScene(), 'classic-light');
     await expect(page).toHaveScreenshot('controls-light.png');
   });
 
@@ -85,5 +117,23 @@ test.describe('std.ui visual regression', () => {
   test('theme toggle is hidden when the host sets the theme', async ({ page }) => {
     await show(page, scatterScene());
     await expect(page.locator('.theme-toggle')).toHaveCount(0);
+    await expect(page.locator('.theme-select')).toHaveCount(0);
   });
+});
+
+test("a tile's grip is not over the buttons it starts with", async ({ page }) => {
+  const button = (i: number): Node => ({ t: 'button', id: `r/0/0/0/${i}`, p: { label: `Button number ${i}` }, c: [] });
+  const tile = (i: number, child: Node): Node => ({ t: 'tile', id: `r/0/${i}`, p: { key: `t${i}`, w: 6, h: 2, label: `T${i}` }, c: [child] });
+  await show(page, {
+    t: 'window', id: 'r', p: { title: 'W' },
+    c: [{
+      t: 'grid', id: 'r/0', p: { columns: 12, 'row-height': 60, 'on-layout': { $h: 'h' } },
+      c: [
+        tile(0, { t: 'row', id: 'r/0/0/0', p: {}, c: [0, 1, 2, 3, 4].map(button) }),
+        tile(1, { t: 'panel', id: 'r/0/1/0', p: { title: 'P' }, c: [] }),
+      ],
+    }],
+  });
+  await expect(page.locator('.grid-grip')).toHaveCount(2);
+  for (let i = 0; i < 5; i++) await page.getByRole('button', { name: `Button number ${i}` }).click({ timeout: 2000 });
 });

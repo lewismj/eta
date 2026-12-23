@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library';
 import { afterEach, describe, expect, it } from 'vitest';
 import { captureSent, n } from '../testing';
+import { applyTheme } from '../theme';
 import { Heatmap } from './Heatmap';
 
 afterEach(cleanup);
@@ -30,11 +31,15 @@ describe('Heatmap', () => {
     expect(screen.getAllByRole('rowheader').map((e) => e.textContent)).toEqual(['CP-01', 'CP-02']);
   });
 
-  it('colours zero neutral and the extremes with the diverging poles', () => {
+  it('colours zero neutral and the extremes with the diverging poles, in either theme', () => {
+    applyTheme('classic-dark');
     render(() => <Heatmap node={node()} />);
     const cell = (r: number, c: number) => document.querySelector(`[data-row="${r}"][data-col="${c}"]`) as HTMLElement;
     expect(cell(0, 2).style.background).toBe(rgb('#3a4048'));
     expect(cell(1, 0).style.background).toBe(rgb('#f3ada9'));
+    applyTheme('sumi-dark');
+    expect(cell(0, 2).style.background).toBe(rgb('#373b37'));
+    expect(cell(1, 0).style.background).toBe(rgb('#e5b798'));
   });
 
   it('a dense grid labels only some columns but names every one for screen readers', () => {

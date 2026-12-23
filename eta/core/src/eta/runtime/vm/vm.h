@@ -882,6 +882,20 @@ private:
         stack_.resize(fp_ + needed_size, Nil);
     }
 
+    /**
+     * The function of @p callee when it is a closure taking exactly @p argc
+     * arguments and no rest list, the common call: such a call needs none of
+     * dispatch_callee's other cases. nullptr otherwise.
+     */
+    const BytecodeFunction* exact_arity_closure(LispVal callee, uint32_t argc);
+
+    /**
+     * A tail call into @p func: the @p argc arguments on top of the stack
+     * replace the current frame's, which @p func then runs in.
+     */
+    std::expected<void, RuntimeError> reuse_frame(const BytecodeFunction* func, LispVal closure,
+                                                  uint32_t argc);
+
     void restore_frame(const Frame& f) {
         current_func_ = f.func;
         pc_ = f.pc;
