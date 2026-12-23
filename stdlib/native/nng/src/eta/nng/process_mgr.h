@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -45,6 +46,7 @@
 
 #include <eta/runtime/nanbox.h>
 #include <eta/runtime/error.h>
+#include <eta/runtime/factory.h>
 #include <eta/runtime/memory/heap.h>
 #include <eta/runtime/memory/intern_table.h>
 
