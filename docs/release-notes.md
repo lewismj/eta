@@ -15,6 +15,18 @@
 - `'theme` on `ui:window` also takes a theme's name: `"classic"`, or
   `"classic-light"` for both. `"dark"` and `"light"` work as before. An app that
   should keep its old look by default needs `'theme "classic"`.
+- `spawn-link` and `spawn-monitor`: the link or monitor is in place before the
+  new actor runs, so even one that ends at once is seen to end with its real
+  reason, never `'noproc`. `spawn-monitor` returns `(pid . monitor-ref)`.
+- Gen-servers under supervisors: `gen-server-run` is a server as an actor's
+  body, and `gen-server-spec` makes the child spec for it.
+- `gen-server-start/checked` and `gen-server-start-link/checked` give
+  `(ok pid)` or `(error reason)`; `gen-server-call/checked` gives `(ok value)`,
+  `(error noproc)`, `(error (down reason))` or `(error timeout)`.
+- `gen-server-reply` answers a call later, from the server or any other actor;
+  `gen-server-caller` gives the caller's pid.
+- `supervisor-start/checked` and `supervisor-start-link/checked`; child spec
+  options `'acks-start` and `'start-timeout`.
 
 ### Changed
 
@@ -33,6 +45,20 @@
   with stderr as the default, and read
   `actor #<pid …> failed: message at file:line:col`. A killed actor is not
   reported.
+- A gen-server start waits for `'init`, and the `'name` is registered before
+  `'init` runs. `gen-server-start` returns `#f` when the start fails (`'init`
+  returns `(stop reason)` or raises an error, the name is taken, or `'init`
+  takes longer than `'timeout` ms, default 5000); before, it returned a pid
+  that was about to exit. A failed linked start unlinks first, so the caller
+  lives.
+- The second argument of `'handle-call` is a reply handle, not the caller's
+  pid: use `(gen-server-caller from)` for the pid.
+- A supervisor starts its children in order, each once the one before has
+  started (for children with `'acks-start`: nested supervisors and
+  `gen-server-spec` servers), and `supervisor-start` returns once the tree is
+  up. A child that does not start stops the start: `supervisor-start` returns
+  `#f`, and the reason is `(shutdown (failed-to-start id reason))`.
+- `supervisor-start-child` returns `(ok pid)` or `(error reason)`.
 
 ### Fixed
 
@@ -42,6 +68,14 @@
 - In thread-per-actor mode (`ETA_ACTOR_SCHEDULER=thread-per-actor`) an actor
   that died of an error exited as `'normal`: monitors saw `normal`, linked
   actors were not told, and supervisors did not restart a `'transient` child.
+- A supervisor child that ended before the supervisor's monitor was set up
+  was reported as `'noproc`, so a `'transient` child that finished at once was
+  restarted. Children are now linked and monitored before they run.
+- `supervisor-start-child` could not start anything: the spec's start
+  procedure cannot travel in a message. The caller now spawns a carrier actor
+  that holds it and spawns the child for the supervisor, also on restarts.
+- A gen-server call reference was the clock and the caller's mailbox length,
+  so a late reply could answer a later call; references are now unique.
 
 - A `ui:tile` that starts with buttons, not a panel, had its grip over them, so a
   click on the one in the middle missed it. The grip is now in the corner.

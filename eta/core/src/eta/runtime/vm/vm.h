@@ -29,7 +29,7 @@
 #include "debug_state.h"   ///< DebugState, BreakLocation, StopEvent, StopReason
 
 namespace eta::runtime::memory::gc { class MarkSweepGC; }
-namespace eta::runtime::actor { class ActorSystem; }
+namespace eta::runtime::actor { class ActorSystem; struct SpawnOptions; }
 
 namespace eta::runtime::vm {
 
@@ -174,7 +174,8 @@ using FunctionResolver = std::function<const BytecodeFunction*(uint32_t)>;
 
 class VM {
 public:
-    using ActorSpawnHook = std::function<std::expected<types::Pid, RuntimeError>(VM&, LispVal)>;
+    using ActorSpawnHook = std::function<std::expected<types::Pid, RuntimeError>(
+        VM&, LispVal, const actor::SpawnOptions&)>;
     /// Makes the value of a lazy builtin global slot (see nanbox::make_lazy_builtin).
     using LazyGlobalResolver = std::function<std::expected<LispVal, RuntimeError>(std::uint32_t slot)>;
 
@@ -430,13 +431,16 @@ public:
         actor_spawn_hook_ = std::move(hook);
     }
 
-    [[nodiscard]] std::expected<types::Pid, RuntimeError> spawn_actor(LispVal thunk) {
+    /// @p options: links and monitors made before the new actor runs.
+    [[nodiscard]] std::expected<types::Pid, RuntimeError> spawn_actor(
+        LispVal thunk,
+        const actor::SpawnOptions& options) {
         if (!actor_spawn_hook_) {
             return std::unexpected(RuntimeError{VMError{
                 RuntimeErrorCode::InternalError,
                 "actor spawn hook is not installed"}});
         }
-        return actor_spawn_hook_(*this, thunk);
+        return actor_spawn_hook_(*this, thunk, options);
     }
 
     [[nodiscard]] Heap& heap() noexcept { return heap_; }

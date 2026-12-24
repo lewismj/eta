@@ -192,13 +192,15 @@ Driver::Driver(ModulePathResolver resolver,
     if (actor_system_) {
         vm_.set_actor_system(actor_system_);
         vm_.set_actor_spawn_hook(
-            [this](runtime::vm::VM& source_vm, runtime::nanbox::LispVal thunk)
+            [this](runtime::vm::VM& source_vm, runtime::nanbox::LispVal thunk,
+                   const runtime::actor::SpawnOptions& options)
                 -> std::expected<runtime::types::Pid, runtime::error::RuntimeError> {
                 return spawn_actor_for_vm(
                     source_vm,
                     thunk,
                     registry_,
-                    primitive_installer_.total_primitive_count());
+                    primitive_installer_.total_primitive_count(),
+                    options);
             });
         (void)actor_system_->register_current_thread_actor();
         actor_system_->set_scheduler_mode(to_actor_scheduler_mode(actor_scheduler_mode_));
@@ -815,19 +817,22 @@ void Driver::collect_garbage_with_registry_roots() {
 
 std::expected<runtime::types::Pid, runtime::error::RuntimeError> Driver::spawn_actor_for_vm(
     runtime::vm::VM& source_vm,
-    runtime::nanbox::LispVal thunk) {
+    runtime::nanbox::LispVal thunk,
+    const runtime::actor::SpawnOptions& options) {
     return spawn_actor_for_vm(
         source_vm,
         thunk,
         registry_,
-        primitive_installer_.total_primitive_count());
+        primitive_installer_.total_primitive_count(),
+        options);
 }
 
 std::expected<runtime::types::Pid, runtime::error::RuntimeError> Driver::spawn_actor_for_vm(
     runtime::vm::VM& source_vm,
     runtime::nanbox::LispVal thunk,
     const semantics::BytecodeFunctionRegistry& source_registry,
-    std::size_t primitive_global_ref_slot_limit) {
+    std::size_t primitive_global_ref_slot_limit,
+    const runtime::actor::SpawnOptions& options) {
     using runtime::error::RuntimeError;
     using runtime::error::RuntimeErrorCode;
     using runtime::error::VMError;
@@ -890,7 +895,8 @@ std::expected<runtime::types::Pid, runtime::error::RuntimeError> Driver::spawn_a
     auto spawned = actor_system_->spawn(
         [this, spawned_actor_state](const runtime::types::Pid& pid) {
             run_spawned_actor(pid, spawned_actor_state);
-        });
+        },
+        options);
 
     if (!spawned) {
         return std::unexpected(RuntimeError{VMError{
@@ -1205,13 +1211,15 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
         });
         state->child_vm->set_actor_spawn_hook(
             [this, child_registry, primitive_slots](runtime::vm::VM& vm,
-                                                    runtime::nanbox::LispVal thunk)
+                                                    runtime::nanbox::LispVal thunk,
+                                                    const runtime::actor::SpawnOptions& options)
                 -> std::expected<runtime::types::Pid, runtime::error::RuntimeError> {
                 return spawn_actor_for_vm(
                     vm,
                     thunk,
                     *child_registry,
-                    primitive_slots);
+                    primitive_slots,
+                    options);
             });
 
         auto* child_vm = state->child_vm.get();

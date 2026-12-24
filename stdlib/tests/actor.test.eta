@@ -89,7 +89,8 @@
                 (let* ((ref (monitor child))
                        (msg
                          (receive-match
-                           (lambda (m) (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
+                           (lambda (m)
+                             (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
                            1000)))
                   (assert-true (pair? msg))
                   (assert-equal 'noproc (car (cdr (cdr (cdr (cdr msg))))))))))
@@ -107,11 +108,13 @@
                 (send child 'fail-now)
                 (let ((down
                         (receive-match
-                          (lambda (m) (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
+                          (lambda (m)
+                            (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
                           3000))
                       (exit-msg
                         (receive-match
-                          (lambda (m) (and (pair? m) (eq? (car m) 'EXIT) (equal? (car (cdr m)) child)))
+                          (lambda (m)
+                            (and (pair? m) (eq? (car m) 'EXIT) (equal? (car (cdr m)) child)))
                           3000)))
                   (trap-exit! #f)
                   (assert-true (pair? down))
@@ -127,6 +130,37 @@
                       (assert-true (> (string-length place) (string-length head)))
                       (assert-equal head (substring place 0 (string-length head))))
                     (assert-equal reason (car (cdr (cdr exit-msg)))))))))
+          (make-test
+            "spawn-monitor and spawn-link see an actor that ends at once"
+            (lambda ()
+              ;; A monitor or link made after spawn can find the actor gone
+              ;; (noproc); these are in place before it runs.
+              (let
+                loop
+                ((i 0))
+                (when (< i 20)
+                  (let* ((started (spawn-monitor (lambda () 'done)))
+                         (ref (cdr started))
+                         (down
+                           (receive-match
+                             (lambda (m)
+                               (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
+                             2000)))
+                    (assert-true (pid? (car started)))
+                    (assert-true (pair? down))
+                    (assert-equal 'normal (car (cdr (cdr (cdr (cdr down)))))))
+                  (loop (+ i 1))))
+              (trap-exit! #t)
+              (let* ((child (spawn-link (lambda () (error "fast"))))
+                     (exit-msg
+                       (receive-match
+                         (lambda (m)
+                           (and (pair? m) (eq? (car m) 'EXIT) (equal? (car (cdr m)) child)))
+                         2000)))
+                (trap-exit! #f)
+                (assert-true (pair? exit-msg))
+                (assert-equal 'error (car (car (cdr (cdr exit-msg)))))
+                (assert-equal "fast" (car (cdr (car (cdr (cdr exit-msg)))))))))
           (make-test
             "send and receive preserve fifo order"
             (lambda ()

@@ -219,7 +219,7 @@
                 },
                 {
                     "comment": "Actor API forms (std.actor / std.actor.node / std.actor.gen_server)",
-                    "match": "(?<=\\()\\s*(self|pid\\?|alive\\?|spawn|send|send/checked|receive|receive-match|receive-after|mailbox-length|trap-exit!|link|unlink|monitor|demonitor|kill|register|unregister|whereis|registered|process-info|match-case|match-list|match-symbol|match-predicate|node-name|monitor-node|node-listen|node-connect|nodes|disconnect-node|gen-server-start|gen-server-start-link|gen-server-call|gen-server-cast|gen-server-stop)(?=[\\s()\\[\\]])",
+                    "match": "(?<=\\()\\s*(self|pid\\?|alive\\?|spawn|spawn-link|spawn-monitor|send|send/checked|receive|receive-match|receive-after|mailbox-length|trap-exit!|link|unlink|monitor|demonitor|kill|register|unregister|whereis|registered|process-info|match-case|match-list|match-symbol|match-predicate|node-name|monitor-node|node-listen|node-connect|nodes|disconnect-node|gen-server-start|gen-server-start-link|gen-server-start/checked|gen-server-start-link/checked|gen-server-run|gen-server-spec|gen-server-call|gen-server-call/checked|gen-server-reply|gen-server-caller|gen-server-cast|gen-server-stop)(?=[\\s()\\[\\]])",
                     "captures": {
                         "1": { "name": "support.function.actor.eta" }
                     }

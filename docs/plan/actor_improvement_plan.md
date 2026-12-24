@@ -1,6 +1,6 @@
 # Plan: actor improvements
 
-Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
+Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23, step 3 written 2026-12-24. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
 Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 
 ## Rules
@@ -29,6 +29,7 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - `gen-server-call` tells a reply, a timeout and a dead server apart. Proposed: a new `gen-server-call/checked`, leaving the old call as it is.
 - `handle-call` gets a reply handle, and `gen-server-reply` answers later. Call references become unique (today: clock plus mailbox length).
 - `supervisor-start-child` accepts a normal child spec. Proposed: carry the closure the way `spawn` does, on the local node only.
+- Written 2026-12-24: spawn takes 'link and 'monitor (also 'link-to and 'monitor-by another actor), set up before the actor runs; `spawn-link` and `spawn-monitor` in Eta. This closes the `noproc` gap from step 1. Supervisors and gen-server start use it. Start acknowledgements are `(actor-started pid result)`, sent to the pid in a first `(actor-starter pid)` message; a child spec opts in with `'acks-start` (supervisors by default, `gen-server-spec`). `gen-server-start` keeps its shape (pid or `#f`); `/checked` variants give the reason. A failed linked start unlinks before it exits. Call tags are `(gen-call caller monitor-ref)`. `'handle-call` gets `(gen-from pid tag)`; `gen-server-caller` gives the pid. A child added at run time is spawned by a carrier actor, which holds its start procedure and is linked to the supervisor; on this node only. A supervisor whose child does not start at first stops the children it started and exits with `(shutdown (failed-to-start id reason))`; on a restart, a failed start is an exit like any other.
 
 ## 4. Overload and scaling
 - Optional mailbox limit per actor, with a chosen response: refuse the send or stop the actor. Unlimited stays the default.

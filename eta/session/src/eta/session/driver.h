@@ -404,12 +404,14 @@ private:
     void collect_garbage_with_registry_roots();
     std::expected<runtime::types::Pid, runtime::error::RuntimeError> spawn_actor_for_vm(
         runtime::vm::VM& source_vm,
-        runtime::nanbox::LispVal thunk);
+        runtime::nanbox::LispVal thunk,
+        const runtime::actor::SpawnOptions& options = {});
     std::expected<runtime::types::Pid, runtime::error::RuntimeError> spawn_actor_for_vm(
         runtime::vm::VM& source_vm,
         runtime::nanbox::LispVal thunk,
         const semantics::BytecodeFunctionRegistry& source_registry,
-        std::size_t primitive_global_ref_slot_limit);
+        std::size_t primitive_global_ref_slot_limit,
+        const runtime::actor::SpawnOptions& options = {});
     struct SpawnedActorState;
     std::expected<void, std::string> bind_sidecars_for_child(SpawnedActorState& state);
 

@@ -26,6 +26,20 @@ namespace eta::runtime::actor {
 class Scheduler;
 
 /**
+ * @brief Links and monitors set up by spawn before the new actor can run, so
+ * none of its exits is missed (a link or monitor made after spawn returns can
+ * find the actor already gone).
+ */
+struct SpawnOptions {
+    /// Link the new actor to this one, which must be alive.
+    std::optional<types::Pid> link_to{};
+    /// This actor, which must be alive, monitors the new one.
+    std::optional<types::Pid> monitor_by{};
+    /// Receives the monitor's reference when monitor_by is set.
+    std::uint64_t* monitor_ref_out{nullptr};
+};
+
+/**
  * @brief Runtime owner for local actors and their mailboxes.
  */
 class ActorSystem {
@@ -122,7 +136,9 @@ public:
     /**
      * @brief Spawn one actor thread with a fresh PID.
      */
-    [[nodiscard]] std::expected<types::Pid, std::string> spawn(ActorEntry entry);
+    [[nodiscard]] std::expected<types::Pid, std::string> spawn(
+        ActorEntry entry,
+        const SpawnOptions& options = {});
 
     /**
      * @brief Bind/unbind actor identity for the current thread.

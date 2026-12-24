@@ -188,7 +188,9 @@ std::expected<types::Pid, std::string> ActorSystem::register_current_thread_acto
     return process->pid;
 }
 
-std::expected<types::Pid, std::string> ActorSystem::spawn(ActorEntry entry) {
+std::expected<types::Pid, std::string> ActorSystem::spawn(
+    ActorEntry entry,
+    const SpawnOptions& options) {
     if (!entry) {
         return std::unexpected("spawn requires a non-empty actor entrypoint");
     }
@@ -197,25 +199,55 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(ActorEntry entry) {
 
     auto process = std::make_shared<ActorProcess>();
     bool pool_managed = false;
+    MonitorRef created_ref = 0;
     {
         std::lock_guard lock(mutex_);
         if (shutting_down_.load(std::memory_order_acquire)) {
             return std::unexpected("actor system is shutting down");
         }
+        if (scheduler_mode_ == SchedulerMode::Pool && !scheduler_) {
+            return std::unexpected("scheduler pool is not available");
+        }
+        std::shared_ptr<ActorProcess> linker;
+        std::shared_ptr<ActorProcess> watcher;
+        if (options.link_to.has_value()) {
+            linker = lookup_process_unsafe(*options.link_to);
+            if (!linker || !linker->alive.load(std::memory_order_acquire)) {
+                return std::unexpected("spawn: the actor to link to is not alive");
+            }
+        }
+        if (options.monitor_by.has_value()) {
+            watcher = lookup_process_unsafe(*options.monitor_by);
+            if (!watcher || !watcher->alive.load(std::memory_order_acquire)) {
+                return std::unexpected("spawn: the monitoring actor is not alive");
+            }
+        }
+
         process->pid = allocate_pid_unsafe();
         process->entry = std::move(entry);
         pool_managed = scheduler_mode_ == SchedulerMode::Pool;
         process->managed_by_scheduler = pool_managed;
         processes_.emplace(process->pid, process);
-        if (pool_managed) {
-            if (!scheduler_) {
-                processes_.erase(process->pid);
-                return std::unexpected("scheduler pool is not available");
-            }
-            enqueue_runnable_unsafe(process);
-        } else {
-            enqueue_runnable_unsafe(process);
+
+        /// Before the actor can run: under this lock, nothing can end it yet.
+        if (linker) {
+            linker->links.insert(process->pid);
+            process->links.insert(linker->pid);
         }
+        if (watcher) {
+            MonitorRef ref = next_monitor_ref_.fetch_add(1, std::memory_order_relaxed);
+            if (ref == 0) ref = next_monitor_ref_.fetch_add(1, std::memory_order_relaxed);
+            watcher->monitors.insert(ref);
+            MonitorSubscription subscription;
+            subscription.ref = ref;
+            subscription.watcher = watcher->pid;
+            subscription.target = process->pid;
+            subscription.kind = MonitorSubscription::Kind::LocalProcess;
+            monitor_refs_[ref] = subscription;
+            created_ref = ref;
+            if (options.monitor_ref_out) *options.monitor_ref_out = ref;
+        }
+        enqueue_runnable_unsafe(process);
     }
 
     if (pool_managed) {
@@ -262,6 +294,13 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(ActorEntry entry) {
             });
     } catch (...) {
         std::lock_guard lock(mutex_);
+        /// Undo what spawn set up: the caller gets no pid, so no DOWN or EXIT either.
+        if (created_ref != 0) erase_monitor_unsafe(created_ref);
+        if (options.link_to.has_value()) {
+            if (auto linker = lookup_process_unsafe(*options.link_to)) {
+                linker->links.erase(process->pid);
+            }
+        }
         processes_.erase(process->pid);
         return std::unexpected("failed to create actor thread");
     }

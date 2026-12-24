@@ -155,6 +155,15 @@ once, with reason `'noproc`. Here that happens if `doomed` finishes before
 `monitor` runs. An exited process leaves nothing behind: `process-info`
 gives `#f` for it.
 
+`spawn-monitor` closes that gap: the monitor is in place before the new
+actor runs, so its `DOWN` always carries the real reason. It returns
+`(pid . monitor-ref)`. `spawn-link` does the same for a link.
+
+```scheme
+(define started (spawn-monitor (lambda () 'done)))
+;; a DOWN for (cdr started) arrives with reason normal, never noproc
+```
+
 Use `demonitor` with `#t` to remove a monitor and flush any queued stale
 notification for that reference.
 

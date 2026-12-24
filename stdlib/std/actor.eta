@@ -5,6 +5,8 @@
     pid?
     alive?
     spawn
+    spawn-link
+    spawn-monitor
     send
     send/checked
     !
@@ -34,6 +36,27 @@
     (define pid? %actor-pid?)
     (define alive? %actor-alive?)
     (define spawn %actor-spawn)
+
+    ;;@doc (spawn-link thunk)
+    ;;@category Actor
+    ;;@module std.actor
+    ;; Spawn an actor linked to the caller. The link is made before the new
+    ;; actor runs, so even an actor that fails at once takes the caller down
+    ;; (or sends it EXIT, if it traps exits).
+    ;;@example
+    ;; (spawn-link (lambda () (work)))
+    (defun spawn-link (thunk) (%actor-spawn thunk 'link))
+
+    ;;@doc (spawn-monitor thunk)
+    ;;@category Actor
+    ;;@module std.actor
+    ;; Spawn an actor and monitor it; returns (pid . monitor-ref). The
+    ;; monitor is set up before the new actor runs, so its DOWN carries the
+    ;; real reason even when it ends at once (a monitor made after `spawn`
+    ;; may find it gone and give 'noproc).
+    ;;@example
+    ;; (let* ((started (spawn-monitor (lambda () (work)))) (pid (car started)) (ref (cdr started))) ...)
+    (defun spawn-monitor (thunk) (%actor-spawn thunk 'monitor))
 
     (defun send (pid payload) (%actor-send pid payload))
 

@@ -146,7 +146,7 @@ namespace {
     if (name == "%actor-self") return "(%actor-self)";
     if (name == "%actor-pid?") return "(%actor-pid? value)";
     if (name == "%actor-alive?") return "(%actor-alive? pid)";
-    if (name == "%actor-spawn") return "(%actor-spawn thunk)";
+    if (name == "%actor-spawn") return "(%actor-spawn thunk ['link] ['monitor] ['link-to pid] ['monitor-by pid])";
     if (name == "%actor-send") return "(%actor-send pid payload)";
     if (name == "%actor-send-checked") return "(%actor-send-checked pid payload)";
     if (name == "%actor-receive") return "(%actor-receive matcher timeout)";
@@ -188,7 +188,7 @@ namespace {
     if (name == "%actor-self") return "Return the PID for the currently executing actor.";
     if (name == "%actor-pid?") return "Return #t when the argument is a PID.";
     if (name == "%actor-alive?") return "Return #t when the target PID is still alive.";
-    if (name == "%actor-spawn") return "Spawn a local actor from a zero-argument closure.";
+    if (name == "%actor-spawn") return "Spawn a local actor from a zero-argument closure; 'link and 'monitor are set up before it runs (with 'monitor: (pid . ref)).";
     if (name == "%actor-send") return "Send one message to a PID or registered actor name.";
     if (name == "%actor-send-checked") return "Send with explicit delivery status.";
     if (name == "%actor-receive") return "Receive one mailbox message using matcher and timeout.";

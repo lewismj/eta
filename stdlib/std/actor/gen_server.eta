@@ -1,8 +1,34 @@
 ;;; std/actor/gen_server.eta - OTP-style server behaviour over std.actor.
+;;;
+;;; A server is an actor running a loop over callbacks ('init 'handle-call
+;;; 'handle-cast, optional 'handle-info and 'terminate). Start waits for
+;;; 'init: the server is registered under its 'name before 'init runs, and
+;;; a start that fails says why. `gen-server-run` is the same server as the
+;;; body of an actor, so a supervisor can run it (see `gen-server-spec`).
+;;;
+;;; Protocol, between actors:
+;;;   (gen-call tag from request)  ->  (gen-reply tag value)
+;;;   (gen-cast message)
+;;;   (gen-stop tag from reason)   ->  (gen-stopped tag ok)
+;;;   (actor-started pid result)   start acknowledgement, result 'ok or
+;;;                                (error reason); also sent by supervisors
+;;; A tag is (gen-call caller monitor-ref): monitor references are unique,
+;;; so a reply never matches another call.
 
 (module std.actor.gen_server
-  (export gen-server-start gen-server-start-link gen-server-call gen-server-cast gen-server-stop)
-  (import std.actor std.time)
+  (export gen-server-start
+    gen-server-start-link
+    gen-server-start/checked
+    gen-server-start-link/checked
+    gen-server-run
+    gen-server-spec
+    gen-server-call
+    gen-server-call/checked
+    gen-server-reply
+    gen-server-caller
+    gen-server-cast
+    gen-server-stop)
+  (import std.actor std.actor.supervisor)
   (begin
 
     (defun %plist-get (plist key default)
@@ -37,130 +63,36 @@
         (procedure? (%handle-info-callback callbacks))
         (procedure? (%terminate-callback callbacks))))
 
-    (defun %call-message? (msg)
+    ;; (tag a b c) with exactly three fields after the tag.
+    (defun %message3? (msg tag)
       (and
         (pair? msg)
-        (eq? (car msg) 'gen-call)
+        (eq? (car msg) tag)
         (pair? (cdr msg))
         (pair? (cdr (cdr msg)))
         (pair? (cdr (cdr (cdr msg))))
         (null? (cdr (cdr (cdr (cdr msg)))))))
 
-    (defun %call-ref (msg) (car (cdr msg)))
-    (defun %call-from (msg) (car (cdr (cdr msg))))
-    (defun %call-request (msg) (car (cdr (cdr (cdr msg)))))
+    ;; (tag a b) with exactly two fields after the tag.
+    (defun %message2? (msg tag)
+      (and
+        (pair? msg)
+        (eq? (car msg) tag)
+        (pair? (cdr msg))
+        (pair? (cdr (cdr msg)))
+        (null? (cdr (cdr (cdr msg))))))
+
+    (defun %field1 (msg) (car (cdr msg)))
+    (defun %field2 (msg) (car (cdr (cdr msg))))
+    (defun %field3 (msg) (car (cdr (cdr (cdr msg)))))
 
     (defun %cast-message? (msg)
       (and (pair? msg) (eq? (car msg) 'gen-cast) (pair? (cdr msg)) (null? (cdr (cdr msg)))))
 
-    (defun %cast-payload (msg) (car (cdr msg)))
+    (defun %result1? (value tag)
+      (and (pair? value) (eq? (car value) tag) (pair? (cdr value)) (null? (cdr (cdr value)))))
 
-    (defun %stop-message? (msg)
-      (and
-        (pair? msg)
-        (eq? (car msg) 'gen-stop)
-        (pair? (cdr msg))
-        (pair? (cdr (cdr msg)))
-        (pair? (cdr (cdr (cdr msg))))
-        (null? (cdr (cdr (cdr (cdr msg)))))))
-
-    (defun %stop-ref (msg) (car (cdr msg)))
-    (defun %stop-from (msg) (car (cdr (cdr msg))))
-    (defun %stop-reason (msg) (car (cdr (cdr (cdr msg)))))
-
-    (defun %init-ok-result? (value)
-      (and (pair? value) (eq? (car value) 'ok) (pair? (cdr value)) (null? (cdr (cdr value)))))
-
-    (defun %init-stop-result? (value)
-      (and (pair? value) (eq? (car value) 'stop) (pair? (cdr value)) (null? (cdr (cdr value)))))
-
-    (defun %init-state (value) (car (cdr value)))
-    (defun %init-reason (value) (car (cdr value)))
-
-    (defun %call-reply-result? (value)
-      (and
-        (pair? value)
-        (eq? (car value) 'reply)
-        (pair? (cdr value))
-        (pair? (cdr (cdr value)))
-        (null? (cdr (cdr (cdr value))))))
-
-    (defun %call-reply-value (value) (car (cdr value)))
-    (defun %call-reply-state (value) (car (cdr (cdr value))))
-
-    (defun %call-noreply-result? (value)
-      (and (pair? value) (eq? (car value) 'noreply) (pair? (cdr value)) (null? (cdr (cdr value)))))
-
-    (defun %call-noreply-state (value) (car (cdr value)))
-
-    (defun %call-stop-reply-result? (value)
-      (and
-        (pair? value)
-        (eq? (car value) 'stop)
-        (pair? (cdr value))
-        (pair? (cdr (cdr value)))
-        (pair? (cdr (cdr (cdr value))))
-        (null? (cdr (cdr (cdr (cdr value)))))))
-
-    (defun %call-stop-reason (value) (car (cdr value)))
-    (defun %call-stop-reply-value (value) (car (cdr (cdr value))))
-    (defun %call-stop-reply-state (value) (car (cdr (cdr (cdr value)))))
-
-    (defun %call-stop-noreply-result? (value)
-      (and
-        (pair? value)
-        (eq? (car value) 'stop)
-        (pair? (cdr value))
-        (pair? (cdr (cdr value)))
-        (null? (cdr (cdr (cdr value))))))
-
-    (defun %call-stop-noreply-state (value) (car (cdr (cdr value))))
-
-    (defun %cast-noreply-result? (value)
-      (and (pair? value) (eq? (car value) 'noreply) (pair? (cdr value)) (null? (cdr (cdr value)))))
-
-    (defun %cast-next-state (value) (car (cdr value)))
-
-    (defun %cast-stop-result? (value)
-      (and
-        (pair? value)
-        (eq? (car value) 'stop)
-        (pair? (cdr value))
-        (pair? (cdr (cdr value)))
-        (null? (cdr (cdr (cdr value))))))
-
-    (defun %cast-stop-reason (value) (car (cdr value)))
-    (defun %cast-stop-state (value) (car (cdr (cdr value))))
-
-    (defun %reply-message? (msg)
-      (and
-        (pair? msg)
-        (eq? (car msg) 'gen-reply)
-        (pair? (cdr msg))
-        (pair? (cdr (cdr msg)))
-        (null? (cdr (cdr (cdr msg))))))
-
-    (defun %reply-message-ref (msg) (car (cdr msg)))
-    (defun %reply-message-value (msg) (car (cdr (cdr msg))))
-
-    (defun %stopped-message? (msg)
-      (and
-        (pair? msg)
-        (eq? (car msg) 'gen-stopped)
-        (pair? (cdr msg))
-        (pair? (cdr (cdr msg)))
-        (null? (cdr (cdr (cdr msg))))))
-
-    (defun %stopped-message-ref (msg) (car (cdr msg)))
-    (defun %stopped-message-value (msg) (car (cdr (cdr msg))))
-
-    (defun %reply-message-matcher (ref)
-      (lambda (msg) (and (%reply-message? msg) (equal? (%reply-message-ref msg) ref))))
-
-    (defun %stopped-message-matcher (ref)
-      (lambda (msg) (and (%stopped-message? msg) (equal? (%stopped-message-ref msg) ref))))
-
-    (defun %down-message-matcher (monitor-ref)
+    (defun %down-matcher (monitor-ref)
       (lambda (msg)
         (and
           (pair? msg)
@@ -168,9 +100,45 @@
           (pair? (cdr msg))
           (equal? (car (cdr msg)) monitor-ref))))
 
-    (defun %make-ref (tag) (list tag (time:monotonic-ms) (mailbox-length)))
+    (defun %down-reason (msg) (car (cdr (cdr (cdr (cdr msg))))))
+
+    (defun %reply-matcher (tag)
+      (lambda (msg) (and (%message2? msg 'gen-reply) (equal? (%field1 msg) tag))))
+
+    (defun %started-matcher (pid)
+      (lambda (msg) (and (%message2? msg 'actor-started) (equal? (%field1 msg) pid))))
 
     (defun %resolve-server-pid (server) (if (pid? server) server (whereis server)))
+
+    ;; ------------------------------------------------------------------
+    ;; Reply handles
+    ;; ------------------------------------------------------------------
+
+    ;;@doc (gen-server-reply from value)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; Answer a call later. `from` is the handle 'handle-call received;
+    ;; return (noreply state) from 'handle-call, keep the handle, and reply
+    ;; when the answer is ready, from the server or from any other actor.
+    ;; Returns 'ok, or #f when the caller cannot be reached.
+    ;;@example
+    ;; (gen-server-reply from (list 'done result))
+    (defun gen-server-reply (from value)
+      (if (%message2? from 'gen-from)
+        (if (send (%field1 from) (list 'gen-reply (%field2 from) value)) 'ok #f)
+        #f))
+
+    ;;@doc (gen-server-caller from)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; The pid of the actor that made the call `from` stands for.
+    ;;@example
+    ;; (monitor (gen-server-caller from))
+    (defun gen-server-caller (from) (if (%message2? from 'gen-from) (%field1 from) #f))
+
+    ;; ------------------------------------------------------------------
+    ;; The server
+    ;; ------------------------------------------------------------------
 
     (defun %terminate-server (callbacks reason state)
       ((%terminate-callback callbacks) reason state)
@@ -180,96 +148,242 @@
     (defun %server-loop (callbacks state)
       (let ((msg (receive-after 'wait)))
         (cond ((not msg) (if (alive? (self)) (%server-loop callbacks state) 'ok))
-          ((%call-message? msg)
-           (let* ((ref (%call-ref msg))
-                  (from (%call-from msg))
-                  (request (%call-request msg))
-                  (result ((%handle-call-callback callbacks) request from state)))
-             (cond ((%call-reply-result? result)
-                    (send from (list 'gen-reply ref (%call-reply-value result)))
-                    (%server-loop callbacks (%call-reply-state result)))
-               ((%call-noreply-result? result)
-                (%server-loop callbacks (%call-noreply-state result)))
-               ((%call-stop-reply-result? result)
-                (send from (list 'gen-reply ref (%call-stop-reply-value result)))
-                (%terminate-server
-                  callbacks
-                  (%call-stop-reason result)
-                  (%call-stop-reply-state result)))
-               ((%call-stop-noreply-result? result)
-                (%terminate-server
-                  callbacks
-                  (%call-stop-reason result)
-                  (%call-stop-noreply-state result)))
+          ((%message3? msg 'gen-call)
+           (let* ((tag (%field1 msg))
+                  (from (list 'gen-from (%field2 msg) tag))
+                  (result ((%handle-call-callback callbacks) (%field3 msg) from state)))
+             (cond ((%message2? result 'reply)
+                    (gen-server-reply from (%field1 result))
+                    (%server-loop callbacks (%field2 result)))
+               ((%result1? result 'noreply) (%server-loop callbacks (%field1 result)))
+               ((%message3? result 'stop)
+                (gen-server-reply from (%field2 result))
+                (%terminate-server callbacks (%field1 result) (%field3 result)))
+               ((%message2? result 'stop)
+                (%terminate-server callbacks (%field1 result) (%field2 result)))
                (else (%terminate-server callbacks (list 'bad-return 'handle-call result) state)))))
           ((%cast-message? msg)
-           (let* ((result ((%handle-cast-callback callbacks) (%cast-payload msg) state)))
-             (cond ((%cast-noreply-result? result)
-                    (%server-loop callbacks (%cast-next-state result)))
-               ((%cast-stop-result? result)
-                (%terminate-server callbacks (%cast-stop-reason result) (%cast-stop-state result)))
-               (else (%terminate-server callbacks (list 'bad-return 'handle-cast result) state)))))
-          ((%stop-message? msg)
-           (send (%stop-from msg) (list 'gen-stopped (%stop-ref msg) 'ok))
-           (%terminate-server callbacks (%stop-reason msg) state))
+           (%after-noreply
+             callbacks
+             'handle-cast
+             ((%handle-cast-callback callbacks) (%field1 msg) state)
+             state))
+          ((%message3? msg 'gen-stop)
+           (send (%field2 msg) (list 'gen-stopped (%field1 msg) 'ok))
+           (%terminate-server callbacks (%field3 msg) state))
           (else
-            (let ((result ((%handle-info-callback callbacks) msg state)))
-              (cond ((%cast-noreply-result? result)
-                     (%server-loop callbacks (%cast-next-state result)))
-                ((%cast-stop-result? result)
-                 (%terminate-server callbacks (%cast-stop-reason result) (%cast-stop-state result)))
-                (else (%terminate-server callbacks (list 'bad-return 'handle-info result) state))))))))
+            (%after-noreply
+              callbacks
+              'handle-info
+              ((%handle-info-callback callbacks) msg state)
+              state)))))
 
-    (defun %spawn-server (link? callbacks init-arg opts)
+    ;; The result of 'handle-cast or 'handle-info: (noreply s) or (stop reason s).
+    (defun %after-noreply (callbacks which result state)
+      (cond ((%result1? result 'noreply) (%server-loop callbacks (%field1 result)))
+        ((%message2? result 'stop) (%terminate-server callbacks (%field1 result) (%field2 result)))
+        (else (%terminate-server callbacks (list 'bad-return which result) state))))
+
+    ;; Run the server in this actor. `starter`, when not #f, waits for
+    ;; (actor-started pid result). The name is registered before 'init runs.
+    ;; A start that fails unlinks the starter first, so start-link returns
+    ;; the reason instead of taking the caller down, then exits with it.
+    (defun %run-server (starter callbacks init-arg opts)
+      (when (%plist-get opts 'trap-exit #f) (trap-exit! #t))
+      (let* ((name (%plist-get opts 'name #f))
+             (failed
+               (lambda (reason state)
+                 (when starter
+                   (unlink starter)
+                   (send starter (list 'actor-started (self) (list 'error reason))))
+                 (%terminate-server callbacks reason state))))
+        (cond ((not (%callbacks-valid? callbacks))
+               (when starter
+                 (unlink starter)
+                 (send starter (list 'actor-started (self) '(error invalid-callbacks))))
+               (exit (self) 'invalid-callbacks))
+          ((and name (not (register name (self))))
+           (when starter
+             (unlink starter)
+             (send
+               starter
+               (list 'actor-started (self) (list 'error (list 'already-registered name)))))
+           (exit (self) (list 'already-registered name)))
+          (else
+            (let ((init-result ((%init-callback callbacks) init-arg)))
+              (cond ((%result1? init-result 'ok)
+                     (when starter (send starter (list 'actor-started (self) 'ok)))
+                     (%server-loop callbacks (%field1 init-result)))
+                ((%result1? init-result 'stop) (failed (%field1 init-result) #f))
+                (else (failed (list 'bad-return 'init init-result) #f))))))))
+
+    ;;@doc (gen-server-run callbacks init-arg opts)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; Run a server in the current actor; returns only when it stops. This
+    ;; is the body of a supervised server: in a child spec with 'acks-start
+    ;; #t (see `gen-server-spec`), the supervisor waits until 'init has
+    ;; finished before it starts the next child. Options as for
+    ;; `gen-server-start`.
+    ;;@example
+    ;; (child-spec 'counter (lambda () (gen-server-run counter 0 '(name counter))) 'acks-start #t)
+    (defun gen-server-run (callbacks init-arg opts)
+      (let ((starter-msg (receive-match (lambda (m) (%result1? m 'actor-starter)) 0)))
+        (%run-server (if starter-msg (%field1 starter-msg) #f) callbacks init-arg opts)))
+
+    ;;@doc (gen-server-spec id callbacks init-arg opts . child-options)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; A child spec that runs a server under a supervisor, which waits for
+    ;; its 'init before starting the next child. `child-options` as for
+    ;; `make-child-spec`.
+    ;;@example
+    ;; (gen-server-spec 'counter counter 0 '(name counter) 'restart 'transient)
+    (defun gen-server-spec (id callbacks init-arg opts . child-options)
+      (apply
+        make-child-spec
+        (cons
+          id
+          (cons
+            (lambda () (gen-server-run callbacks init-arg opts))
+            (append child-options (list 'acks-start #t))))))
+
+    ;; ------------------------------------------------------------------
+    ;; Starting
+    ;; ------------------------------------------------------------------
+
+    ;; Wait for a server started with a monitor: (ok pid) or (error reason).
+    ;; On timeout the server is killed (unlinked first, so the caller lives).
+    (defun %await-start (pid monitor-ref timeout-ms)
+      (let ((outcome
+              (receive
+                (list
+                  (match-case (%started-matcher pid) (lambda (msg) (list 'ack (%field2 msg))))
+                  (match-case
+                    (%down-matcher monitor-ref)
+                    (lambda (msg) (list 'down (%down-reason msg)))))
+                timeout-ms
+                (lambda () #f))))
+        (cond ((not outcome)
+               (unlink pid)
+               (kill pid)
+               (receive-match (%down-matcher monitor-ref) 5000)
+               '(error timeout))
+          ((eq? (car outcome) 'down) (list 'error (car (cdr outcome))))
+          ((eq? (car (cdr outcome)) 'ok) (demonitor monitor-ref #t) (list 'ok pid))
+          (else
+            ;; The server is exiting with this reason: wait until it has, so
+            ;; its name is free when start returns.
+            (receive-match (%down-matcher monitor-ref) 5000)
+            (car (cdr outcome))))))
+
+    (defun %start-server (link? callbacks init-arg opts)
       (if (not (%callbacks-valid? callbacks))
-        #f
-        (let* ((trap-exit? (%plist-get opts 'trap-exit #f))
-               (pid
-                 (spawn
-                   (lambda ()
-                     (when trap-exit? (trap-exit! #t))
-                     (let* ((init-result ((%init-callback callbacks) init-arg)))
-                       (cond ((%init-ok-result? init-result)
-                              (%server-loop callbacks (%init-state init-result)))
-                         ((%init-stop-result? init-result)
-                          (%terminate-server callbacks (%init-reason init-result) #f))
-                         (else
-                           (%terminate-server callbacks (list 'bad-return 'init init-result) #f))))))))
-          (if (and link? (not (link pid)))
-            (begin (exit pid '(shutdown link-failed)) #f)
-            (let ((name (%plist-get opts 'name #f)))
-              (if name
-                (if (register name pid) pid (begin (exit pid '(shutdown register-failed)) #f))
-                pid))))))
+        '(error invalid-callbacks)
+        (let* ((starter (self))
+               (body (lambda () (%run-server starter callbacks init-arg opts)))
+               ;; Monitored (and linked) before it runs: no exit is missed.
+               (started (if link? (%actor-spawn body 'monitor 'link) (%actor-spawn body 'monitor))))
+          (%await-start (car started) (cdr started) (%plist-get opts 'timeout 5000)))))
 
-    (defun gen-server-start (callbacks init-arg opts) (%spawn-server #f callbacks init-arg opts))
+    ;;@doc (gen-server-start/checked callbacks init-arg opts)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; Start a server and wait for its 'init: (ok pid), or (error reason)
+    ;; when 'init returns (stop reason) or something else, fails with an
+    ;; error, the name is taken ((already-registered name)), or 'init takes
+    ;; longer than 'timeout ms (default 5000; the server is then killed).
+    ;; Options: 'name, 'trap-exit, 'timeout.
+    ;;@example
+    ;; (gen-server-start/checked counter 0 '(name counter))
+    (defun gen-server-start/checked (callbacks init-arg opts)
+      (%start-server #f callbacks init-arg opts))
 
+    ;;@doc (gen-server-start-link/checked callbacks init-arg opts)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; As `gen-server-start/checked`, linked to the caller. A server whose
+    ;; 'init returns a failure unlinks first, so the caller gets the reason
+    ;; and lives; one whose 'init raises an error takes a caller that does
+    ;; not trap exits down with it.
+    ;;@example
+    ;; (gen-server-start-link/checked counter 0 '())
+    (defun gen-server-start-link/checked (callbacks init-arg opts)
+      (%start-server #t callbacks init-arg opts))
+
+    (defun %pid-or-false (result) (if (eq? (car result) 'ok) (car (cdr result)) #f))
+
+    ;;@doc (gen-server-start callbacks init-arg opts)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; As `gen-server-start/checked`, returning the pid, or #f when the
+    ;; start fails.
+    ;;@example
+    ;; (gen-server-start counter 0 '(name counter))
+    (defun gen-server-start (callbacks init-arg opts)
+      (%pid-or-false (gen-server-start/checked callbacks init-arg opts)))
+
+    ;;@doc (gen-server-start-link callbacks init-arg opts)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; As `gen-server-start-link/checked`, returning the pid or #f.
+    ;;@example
+    ;; (gen-server-start-link counter 0 '())
     (defun gen-server-start-link (callbacks init-arg opts)
-      (%spawn-server #t callbacks init-arg opts))
+      (%pid-or-false (gen-server-start-link/checked callbacks init-arg opts)))
 
-    (defun gen-server-call (server request timeout-ms)
+    ;; ------------------------------------------------------------------
+    ;; Calls, casts, stop
+    ;; ------------------------------------------------------------------
+
+    ;;@doc (gen-server-call/checked server request timeout-ms)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; Call a server (pid or name) and wait for its answer: (ok value),
+    ;; (error noproc) when there is no such server, (error (down reason))
+    ;; when it exits before answering, or (error timeout). A reply that
+    ;; comes after the timeout stays in the caller's mailbox as
+    ;; (gen-reply tag value).
+    ;;@example
+    ;; (gen-server-call/checked 'counter 'get 1000)
+    (defun gen-server-call/checked (server request timeout-ms)
       (let ((pid (%resolve-server-pid server)))
         (if (not pid)
-          #f
+          '(error noproc)
           (let ((monitor-ref (monitor pid)))
             (if (not monitor-ref)
-              #f
-              (let ((ref (%make-ref 'gen-call)))
-                (if (not (send pid (list 'gen-call ref (self) request)))
-                  (begin (demonitor monitor-ref #t) #f)
+              '(error noproc)
+              (let ((tag (list 'gen-call (self) monitor-ref)))
+                (if (not (send pid (list 'gen-call tag (self) request)))
+                  (begin (demonitor monitor-ref #t) '(error noproc))
                   (let ((result
                           (receive
                             (list
                               (match-case
-                                (%reply-message-matcher ref)
-                                (lambda (msg) (list 'reply (%reply-message-value msg))))
+                                (%reply-matcher tag)
+                                (lambda (msg) (list 'ok (%field2 msg))))
                               (match-case
-                                (%down-message-matcher monitor-ref)
-                                (lambda (msg) (list 'down msg))))
+                                (%down-matcher monitor-ref)
+                                (lambda (msg)
+                                  (let ((reason (%down-reason msg)))
+                                    (if (eq? reason 'noproc)
+                                      '(error noproc)
+                                      (list 'error (list 'down reason)))))))
                             timeout-ms
-                            (lambda () #f))))
+                            (lambda () '(error timeout)))))
                     (demonitor monitor-ref #t)
-                    (if (and result (pair? result) (eq? (car result) 'reply)) (car (cdr result)) #f)))))))))
+                    result))))))))
+
+    ;;@doc (gen-server-call server request timeout-ms)
+    ;;@category Actor
+    ;;@module std.actor.gen_server
+    ;; As `gen-server-call/checked`, returning the value, or #f when there
+    ;; is no answer (which a value of #f cannot be told apart from).
+    ;;@example
+    ;; (gen-server-call 'counter 'get 1000)
+    (defun gen-server-call (server request timeout-ms)
+      (let ((result (gen-server-call/checked server request timeout-ms)))
+        (if (eq? (car result) 'ok) (car (cdr result)) #f)))
 
     (defun gen-server-cast (server message) (if (send server (list 'gen-cast message)) 'ok #f))
 
@@ -280,28 +394,24 @@
           (let ((monitor-ref (monitor pid)))
             (if (not monitor-ref)
               #f
-              (let ((ref (%make-ref 'gen-stop)))
-                (if (not (send pid (list 'gen-stop ref (self) reason)))
+              (let ((tag (list 'gen-stop (self) monitor-ref)))
+                (if (not (send pid (list 'gen-stop tag (self) reason)))
                   (begin (demonitor monitor-ref #t) #f)
                   (let ((result
                           (receive
                             (list
                               (match-case
-                                (%stopped-message-matcher ref)
-                                (lambda (msg) (list 'stopped (%stopped-message-value msg))))
+                                (lambda (msg)
+                                  (and (%message2? msg 'gen-stopped) (equal? (%field1 msg) tag)))
+                                (lambda (msg) (list 'stopped (%field2 msg))))
                               (match-case
-                                (%down-message-matcher monitor-ref)
+                                (%down-matcher monitor-ref)
                                 (lambda (msg) (list 'down msg))))
                             timeout-ms
                             (lambda () #f))))
                     ;; The server acknowledges the stop before it exits: wait for
                     ;; its DOWN so that, on return, it is dead and its name is free.
-                    (when (and result (pair? result) (eq? (car result) 'stopped))
-                      (receive
-                        (list (match-case (%down-message-matcher monitor-ref) (lambda (msg) msg)))
-                        timeout-ms
-                        (lambda () #f)))
+                    (when (and result (eq? (car result) 'stopped))
+                      (receive-match (%down-matcher monitor-ref) timeout-ms))
                     (demonitor monitor-ref #t)
-                    (if (and result (pair? result) (eq? (car result) 'stopped))
-                      (car (cdr result))
-                      #f)))))))))))
+                    (if (and result (eq? (car result) 'stopped)) (car (cdr result)) #f)))))))))))

@@ -743,9 +743,17 @@ void PrimReg::register_actor_bridge() {
                 : nanbox::False;
         });
 
-    env.register_builtin("%actor-spawn", 1, false,
+    /**
+     * (%actor-spawn thunk option ...): 'link links the new actor to the
+     * caller and 'monitor makes the caller monitor it, both before it can
+     * run; 'link-to pid and 'monitor-by pid do the same for another actor
+     * (a supervisor's carrier spawns children for it). With a monitor the
+     * result is (pid . monitor-ref).
+     */
+    env.register_builtin("%actor-spawn", 1, true,
         [rt](Args args) -> std::expected<LispVal, RuntimeError> {
             [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
             [[maybe_unused]] auto* vm = rt.vm();
             if (!vm) {
                 return std::unexpected(RuntimeError{VMError{
@@ -753,9 +761,54 @@ void PrimReg::register_actor_bridge() {
                     "%actor-spawn: VM context is unavailable"}});
             }
 
-            auto pid = vm->spawn_actor(args[0]);
+            actor::SpawnOptions options;
+            std::uint64_t monitor_ref = 0;
+            bool want_monitor = false;
+            if (args.size() > 1) {
+                auto self = expect_current_pid(vm, "%actor-spawn");
+                if (!self.has_value()) return std::unexpected(self.error());
+                for (std::size_t i = 1; i < args.size(); ++i) {
+                    const bool link_to = symbol_eq(args[i], intern_table, "link-to");
+                    const bool monitor_by = symbol_eq(args[i], intern_table, "monitor-by");
+                    if (link_to || monitor_by) {
+                        if (i + 1 >= args.size()) {
+                            return std::unexpected(RuntimeError{VMError{
+                                RuntimeErrorCode::TypeError,
+                                "%actor-spawn: 'link-to and 'monitor-by take a pid"}});
+                        }
+                        auto other = expect_pid(heap, args[++i], "%actor-spawn");
+                        if (!other.has_value()) return std::unexpected(other.error());
+                        if (link_to) {
+                            options.link_to = *other;
+                        } else {
+                            options.monitor_by = *other;
+                            options.monitor_ref_out = &monitor_ref;
+                            want_monitor = true;
+                        }
+                    } else if (symbol_eq(args[i], intern_table, "link")) {
+                        options.link_to = *self;
+                    } else if (symbol_eq(args[i], intern_table, "monitor")) {
+                        options.monitor_by = *self;
+                        options.monitor_ref_out = &monitor_ref;
+                        want_monitor = true;
+                    } else {
+                        return std::unexpected(RuntimeError{VMError{
+                            RuntimeErrorCode::TypeError,
+                            "%actor-spawn: options are 'link, 'monitor, 'link-to pid and 'monitor-by pid"}});
+                    }
+                }
+            }
+
+            auto pid = vm->spawn_actor(args[0], options);
             if (!pid.has_value()) return std::unexpected(pid.error());
-            return memory::factory::make_pid(heap, *pid);
+            auto pid_value = memory::factory::make_pid(heap, *pid);
+            if (!pid_value.has_value() || !want_monitor) return pid_value;
+
+            auto roots = heap.make_external_root_frame();
+            roots.push(*pid_value);
+            auto ref = memory::factory::make_fixnum(heap, static_cast<std::int64_t>(monitor_ref));
+            if (!ref.has_value()) return std::unexpected(ref.error());
+            return memory::factory::make_cons(heap, *pid_value, *ref);
         });
 
     env.register_builtin("%actor-send", 2, false,

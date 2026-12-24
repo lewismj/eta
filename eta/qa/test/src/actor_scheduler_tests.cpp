@@ -621,6 +621,73 @@ BOOST_AUTO_TEST_CASE(failed_actor_exits_with_its_message_and_location) {
     }
 }
 
+/**
+ * A link and a monitor asked for at spawn are in place before the actor
+ * runs: an actor that fails at once still gives DOWN and EXIT with its
+ * reason, never noproc. Spawn refuses a link to an actor that is not alive.
+ */
+BOOST_AUTO_TEST_CASE(spawn_links_and_monitors_before_the_actor_runs) {
+    using eta::runtime::actor::ActorSystem;
+    using eta::runtime::actor::SpawnOptions;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        auto main_pid = system.register_current_thread_actor();
+        BOOST_REQUIRE(main_pid.has_value());
+        system.set_scheduler_mode(mode);
+        BOOST_REQUIRE(system.set_trap_exit(*main_pid, true));
+        system.set_crash_reporter([](const ActorSystem::CrashReport&) {});
+
+        for (int round = 0; round < 200; ++round) {
+            std::uint64_t ref = 0;
+            SpawnOptions options;
+            options.link_to = *main_pid;
+            options.monitor_by = *main_pid;
+            options.monitor_ref_out = &ref;
+            auto pid = system.spawn(
+                [&system](const eta::runtime::types::Pid&) {
+                    system.fail_current_actor("at once", "");
+                },
+                options);
+            BOOST_REQUIRE(pid.has_value());
+            BOOST_REQUIRE(ref != 0u);
+
+            bool saw_down = false;
+            bool saw_exit = false;
+            for (int i = 0; i < 2; ++i) {
+                auto message = system.receive(*main_pid, std::chrono::milliseconds(2000));
+                BOOST_REQUIRE(message.has_value());
+                BOOST_REQUIRE(
+                    static_cast<int>(message->reason.kind)
+                    == static_cast<int>(ActorSystem::ExitReason::Kind::Error));
+                BOOST_REQUIRE(message->reason.message == "at once");
+                if (message->kind == ActorSystem::Message::Kind::DownSignal) {
+                    BOOST_REQUIRE(message->monitor_ref == ref);
+                    saw_down = true;
+                }
+                if (message->kind == ActorSystem::Message::Kind::ExitSignal) saw_exit = true;
+            }
+            BOOST_REQUIRE(saw_down);
+            BOOST_REQUIRE(saw_exit);
+        }
+
+        /// An actor that has gone cannot be linked to or monitor anything.
+        auto gone = system.spawn([](const eta::runtime::types::Pid&) {});
+        BOOST_REQUIRE(gone.has_value());
+        BOOST_REQUIRE(wait_until([&] { return !system.pid_exists(*gone); }));
+        SpawnOptions to_gone;
+        to_gone.link_to = *gone;
+        auto refused = system.spawn([](const eta::runtime::types::Pid&) {}, to_gone);
+        BOOST_TEST(!refused.has_value());
+        SpawnOptions by_gone;
+        by_gone.monitor_by = *gone;
+        refused = system.spawn([](const eta::runtime::types::Pid&) {}, by_gone);
+        BOOST_TEST(!refused.has_value());
+        system.shutdown();
+    }
+}
+
 /// A killed actor is not reported as a crash, even if its code then fails.
 BOOST_AUTO_TEST_CASE(killed_actor_is_not_reported_as_a_crash) {
     using eta::runtime::actor::ActorSystem;

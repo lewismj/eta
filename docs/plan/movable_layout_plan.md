@@ -8,8 +8,7 @@ for the next Eta release.
 
 Widgets on a page can be moved and resized with the mouse or the keyboard,
 and the others make room. Each user's layout is kept. This is a std.ui
-feature, so every Eta app can use it; the workbench labs use it first, for
-the funder demo at the end of January 2027.
+feature, so every Eta app can use it.
 
 ## Rules
 
@@ -54,6 +53,7 @@ cannot be read. The tile's child fills it.
 
 **A layout** (until step 5) is a list of `(key w h)`, in order. `ui:grid` merges it with the
 tiles before rendering:
+
 - Saved tiles come in their saved order, with their saved sizes.
 - Keys the app no longer has are dropped.
 - New tiles go at the end, with their own sizes.
@@ -67,6 +67,7 @@ list, with keys as strings. A "Reset layout" button sets the stored layout to
 in order. A move there changes the order and keeps every tile's `w` and `h`.
 
 Tests (Eta, `std/ui` tests):
+
 - The merge, for each case above.
 - Clamping.
 - An empty layout and an unknown key.
@@ -95,6 +96,7 @@ A `Grid` component in the front end (`grid.tsx`, registered in `nodes.tsx`).
   scroller watches its own size.
 
 Tests (vitest):
+
 - Order after a move.
 - Resizing with snap and clamp.
 - The keyboard moves.

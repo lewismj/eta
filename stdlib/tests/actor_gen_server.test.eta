@@ -12,7 +12,7 @@
           'handle-call
           (lambda (request from state)
             (cond ((eq? request 'get) (list 'reply state state))
-              ((eq? request 'get-caller) (list 'reply from state))
+              ((eq? request 'get-caller) (list 'reply (gen-server-caller from) state))
               ((eq? request 'block) (list 'noreply state))
               ((and
                  (pair? request)
@@ -41,6 +41,40 @@
           (lambda (request from state)
             (cond ((eq? request 'get) (list 'reply state state)) (else (list 'reply request state)))))
         (cons 'handle-cast (lambda (message state) (list 'noreply state)))))
+
+    (defun tagged (tag) (lambda (m) (and (pair? m) (eq? (car m) tag))))
+
+    ;; A server whose 'init is `init`; calls answer the state.
+    (defun module-with-init (init)
+      (list
+        (cons 'init init)
+        (cons 'handle-call (lambda (request from state) (list 'reply state state)))
+        (cons 'handle-cast (lambda (message state) (list 'noreply state)))))
+
+    ;; A server that holds calls: (later v) is answered only when a cast
+    ;; arrives, with v, through the call's reply handle. It tells `parent`
+    ;; (held v) when it holds one. 'quit stops it without a reply.
+    (defun make-deferred-module (parent)
+      (list
+        (cons 'init (lambda (arg) (list 'ok '())))
+        (cons
+          'handle-call
+          (lambda (request from held)
+            (cond ((and (pair? request) (eq? (car request) 'later))
+                   (send parent (list 'held (car (cdr request))))
+                   (list 'noreply (cons (cons from (car (cdr request))) held)))
+              ((eq? request 'quit) (list 'stop 'quit-requested held))
+              (else (list 'reply 'now held)))))
+        (cons
+          'handle-cast
+          (lambda (message held)
+            (let
+              loop
+              ((rest held))
+              (unless (null? rest)
+                (gen-server-reply (car (car rest)) (cdr (car rest)))
+                (loop (cdr rest))))
+            (list 'noreply '())))))
 
     (define suite
       (make-group
@@ -103,6 +137,117 @@
                 (assert-equal 3 (gen-server-call 'gen-server-test-name 'get 1000))
                 (assert-equal 'ok (gen-server-stop 'gen-server-test-name 'shutdown 1000))
                 (assert-equal #f (whereis 'gen-server-test-name))
-                (assert-false (alive? server))))))))
+                (assert-false (alive? server)))))
+          (make-test
+            "start waits for init, and the name is registered before init runs"
+            (lambda ()
+              (let* ((parent (self))
+                     (server
+                       (gen-server-start
+                         (module-with-init
+                           (lambda (arg)
+                             (send parent (list 'init-saw (whereis 'gs-init-name) (self)))
+                             (list 'ok arg)))
+                         7
+                         '(name gs-init-name))))
+                (assert-true (pid? server))
+                ;; 'init has run: what it sent is already here.
+                (let ((saw (receive-match (tagged 'init-saw) 0)))
+                  (assert-true (pair? saw))
+                  (assert-true (pid? (car (cdr saw))))
+                  (assert-equal (car (cdr (cdr saw))) (car (cdr saw))))
+                (assert-equal 7 (gen-server-call 'gs-init-name 'get 1000))
+                (assert-equal 'ok (gen-server-stop server 'shutdown 1000)))))
+          (make-test
+            "a start that fails says why"
+            (lambda ()
+              (assert-equal
+                '(error no-config)
+                (gen-server-start/checked
+                  (module-with-init (lambda (arg) (list 'stop 'no-config)))
+                  0
+                  '()))
+              (assert-equal
+                #f
+                (gen-server-start (module-with-init (lambda (arg) (list 'stop 'no-config))) 0 '()))
+              (assert-equal
+                '(error (bad-return init huh))
+                (gen-server-start/checked (module-with-init (lambda (arg) 'huh)) 0 '()))
+              (let ((crashed
+                      (gen-server-start/checked
+                        (module-with-init (lambda (arg) (error "init boom")))
+                        0
+                        '())))
+                (assert-equal 'error (car crashed))
+                (assert-equal 'error (car (car (cdr crashed))))
+                (assert-equal "init boom" (car (cdr (car (cdr crashed))))))
+              (register 'gs-taken-name (self))
+              (let ((taken (gen-server-start/checked (make-basic-module) 0 '(name gs-taken-name))))
+                (unregister 'gs-taken-name)
+                (assert-equal '(error (already-registered gs-taken-name)) taken))
+              (assert-equal
+                '(error timeout)
+                (gen-server-start/checked
+                  (module-with-init (lambda (arg) (receive-after 5000) (list 'ok arg)))
+                  0
+                  '(timeout 50)))
+              ;; Linked: an 'init that fails unlinks first, so the caller lives.
+              (assert-equal
+                '(error no-config)
+                (gen-server-start-link/checked
+                  (module-with-init (lambda (arg) (list 'stop 'no-config)))
+                  0
+                  '()))
+              (assert-true (alive? (self)))
+              (assert-equal '(error invalid-callbacks) (gen-server-start/checked '() 0 '()))))
+          (make-test
+            "call/checked tells a reply, a timeout and a dead server apart"
+            (lambda ()
+              (let ((server (gen-server-start (make-deferred-module (self)) 0 '())))
+                (assert-equal '(ok now) (gen-server-call/checked server 'ping 1000))
+                (assert-equal '(error timeout) (gen-server-call/checked server '(later x) 30))
+                (assert-true (pair? (receive-match (tagged 'held) 1000)))
+                (assert-equal
+                  '(error noproc)
+                  (gen-server-call/checked 'gs-no-such-server 'ping 100))
+                (assert-equal
+                  '(error (down quit-requested))
+                  (gen-server-call/checked server 'quit 1000))
+                (assert-equal '(error noproc) (gen-server-call/checked server 'ping 1000))
+                (assert-equal #f (gen-server-call server 'ping 100)))))
+          (make-test
+            "a reply handle answers later; a late reply never answers another call"
+            (lambda ()
+              (let* ((parent (self))
+                     (server (gen-server-start (make-deferred-module parent) 0 '()))
+                     (call-later
+                       (lambda (value)
+                         (spawn
+                           (lambda ()
+                             (send
+                               parent
+                               (list
+                                 'answered
+                                 value
+                                 (gen-server-call/checked server (list 'later value) 3000))))))))
+                (call-later 'a)
+                (call-later 'b)
+                (assert-true (pair? (receive-match (tagged 'held) 2000)))
+                (assert-true (pair? (receive-match (tagged 'held) 2000)))
+                (gen-server-cast server 'release)
+                (let* ((one (receive-match (tagged 'answered) 2000))
+                       (two (receive-match (tagged 'answered) 2000)))
+                  (assert-true (pair? one))
+                  (assert-true (pair? two))
+                  (assert-equal (list 'ok (car (cdr one))) (car (cdr (cdr one))))
+                  (assert-equal (list 'ok (car (cdr two))) (car (cdr (cdr two)))))
+                ;; This call times out; its reply comes later, before the
+                ;; next call's, and must not be taken for it.
+                (assert-equal '(error timeout) (gen-server-call/checked server '(later late) 30))
+                (assert-true (pair? (receive-match (tagged 'held) 1000)))
+                (gen-server-cast server 'release)
+                (assert-equal '(ok now) (gen-server-call/checked server 'ping 1000))
+                (assert-true (pair? (receive-match (tagged 'gen-reply) 0)))
+                (assert-equal 'ok (gen-server-stop server 'shutdown 1000))))))))
 
     (print-tap (run suite))))

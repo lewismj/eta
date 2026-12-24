@@ -3,7 +3,7 @@
 
 ;; eta-lint:disable-file=ETA501
 (module actor_supervisor.tests
-  (import std.test std.actor std.actor.supervisor)
+  (import std.test std.actor std.actor.supervisor std.actor.gen_server)
   (begin
 
     ;; Each test tags its messages, so a late message from an earlier test
@@ -71,6 +71,15 @@
             (list
               (child-spec 'cva (worker parent tag 'cva) 'doc "CVA engine")
               (child-spec 'pfe (worker parent tag 'pfe) 'doc "PFE engine"))))))
+
+    ;; A gen-server whose 'init is `init`; calls answer the state.
+    (defun server-with-init (init)
+      (list
+        (cons 'init init)
+        (cons 'handle-call (lambda (request from state) (list 'reply state state)))
+        (cons 'handle-cast (lambda (message state) (list 'noreply state)))))
+
+    (defun failing-server () (server-with-init (lambda (arg) (list 'stop 'no-config))))
 
     (define suite
       (make-group
@@ -273,6 +282,101 @@
                 (assert-equal "Pricing engines" (cdr (assoc 'doc pricing)))
                 (assert-equal 2 (length (cdr (assoc 'children pricing))))
                 (assert-equal #t (cdr (assoc 'alive (car (cdr (assoc 'children pricing))))))
-                (kill root)))))))
+                (kill root))))
+          (make-test
+            "a transient child that ends at once is not restarted"
+            (lambda ()
+              (let* ((parent (self))
+                     (sup
+                       (supervisor-start
+                         'strategy
+                         'one-for-one
+                         'max-restarts
+                         10
+                         'children
+                         (list
+                           (child-spec
+                             'quick
+                             (lambda () (send parent (list 'quick-ran (self))) 'done)
+                             'restart
+                             'transient)))))
+                (assert-true (pair? (await 'quick-ran 2000)))
+                (assert-equal #f (await 'quick-ran 300))
+                (kill sup))))
+          (make-test
+            "children start in order: a server's init is over before the next child starts"
+            (lambda ()
+              (let* ((parent (self))
+                     (slow
+                       (server-with-init
+                         (lambda (arg)
+                           (receive-after 100)
+                           (send parent (list 'order 'server))
+                           (list 'ok arg))))
+                     (sup
+                       (supervisor-start
+                         'strategy
+                         'one-for-one
+                         'children
+                         (list
+                           (gen-server-spec 'slow slow 5 '(name sup-test-server))
+                           (child-spec
+                             'after
+                             (lambda () (send parent (list 'order 'worker)) (receive-after 60000)))))))
+                (assert-true (pid? sup))
+                (assert-equal '(order server) (await 'order 1000))
+                (assert-equal '(order worker) (await 'order 1000))
+                (assert-equal 5 (gen-server-call 'sup-test-server 'get 1000))
+                (kill sup))))
+          (make-test
+            "a child that does not start stops the supervisor's start"
+            (lambda ()
+              (let* ((parent (self))
+                     (result
+                       (supervisor-start/checked
+                         'strategy
+                         'one-for-one
+                         'children
+                         (list
+                           (child-spec 'first (worker parent 'start-fail 'first))
+                           (gen-server-spec 'bad (failing-server) 0 '())))))
+                (assert-equal '(error (shutdown (failed-to-start bad no-config))) result)
+                (let ((first (await 'start-fail 1000)))
+                  (assert-true (pair? first))
+                  ;; Stopped before the start returned.
+                  (assert-equal #f (alive? (car (cdr (cdr first)))))))
+              (assert-equal
+                #f
+                (supervisor-start
+                  'strategy
+                  'one-for-one
+                  'children
+                  (list (gen-server-spec 'bad (failing-server) 0 '()))))))
+          (make-test
+            "supervisor-start-child takes a normal child spec, which restarts and can be deleted"
+            (lambda ()
+              (let* ((parent (self))
+                     (sup (supervisor-start 'strategy 'one-for-one 'max-restarts 10 'children '()))
+                     (added
+                       (supervisor-start-child sup (child-spec 'dyn (worker parent 'dyn 'dyn)))))
+                (assert-equal 'ok (car added))
+                (let* ((first (await 'dyn 2000)) (pid1 (car (cdr (cdr first)))))
+                  (assert-equal (car (cdr added)) pid1)
+                  (exit pid1 'crash)
+                  (let* ((second (await 'dyn 2000)) (pid2 (car (cdr (cdr second)))))
+                    (assert-true (pid? pid2))
+                    (assert-false (equal? pid1 pid2))
+                    (assert-equal (list (list 'dyn pid2)) (supervisor-which-children sup))
+                    (assert-equal #t (supervisor-delete-child sup 'dyn))
+                    (assert-equal #f (alive? pid2))
+                    (assert-equal '() (supervisor-which-children sup))))
+                (assert-equal
+                  '(error no-config)
+                  (supervisor-start-child sup (gen-server-spec 'bad (failing-server) 0 '())))
+                (assert-equal '() (supervisor-which-children sup))
+                (assert-equal
+                  '(error noproc)
+                  (supervisor-start-child 'sup-no-such (child-spec 'x (lambda () 'x))))
+                (kill sup)))))))
 
     (print-tap (run suite))))

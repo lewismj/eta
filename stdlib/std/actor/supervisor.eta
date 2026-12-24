@@ -26,6 +26,9 @@
 ;;;     the child's 'shutdown time (ms) for it to finish, then killing it;
 ;;;     'brutal-kill kills at once, 'infinity waits (the default for
 ;;;     supervisors, which stop their own children first);
+;;;   - children start in order; a child with 'acks-start (supervisors,
+;;;     gen-servers from `gen-server-spec`) has finished starting before
+;;;     the next one starts, and a start returns once the tree is up;
 ;;;   - children stop in reverse start order;
 ;;;   - a supervisor started with a parent (`supervisor-start-link`, or as a
 ;;;     child) stops its children and exits when the parent exits.
@@ -40,6 +43,8 @@
     supervisor-spec
     supervisor-start
     supervisor-start-link
+    supervisor-start/checked
+    supervisor-start-link/checked
     supervisor-run
     supervisor-pid?
     supervisor-which-children
@@ -82,7 +87,12 @@
     ;; 'temporary: never restarted, and gone from the supervisor's list
     ;; once it exits), 'shutdown (ms, 'brutal-kill or 'infinity), 'type
     ;; ('worker or 'supervisor), 'doc (what the child does, shown by
-    ;; std.actor.view) and 'modules (metadata).
+    ;; std.actor.view), 'modules (metadata), 'acks-start and
+    ;; 'start-timeout. With 'acks-start #t (the default for supervisors)
+    ;; the body acknowledges its start, as `gen-server-run` and
+    ;; `supervisor-run` do, and the supervisor waits for that, up to
+    ;; 'start-timeout ms (default 5000; 'infinity for supervisors), before
+    ;; it starts the next child.
     ;;@example
     ;; (make-child-spec 'feed (lambda () (run-feed)) 'doc "Market data feed")
     (defun make-child-spec (id start . rest)
@@ -90,7 +100,9 @@
              (restart (%plist-get rest 'restart 'permanent))
              (shutdown (%plist-get rest 'shutdown (%default-shutdown kind)))
              (doc (%plist-get rest 'doc ""))
-             (modules (%plist-get rest 'modules '())))
+             (modules (%plist-get rest 'modules '()))
+             (acks-start (%plist-get rest 'acks-start (eq? kind 'supervisor)))
+             (start-timeout (%plist-get rest 'start-timeout (%default-shutdown kind))))
         (list
           (cons 'id id)
           (cons 'start start)
@@ -98,25 +110,34 @@
           (cons 'shutdown shutdown)
           (cons 'type kind)
           (cons 'doc doc)
-          (cons 'modules modules))))
+          (cons 'modules modules)
+          (cons 'acks-start acks-start)
+          (cons 'start-timeout start-timeout))))
 
     (defun child-spec (id start . rest) (apply make-child-spec (cons id (cons start rest))))
 
     (defun %normalize-spec (spec)
-      (let ((kind (%spec-ref spec 'type 'worker)))
-        (make-child-spec
-          (%spec-ref spec 'id #f)
-          (%spec-ref spec 'start #f)
-          'restart
-          (%spec-ref spec 'restart 'permanent)
-          'shutdown
-          (%spec-ref spec 'shutdown (%default-shutdown kind))
-          'type
-          kind
-          'doc
-          (%spec-ref spec 'doc "")
-          'modules
-          (%spec-ref spec 'modules '()))))
+      (let* ((kind (%spec-ref spec 'type 'worker))
+             (normal
+               (make-child-spec
+                 (%spec-ref spec 'id #f)
+                 (%spec-ref spec 'start #f)
+                 'restart
+                 (%spec-ref spec 'restart 'permanent)
+                 'shutdown
+                 (%spec-ref spec 'shutdown (%default-shutdown kind))
+                 'type
+                 kind
+                 'doc
+                 (%spec-ref spec 'doc "")
+                 'modules
+                 (%spec-ref spec 'modules '())
+                 'acks-start
+                 (%spec-ref spec 'acks-start (eq? kind 'supervisor))
+                 'start-timeout
+                 (%spec-ref spec 'start-timeout (%default-shutdown kind))))
+             (carrier (%spec-ref spec 'carrier #f)))
+        (if carrier (cons (cons 'carrier carrier) normal) normal)))
 
     ;;@doc (supervisor-spec id . options)
     ;;@category Actor
@@ -153,36 +174,122 @@
     (defun %entry-ref (entry) (vector-ref entry 3))
     (defun %entry-restarts (entry) (vector-ref entry 4))
 
-    ;; A nested supervisor learns its parent from the first message in its
-    ;; mailbox (see %start-one and supervisor-run). Workers get no message.
-    (defun %parent-message? (msg)
-      (and (pair? msg) (eq? (car msg) 'supervisor-parent) (pair? (cdr msg))))
+    ;; A child that acknowledges its start learns where to send the
+    ;; acknowledgement, (actor-started pid result), from the first message in
+    ;; its mailbox: (actor-starter pid). A nested supervisor also takes that
+    ;; pid as its parent. Children without 'acks-start get no message.
+    (defun %starter-message? (msg)
+      (and (pair? msg) (eq? (car msg) 'actor-starter) (pair? (cdr msg)) (null? (cdr (cdr msg)))))
 
-    ;; Start one child: monitor first (a monitor on a pid that has already
-    ;; exited still delivers DOWN), then link, so no exit is missed. The
-    ;; monitor reports every exit, normal ones included; the link takes the
-    ;; child down with the supervisor.
+    (defun %child-body (spec parent)
+      (let ((start (%spec-ref spec 'start #f)))
+        (if (%spec-ref spec 'acks-start #f)
+          (lambda () (send (self) (list 'actor-starter parent)) (start))
+          start)))
+
+    (defun %started-for (pid)
+      (lambda (msg)
+        (and
+          (pair? msg)
+          (eq? (car msg) 'actor-started)
+          (pair? (cdr msg))
+          (equal? (car (cdr msg)) pid)
+          (pair? (cdr (cdr msg))))))
+
+    ;; Wait for a child's acknowledgement: (ok), (error reason) (the child
+    ;; is exiting with that reason), (down msg) (it exited first; msg is its
+    ;; DOWN, taken from the mailbox) or (timeout).
+    (defun %await-started (pid ref timeout)
+      (receive
+        (list
+          (match-case
+            (%started-for pid)
+            (lambda (msg)
+              (let ((result (car (cdr (cdr msg)))))
+                (if (eq? result 'ok)
+                  '(ok)
+                  (list
+                    'error
+                    (if (and (pair? result) (pair? (cdr result))) (car (cdr result)) result))))))
+          (match-case (%down-for ref) (lambda (msg) (list 'down msg))))
+        (if (eq? timeout 'infinity) 'wait timeout)
+        (lambda () '(timeout))))
+
+    ;; A child added by supervisor-start-child is spawned by its carrier, an
+    ;; actor that holds the child's start procedure (messages cannot carry
+    ;; procedures, spawn can). The carrier spawns it linked to and monitored
+    ;; by the supervisor, and answers (carrier-started carrier pid ref).
+    (defun %carrier-loop (supervisor spec)
+      (let ((msg (receive-after 'wait)))
+        (cond ((not msg) (if (alive? (self)) (%carrier-loop supervisor spec) 'ok))
+          ((and (pair? msg) (eq? (car msg) 'carrier-start))
+           (let ((started
+                   (%actor-spawn
+                     (%child-body spec supervisor)
+                     'link-to
+                     supervisor
+                     'monitor-by
+                     supervisor)))
+             (send supervisor (list 'carrier-started (self) (car started) (cdr started)))
+             (%carrier-loop supervisor spec)))
+          (else (%carrier-loop supervisor spec)))))
+
+    (defun %start-by-carrier (carrier)
+      (send carrier (list 'carrier-start (self)))
+      (let ((msg
+              (receive-match
+                (lambda (m)
+                  (and (pair? m) (eq? (car m) 'carrier-started) (equal? (car (cdr m)) carrier)))
+                5000)))
+        (if msg (cons (car (cdr (cdr msg))) (car (cdr (cdr (cdr msg))))) #f)))
+
+    (defun %stop-carrier! (spec)
+      (let ((carrier (%spec-ref spec 'carrier #f))) (when carrier (unlink carrier) (kill carrier))))
+
+    ;; Start one child, linked to and monitored by the supervisor from
+    ;; before it runs, so no exit is missed. The monitor reports every exit,
+    ;; normal ones included; the link takes the child down with the
+    ;; supervisor. Returns (ok entry), or (failed entry reason) when a child
+    ;; with 'acks-start does not start: its DOWN is then in the mailbox (put
+    ;; back, or still to come), so the supervisor loop sees the exit.
     (defun %start-one (spec restarts)
-      (let* ((start (%spec-ref spec 'start #f))
-             (parent (self))
-             (body
-               (if (eq? (%spec-ref spec 'type 'worker) 'supervisor)
-                 (lambda () (send (self) (list 'supervisor-parent parent)) (start))
-                 start))
-             (pid (spawn body))
-             (ref (monitor pid)))
-        (link pid)
-        (%make-entry spec pid ref restarts)))
+      (let* ((carrier (%spec-ref spec 'carrier #f))
+             (started
+               (if carrier
+                 (%start-by-carrier carrier)
+                 (%actor-spawn (%child-body spec (self)) 'monitor 'link))))
+        (if (not started)
+          (list 'failed (%make-entry spec #f #f restarts) 'carrier-gone)
+          (let* ((pid (car started))
+                 (ref (cdr started))
+                 (entry (%make-entry spec pid ref restarts)))
+            (if (not (%spec-ref spec 'acks-start #f))
+              (list 'ok entry)
+              (let ((outcome (%await-started pid ref (%spec-ref spec 'start-timeout 5000))))
+                (cond ((eq? (car outcome) 'ok) (list 'ok entry))
+                  ((eq? (car outcome) 'error) (list 'failed entry (car (cdr outcome))))
+                  ((eq? (car outcome) 'down)
+                   (send (self) (car (cdr outcome)))
+                   (list 'failed entry (%down-reason (car (cdr outcome)))))
+                  (else (kill pid) (list 'failed entry 'start-timeout)))))))))
 
+    (defun %started-entry (result) (car (cdr result)))
+
+    ;; Start children in order, each once the one before has started.
+    ;; Returns (ok children), or (failed children index reason) with the
+    ;; children up to and including the one that failed.
     (defun %start-children (specs)
       (let* ((count (length specs)) (children (make-vector count #f)))
         (let
           loop
           ((i 0) (rest specs))
-          (when (< i count)
-            (vector-set! children i (%start-one (car rest) 0))
-            (loop (+ i 1) (cdr rest))))
-        children))
+          (if (>= i count)
+            (list 'ok children)
+            (let ((result (%start-one (car rest) 0)))
+              (vector-set! children i (%started-entry result))
+              (if (eq? (car result) 'ok)
+                (loop (+ i 1) (cdr rest))
+                (list 'failed children i (car (cdr (cdr result))))))))))
 
     (defun %find-index-by-ref (children ref)
       (let ((n (vector-length children)))
@@ -289,7 +396,11 @@
         ((i start))
         (when (<= i end)
           (let ((entry (vector-ref children i)))
-            (vector-set! children i (%start-one (%entry-spec entry) (+ (%entry-restarts entry) 1))))
+            ;; A child that fails to start here exits; the loop restarts it.
+            (vector-set!
+              children
+              i
+              (%started-entry (%start-one (%entry-spec entry) (+ (%entry-restarts entry) 1)))))
           (loop (+ i 1)))))
 
     (defun %restart-range! (children start end)
@@ -325,9 +436,18 @@
             ((eq? strategy 'rest-for-one) (%restart-range! children failed-index last-index))
             (else (%restart-range! children failed-index failed-index))))))
 
+    ;; Children first, then carriers (a carrier lives as long as its child's
+    ;; entry; it is linked to the supervisor, but a 'normal exit spares it).
     (defun %shutdown-all! (children)
       (let ((last-index (- (vector-length children) 1)))
-        (when (>= last-index 0) (%stop-range! children 0 last-index))))
+        (when (>= last-index 0)
+          (%stop-range! children 0 last-index)
+          (let
+            loop
+            ((i 0))
+            (when (<= i last-index)
+              (%stop-carrier! (%entry-spec (vector-ref children i)))
+              (loop (+ i 1)))))))
 
     ;; ------------------------------------------------------------------
     ;; State: #(children strategy max-restarts window-ms history events
@@ -438,10 +558,19 @@
               ((eq? op 'count-children) (%children-alive-count children))
               ((eq? op 'describe) (%describe st))
               ((and (eq? op 'start-child) (pair? (cdr request)))
-               (let ((entry (%start-one (%normalize-spec (car (cdr request))) 0)))
-                 (vector-set! st 0 (%append-entry children entry))
-                 (%log! st 'start (%entry-id entry) 'added)
-                 (%children-snapshot (%st-children st))))
+               (let* ((spec (%normalize-spec (car (cdr request))))
+                      (result (%start-one spec 0))
+                      (entry (%started-entry result)))
+                 (if (eq? (car result) 'ok)
+                   (begin
+                     (vector-set! st 0 (%append-entry children entry))
+                     (%log! st 'start (%entry-id entry) 'added)
+                     (list 'ok (%entry-pid entry)))
+                   ;; Not added: its DOWN matches no entry and is dropped.
+                   (begin
+                     (%stop-carrier! spec)
+                     (%log! st 'start-failed (%entry-id entry) (car (cdr (cdr result))))
+                     (list 'error (car (cdr (cdr result))))))))
               ((and (eq? op 'terminate-child) (pair? (cdr request)))
                (let* ((id (car (cdr request))) (idx (%find-index-by-id children id)))
                  (if idx
@@ -460,6 +589,7 @@
                  (if idx
                    (begin
                      (%stop-entry! (vector-ref children idx))
+                     (%stop-carrier! (%entry-spec (vector-ref children idx)))
                      (vector-set! st 0 (%remove-index children idx))
                      (%log! st 'delete id 'requested)
                      #t)
@@ -485,6 +615,7 @@
         (%log! st 'exit id reason)
         ;; A temporary child is never restarted, so it leaves the list.
         (when (eq? (%spec-ref spec 'restart 'permanent) 'temporary)
+          (%stop-carrier! spec)
           (vector-set! st 0 (%remove-index children idx)))
         (if (not (%should-restart? spec reason))
           'continue
@@ -526,7 +657,12 @@
           (else (%supervisor-loop st)))))
 
     ;; Run a supervisor in the calling actor; returns only when it stops.
-    (defun %run (parent options)
+    ;; `starter`, when not #f, waits for (actor-started pid result): 'ok
+    ;; once every child has started, or (error reason). A supervisor whose
+    ;; child does not start stops the children it started, unlinks the
+    ;; starter (so start-link returns the reason instead of taking the
+    ;; caller down) and exits with (shutdown (failed-to-start id reason)).
+    (defun %run (parent starter options)
       (trap-exit! #t)
       (let* ((strategy (%plist-get options 'strategy 'one-for-one))
              (max-restarts (%plist-get options 'max-restarts 3))
@@ -543,16 +679,41 @@
                  '()
                  parent
                  name
-                 max-seconds)))
-        (vector-set! st 0 (%start-children specs))
-        (let ((children (%st-children st)))
-          (let
-            loop
-            ((i 0))
-            (when (< i (vector-length children))
-              (%log! st 'start (%entry-id (vector-ref children i)) 'init)
-              (loop (+ i 1)))))
-        (%supervisor-loop st)))
+                 max-seconds))
+             (started (%start-children specs)))
+        (if (eq? (car started) 'failed)
+          (let* ((children (car (cdr started)))
+                 (index (car (cdr (cdr started))))
+                 (reason
+                   (list
+                     'shutdown
+                     (list
+                       'failed-to-start
+                       (%entry-id (vector-ref children index))
+                       (car (cdr (cdr (cdr started))))))))
+            (%stop-range! children 0 index)
+            (let
+              loop
+              ((i 0))
+              (when (<= i index)
+                (%stop-carrier! (%entry-spec (vector-ref children i)))
+                (loop (+ i 1))))
+            (when starter
+              (unlink starter)
+              (send starter (list 'actor-started (self) (list 'error reason))))
+            (exit (self) reason)
+            reason)
+          (begin
+            (vector-set! st 0 (car (cdr started)))
+            (let ((children (%st-children st)))
+              (let
+                loop
+                ((i 0))
+                (when (< i (vector-length children))
+                  (%log! st 'start (%entry-id (vector-ref children i)) 'init)
+                  (loop (+ i 1)))))
+            (when starter (send starter (list 'actor-started (self) 'ok)))
+            (%supervisor-loop st)))))
 
     ;;@doc (supervisor-run key value ...)
     ;;@category Actor
@@ -560,28 +721,47 @@
     ;; Run a supervisor in the current actor; returns only when it stops.
     ;; This is the body of a nested supervisor (see `supervisor-spec`):
     ;; started as a child, it treats the supervisor that started it as its
-    ;; parent. Options as for `supervisor-start`, plus 'name.
+    ;; parent, and tells it when its own children have started. Options as
+    ;; for `supervisor-start`, plus 'name.
     ;;@example
     ;; (spawn (lambda () (supervisor-run 'strategy 'one-for-one 'children specs)))
     (defun supervisor-run (key value . rest)
-      (let* ((parent-msg (receive-match %parent-message? 0))
-             (parent (if parent-msg (car (cdr parent-msg)) #f)))
-        (%run parent (cons key (cons value rest)))))
+      (let* ((starter-msg (receive-match %starter-message? 0))
+             (starter (if starter-msg (car (cdr starter-msg)) #f)))
+        (%run starter starter (cons key (cons value rest)))))
 
+    ;; Start a supervisor and wait until its children have started:
+    ;; (ok pid) or (error reason).
     (defun %spawn-supervisor (link? options)
-      (let* ((parent (if link? (self) #f)) (pid (spawn (lambda () (%run parent options)))))
-        (when link? (link pid))
-        pid))
+      (let* ((starter (self))
+             (parent (if link? starter #f))
+             (body (lambda () (%run parent starter options)))
+             (started (if link? (%actor-spawn body 'monitor 'link) (%actor-spawn body 'monitor)))
+             (pid (car started))
+             (ref (cdr started))
+             (outcome (%await-started pid ref 'infinity)))
+        (cond ((eq? (car outcome) 'ok) (demonitor ref #t) (list 'ok pid))
+          ((eq? (car outcome) 'error)
+           ;; It is exiting: wait, so that on return it is gone.
+           (receive-match (%down-for ref) 5000)
+           outcome)
+          ((eq? (car outcome) 'down) (list 'error (%down-reason (car (cdr outcome)))))
+          (else outcome))))
+
+    (defun %pid-or-false (result) (if (eq? (car result) 'ok) (car (cdr result)) #f))
 
     ;;@doc (supervisor-start key value ...)
     ;;@category Actor
     ;;@module std.actor.supervisor
-    ;; Start a supervisor actor. Options: 'strategy ('one-for-one,
-    ;; 'one-for-all, 'rest-for-one), 'children (child specs),
-    ;; 'max-restarts (default 3) in 'max-seconds (default 5), 'name.
+    ;; Start a supervisor actor and wait until its children have started,
+    ;; in order. Options: 'strategy ('one-for-one, 'one-for-all,
+    ;; 'rest-for-one), 'children (child specs), 'max-restarts (default 3)
+    ;; in 'max-seconds (default 5), 'name. Returns the pid, or #f when a
+    ;; child does not start (see `supervisor-start/checked` for why).
     ;;@example
     ;; (supervisor-start 'strategy 'one-for-one 'children specs)
-    (defun supervisor-start (key value . rest) (%spawn-supervisor #f (cons key (cons value rest))))
+    (defun supervisor-start (key value . rest)
+      (%pid-or-false (%spawn-supervisor #f (cons key (cons value rest)))))
 
     ;;@doc (supervisor-start-link key value ...)
     ;;@category Actor
@@ -591,6 +771,25 @@
     ;;@example
     ;; (supervisor-start-link 'strategy 'one-for-all 'children specs)
     (defun supervisor-start-link (key value . rest)
+      (%pid-or-false (%spawn-supervisor #t (cons key (cons value rest)))))
+
+    ;;@doc (supervisor-start/checked key value ...)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; As `supervisor-start`: (ok pid), or (error reason) when a child does
+    ;; not start, with reason (shutdown (failed-to-start id why)).
+    ;;@example
+    ;; (supervisor-start/checked 'strategy 'one-for-one 'children specs)
+    (defun supervisor-start/checked (key value . rest)
+      (%spawn-supervisor #f (cons key (cons value rest))))
+
+    ;;@doc (supervisor-start-link/checked key value ...)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; As `supervisor-start-link`: (ok pid) or (error reason).
+    ;;@example
+    ;; (supervisor-start-link/checked 'strategy 'one-for-all 'children specs)
+    (defun supervisor-start-link/checked (key value . rest)
       (%spawn-supervisor #t (cons key (cons value rest))))
 
     (defun supervisor-pid? (value) (pid? value))
@@ -601,8 +800,37 @@
     (defun supervisor-count-children (supervisor)
       (%supervisor-call supervisor '(count-children) 1000))
 
+    ;; A procedure cannot travel in a message, so the child's start
+    ;; procedure stays with a carrier actor, spawned here (spawn carries it)
+    ;; and linked to the supervisor; the supervisor gets the spec without it.
+    (defun %spec-for-carrier (spec carrier)
+      (cons
+        (cons 'carrier carrier)
+        (map* (lambda (field) (if (eq? (car field) 'start) (cons 'start #f) field)) spec)))
+
+    ;;@doc (supervisor-start-child supervisor spec)
+    ;;@category Actor
+    ;;@module std.actor.supervisor
+    ;; Add a child to a running supervisor (pid or name, on this node) and
+    ;; start it: (ok pid), or (error reason) when it does not start (it is
+    ;; then not added), the supervisor is not running ((error noproc)) or
+    ;; does not answer ((error timeout)). Restarts work as for the children
+    ;; given at start.
+    ;;@example
+    ;; (supervisor-start-child sup (child-spec 'audit (lambda () (run-audit))))
     (defun supervisor-start-child (supervisor spec)
-      (%supervisor-call supervisor (list 'start-child (%normalize-spec spec)) 1000))
+      (let ((sup (if (pid? supervisor) supervisor (whereis supervisor)))
+            (normal (%normalize-spec spec)))
+        (if (or (not sup) (not (alive? sup)))
+          '(error noproc)
+          (let* ((carrier (%actor-spawn (lambda () (%carrier-loop sup normal)) 'link-to sup))
+                 (start-timeout (%spec-ref normal 'start-timeout 5000))
+                 (reply
+                   (%supervisor-call
+                     sup
+                     (list 'start-child (%spec-for-carrier normal carrier))
+                     (if (number? start-timeout) (+ start-timeout 10000) 60000))))
+            (if reply reply (begin (unlink carrier) (kill carrier) '(error timeout)))))))
 
     (defun supervisor-terminate-child (supervisor id)
       (%supervisor-call supervisor (list 'terminate-child id) 10000))

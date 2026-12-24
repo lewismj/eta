@@ -379,7 +379,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%actor-self",           0, false);
     r("%actor-pid?",           1, false);
     r("%actor-alive?",         1, false);
-    r("%actor-spawn",          1, false);
+    r("%actor-spawn",          1, true);
     r("%actor-send",           2, false);
     r("%actor-send-checked",   2, false);
     r("%actor-receive",        2, false);

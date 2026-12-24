@@ -19,6 +19,8 @@ and `std.net` for transport-level NNG sockets.
 | `(pid? x)` | Return `#t` when `x` is a PID value. |
 | `(alive? pid)` | Return `#t` when `pid` is still alive in the local actor system. |
 | `(spawn thunk)` | Spawn a new actor running zero-argument `thunk`; returns PID. |
+| `(spawn-link thunk)` | As `spawn`, linked to the caller before the new actor runs. |
+| `(spawn-monitor thunk)` | As `spawn`, monitored by the caller before the new actor runs; returns `(pid . monitor-ref)`. A monitor made after `spawn` can find an actor that ended at once gone (`noproc`); this one sees its real exit reason. |
 | `(send pid payload)` | Send one message to `pid`; returns `payload` on success or `#f`. |
 | `(send/checked pid payload)` | Send with delivery status: `'ok`, `'no-process`, `'no-route`, or `'transport-error`. |
 | `(! pid payload)` | Alias for `send`. |
