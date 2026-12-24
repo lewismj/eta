@@ -802,8 +802,8 @@ std::expected<DispatchResult, RuntimeError> VM::dispatch_callee(
         const bool may_suspend_receive = retry_on_block
             && execute_depth_ == 1
             && actor_system_
-            && actor_system_->scheduler_mode() == actor::ActorSystem::SchedulerMode::Pool
             && prim->debug_name == "%actor-receive"
+            && actor_system_->scheduler_mode() == actor::ActorSystem::SchedulerMode::Pool
             && actor_system_->current_actor_is_scheduled();
         receive_may_suspend_ = may_suspend_receive;
         receive_suspend_requested_ = false;

@@ -24,7 +24,6 @@ enum class SerializerError : std::uint8_t {
     CorruptConstant,
     HashMismatch,
     IOError,
-    BuiltinCountMismatch,
     InvalidBytecode,    ///< post-deserialization structure check failed
 };
 
@@ -37,8 +36,6 @@ constexpr const char* to_string(SerializerError e) noexcept {
         case CorruptConstant:       return "corrupt constant in .etac file";
         case HashMismatch:          return "source hash mismatch";
         case IOError:               return "I/O error";
-        case BuiltinCountMismatch:  return ".etac was compiled with a different core builtin set; "
-                                           "please recompile with etac";
         case InvalidBytecode:       return "invalid bytecode (opcode or index out of range)";
     }
     return "unknown serializer error";
@@ -66,14 +63,22 @@ struct ModuleEntry {
         std::uint32_t slot{0};                ///< defining global slot in artifact layout
     };
 
+    /// Where a primitive comes from: the core runtime or a native package.
+    enum class PrimitiveKind : std::uint8_t {
+        Builtin   = 0,
+        Extension = 1,
+    };
+
     /**
-     * An extension primitive (a native package's) that this module's code
-     * loads, by name. Extension slots follow the builtins in the order the
-     * running program registered its packages, so the loader maps each one
-     * to that program's slot for the name (format v8 and later).
+     * A primitive this module's code names, by name. Primitive slots depend
+     * on the program that runs the .etac (the core builtins it has, and the
+     * packages it registered, in what order), so the loader maps each one to
+     * that program's slot for the name, kind, arity and rest flag. A module
+     * never refers to a primitive by its compile-time slot.
      */
-    struct ExtensionBinding {
-        std::uint32_t slot{0};                ///< extension slot in artifact layout
+    struct PrimitiveBinding {
+        std::uint32_t slot{0};                ///< primitive slot in artifact layout
+        PrimitiveKind kind{PrimitiveKind::Builtin};
         std::string name;                     ///< primitive name
         std::uint32_t arity{0};
         bool has_rest{false};
@@ -81,7 +86,7 @@ struct ModuleEntry {
 
     std::vector<ImportBinding> import_bindings; ///< import-binding relocation metadata
     std::vector<ExportBinding> export_bindings; ///< export-slot relocation metadata
-    std::vector<ExtensionBinding> extension_bindings; ///< extension-primitive relocation (v8+)
+    std::vector<PrimitiveBinding> primitive_bindings; ///< primitive relocation metadata
 };
 
 /**
@@ -107,10 +112,6 @@ struct EtacFile {
     std::uint16_t format_version{0};
     std::uint16_t flags{0};
     std::uint64_t source_hash{0};
-    std::uint32_t builtin_count{0}; ///< Core builtin count captured at compile time.
-    bool has_extension_env_hash{false};
-    std::uint64_t extension_env_hash{0};
-    bool has_compiler_id{false};
     std::array<std::uint8_t, 16> compiler_id{};
     std::optional<PackageMetadata> package_metadata;
     std::vector<DependencyHashEntry> dependency_hashes;
@@ -124,8 +125,6 @@ struct EtacFile {
  */
 struct FreshnessContext {
     std::optional<std::array<std::uint8_t, 16>> expected_compiler_id;
-    std::optional<std::uint32_t> expected_builtin_count;
-    std::optional<std::uint64_t> expected_extension_env_hash;
     std::optional<std::uint64_t> expected_source_hash;
     std::optional<std::uint64_t> expected_manifest_hash;
     std::vector<DependencyHashEntry> expected_dependency_hashes;
@@ -137,11 +136,7 @@ struct FreshnessContext {
 enum class FreshnessStatus : std::uint8_t {
     Fresh,
     UnsupportedFormat,
-    MissingCompilerId,
     CompilerIdMismatch,
-    BuiltinCountMismatch,
-    MissingExtensionEnvHash,
-    ExtensionEnvHashMismatch,
     SourceHashMismatch,
     ManifestHashMismatch,
     DependencyHashMismatch,
@@ -151,13 +146,7 @@ constexpr const char* to_string(FreshnessStatus status) noexcept {
     switch (status) {
         case FreshnessStatus::Fresh:              return "artifact is fresh";
         case FreshnessStatus::UnsupportedFormat:  return "unsupported bytecode format";
-        case FreshnessStatus::MissingCompilerId:  return "artifact has no compiler fingerprint";
         case FreshnessStatus::CompilerIdMismatch: return "compiler fingerprint mismatch";
-        case FreshnessStatus::BuiltinCountMismatch: return "builtin count mismatch";
-        case FreshnessStatus::MissingExtensionEnvHash:
-            return "artifact has no extension environment hash";
-        case FreshnessStatus::ExtensionEnvHashMismatch:
-            return "extension environment hash mismatch";
         case FreshnessStatus::SourceHashMismatch: return "source hash mismatch";
         case FreshnessStatus::ManifestHashMismatch: return "manifest hash mismatch";
         case FreshnessStatus::DependencyHashMismatch: return "dependency hash mismatch";
@@ -194,11 +183,9 @@ public:
      * @param include_debug If true, source_map spans are included.
      * @param os            Output stream (binary mode).
      * @param imports       Imported module dependencies to store in the .etac.
-     * @param num_builtins  Number of builtin slots registered at compile time.
      * @param package_metadata Optional package metadata for stale-artifact checks.
      * @param dependency_hashes Optional dep-hash table for stale-artifact checks.
      * @param compiler_id   Optional compiler fingerprint (defaults to current build id).
-     * @param extension_env_hash Deterministic extension-environment fingerprint.
      * @return true on success.
      */
     bool serialize(const std::vector<ModuleEntry>& modules,
@@ -207,20 +194,18 @@ public:
                    bool include_debug,
                    std::ostream& os,
                    const std::vector<std::string>& imports = {},
-                   std::uint32_t num_builtins = 0,
                    const std::optional<PackageMetadata>& package_metadata = std::nullopt,
                    const std::vector<DependencyHashEntry>& dependency_hashes = {},
-                   const std::array<std::uint8_t, 16>* compiler_id = nullptr,
-                   std::uint64_t extension_env_hash = 0) const;
+                   const std::array<std::uint8_t, 16>* compiler_id = nullptr) const;
 
     /**
-     * Deserialize a .etac binary into an EtacFile.
+     * Deserialize a .etac binary into an EtacFile. Only the current format
+     * is read: an older file gives VersionMismatch, and the loader runs the
+     * source beside it instead.
      * @param is             Input stream (binary mode).
-     * @param expected_builtins  Number of builtin slots in the current runtime.
-     *                           When non-zero, a mismatch triggers BuiltinCountMismatch.
      */
     std::expected<EtacFile, SerializerError>
-    deserialize(std::istream& is, std::uint32_t expected_builtins = 0) const;
+    deserialize(std::istream& is) const;
 
     /// Compute a source hash using boost::hash.
     static std::uint64_t hash_source(std::string_view source);
@@ -241,17 +226,13 @@ public:
 
     /// Format constants
     static constexpr char     MAGIC[4]       = {'E','T','A','C'};
-    static constexpr uint16_t FORMAT_VERSION_V3 = 3;
-    static constexpr uint16_t FORMAT_VERSION_V4 = 4;
-    static constexpr uint16_t FORMAT_VERSION_V5 = 5;
-    static constexpr uint16_t FORMAT_VERSION_V6 = 6; ///< v6 extension-environment metadata
-    static constexpr uint16_t FORMAT_VERSION_V7 = 7; ///< v7 NumCmp opcode (layout unchanged from v6)
-    /// v8 per-module extension bindings: extension primitives are linked by
-    /// name, so the extension-environment hash is no longer checked.
-    static constexpr uint16_t FORMAT_VERSION_V8 = 8;
-    static constexpr uint16_t FORMAT_VERSION_V9 = 9; ///< v9 cell opcodes (layout unchanged from v8)
-    /// v10 opcodes for null? pair? eq? not vector-ref vector-length (layout unchanged)
-    static constexpr uint16_t FORMAT_VERSION = 10;
+    /**
+     * v11: every primitive a module names (core builtin or extension) is
+     * linked by name, so builtins may be added anywhere in the list; the
+     * header no longer holds a builtin count or an extension hash. Earlier
+     * formats are not read.
+     */
+    static constexpr uint16_t FORMAT_VERSION = 11;
     static constexpr uint16_t FLAG_HAS_DEBUG = 0x0001;
     static constexpr uint16_t FLAG_HAS_PACKAGE_META = 0x0002;
     static constexpr uint16_t FLAG_HAS_DEPHASH = 0x0004;

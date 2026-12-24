@@ -400,34 +400,11 @@ Outcome run_etac(const fs::path& file) {
             func.rebase_func_indices(-static_cast<int32_t>(cr.base_func_idx));
             registry.add(std::move(func));
         }
-        std::vector<eta::runtime::vm::ModuleEntry> modules;
-        for (const auto& cme : cr.modules) {
-            eta::runtime::vm::ModuleEntry entry;
-            entry.name = cme.name;
-            entry.init_func_index = cme.init_func_index;
-            entry.total_globals = cme.total_globals;
-            entry.main_func_slot = cme.main_func_slot;
-            entry.first_func_index = cme.first_func_index;
-            entry.func_count = cme.func_count;
-            entry.owned_global_slots = cme.owned_global_slots;
-            for (const auto& imp : cme.import_bindings) {
-                entry.import_bindings.push_back({imp.local_slot, imp.from_module, imp.remote_name});
-            }
-            for (const auto& ex : cme.export_bindings) {
-                entry.export_bindings.push_back({ex.name, ex.slot});
-            }
-            for (const auto& ext : cme.extension_bindings) {
-                entry.extension_bindings.push_back({ext.slot, ext.name, ext.arity, ext.has_rest});
-            }
-            modules.push_back(std::move(entry));
-        }
+        const auto modules = eta::session::etac_module_entries(cr);
         std::ofstream out(etac_path, std::ios::binary);
         eta::runtime::vm::BytecodeSerializer serializer(compiler.heap(), compiler.intern_table());
         if (!out || !serializer.serialize(modules, registry, source_hash, /*include_debug=*/true,
-                                          out, cr.imports,
-                                          static_cast<uint32_t>(compiler.builtin_count()),
-                                          std::nullopt, {}, nullptr,
-                                          compiler.extension_env_hash())) {
+                                          out, cr.imports)) {
             o.harness_problem = "could not write " + etac_path.string();
             return o;
         }

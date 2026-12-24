@@ -67,6 +67,20 @@
 - `supervisor-start-child` returns `(ok pid)` or `(error reason)`.
 - An actor's exit finds its monitors by target instead of looking through
   every monitor in the process, so exits stay quick with many monitors.
+- Messaging scales with cores on the pool scheduler. A send to a local actor,
+  and running an actor's slice, no longer take the process-wide actor lock;
+  an actor woken by a message runs on the sender's scheduler thread. On 64
+  independent ping-pong pairs, 16 scheduler threads now pass 5x the messages
+  of one (before: 0.6x, slower than one).
+- `.etac` format 11: a module names every primitive it uses, core builtins as
+  well as package primitives, and the loader links each by name, kind and
+  arity. A runtime that has gained builtins, anywhere in its list, still runs
+  a `.etac` compiled before them; one whose primitive is missing or has
+  another arity is stale. The header no longer holds a builtin count or an
+  extension hash.
+  Formats 3 to 10 are not read: an `.etac` written by etac 0.4.7 or earlier
+  runs the `.eta` beside it instead, so recompile them (an `.etac` with no
+  source beside it fails to load).
 
 ### Fixed
 

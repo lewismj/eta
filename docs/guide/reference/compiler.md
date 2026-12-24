@@ -148,56 +148,75 @@ Both `etac` and `etai` support disassembly:
 ## Binary Format (`.etac`)
 
 Each `.etac` file stores a serialized `BytecodeFunctionRegistry` — the
-same structure the emitter produces in memory. The format is designed for
-fast loading with minimal parsing.
+same structure the emitter produces in memory — and, for each module, what
+the loader needs to link it into the running program. The format is
+designed for fast loading with minimal parsing. All integers are
+little-endian; a string is a 4-byte length and its UTF-8 bytes.
 
 ```
 ┌──────────────────────────────────────────────────────┐
 │  Magic          4 B   "ETAC"                         │
-│  Version        2 B   format version (1)             │
-│  Flags          2 B   endianness, debug-info present │
+│  Version        2 B   format version (11)            │
+│  Flags          2 B   debug info, package metadata,  │
+│                       dependency hashes present      │
+│  Source Hash    8 B   hash of the .eta source        │
+│  Compiler Id   16 B   fingerprint of the etac build  │
+│  Package Meta  var    (optional) name, version,      │
+│                       manifest hash                  │
+│  Dep Hashes    var    (optional) dependency, hash    │
 ├──────────────────────────────────────────────────────┤
-│  Source Hash     8 B   hash of the .eta source       │
+│  Imports        var   modules the file needs loaded  │
 ├──────────────────────────────────────────────────────┤
-│  Module Table   var    one entry per module          │
-│    ┌─ name_len     4 B                               │
-│    ├─ name         var   UTF-8                       │
-│    ├─ init_func_ix 4 B   index into function table   │
-│    ├─ total_globals 4 B                              │
-│    └─ main_slot    4 B   (0xFFFFFFFF if absent)      │
-├──────────────────────────────────────────────────────┤
-│  Constant Pool  var    NaN-boxed literals, interned  │
-│                        strings, function indices     │
+│  Module Table   var   one entry per module           │
+│    ├─ name, init function, global count, main slot   │
+│    ├─ function range (first index, count)            │
+│    ├─ owned globals    slots the module defines      │
+│    ├─ imports          slot ← module, export name    │
+│    ├─ exports          export name → slot            │
+│    └─ primitives       slot, kind (builtin or        │
+│                        extension), name, arity, rest │
 ├──────────────────────────────────────────────────────┤
 │  Function Table var   one entry per BytecodeFunction │
-│    ┌─ arity        4 B                               │
-│    ├─ has_rest     1 B                               │
-│    ├─ stack_size   4 B                               │
-│    ├─ name_len     4 B                               │
-│    ├─ name         var   UTF-8                       │
-│    ├─ n_consts     4 B   indices into constant pool  │
-│    ├─ const_refs   var                               │
-│    ├─ n_instrs     4 B                               │
-│    └─ instructions var   (opcode:u8 + arg:u32) × n   │
-├──────────────────────────────────────────────────────┤
-│  Debug Info     var    (optional) source spans per   │
-│                        instruction for diagnostics   │
+│    ├─ name, arity, has_rest, stack_size              │
+│    ├─ constants    tagged literals, function indices │
+│    ├─ instructions (opcode:u8 + arg:u32) × n         │
+│    ├─ spans        (optional) one per instruction    │
+│    └─ local and upvalue names                        │
 └──────────────────────────────────────────────────────┘
 ```
 
 > [!NOTE]
-> Use `--no-debug` to strip the Debug Info section, producing a smaller
-> file at the cost of losing source-location information in error messages.
+> Use `--no-debug` to strip the spans, producing a smaller file at the cost
+> of losing source-location information in error messages.
+
+### Linking
+
+Global slots in a `.etac` are the compiler's. Loading maps every one to the
+running program's slot:
+
+- **Primitives** by name. Each module lists the core builtins and the
+  native-package (extension) primitives it uses; the loader finds each one
+  in the running program by name, kind, arity and rest flag. Builtins may
+  be added anywhere in the runtime's list, and packages registered in any
+  order, without making a `.etac` stale.
+- **Imports** by module and export name.
+- **The module's own globals** to fresh slots.
+
+A primitive the running program does not have (a package that is not a
+dependency, or a builtin whose signature changed) makes the `.etac` stale.
 
 ---
 
-## Source-Hash Validation
+## Stale Artifacts
 
-Every `.etac` file embeds a hash of the original `.eta` source text.
-The `BytecodeSerializer` computes this hash at compile time and stores it
-in the file header. This enables cache-invalidation strategies — a tool
-can compare the stored hash against the current source to detect stale
-bytecode.
+Every `.etac` embeds a hash of the original `.eta` source text and the
+fingerprint of the compiler build that wrote it. The loader treats a
+`.etac` as stale, and runs the `.eta` beside it instead, when:
+
+- it was written in another format version (only the current one is read);
+- the compiler fingerprint or the source hash differs;
+- the nearest package manifest has changed;
+- a module uses a primitive the running program does not have.
 
 ```cpp
 uint64_t hash = BytecodeSerializer::hash_source(source_text);

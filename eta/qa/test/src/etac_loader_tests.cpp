@@ -172,8 +172,8 @@ public:
         return primitive_installer_.builtin_count();
     }
 
-    std::uint64_t extension_env_hash() const noexcept override {
-        return extensions_.fingerprint();
+    const eta::runtime::BuiltinEnvironment& builtin_environment() const noexcept override {
+        return builtins_;
     }
 
     const eta::runtime::ExtensionEnvironment& extension_environment() const noexcept override {
@@ -184,15 +184,17 @@ public:
         return etac_loader_.run_etac_file(path);
     }
 
-    void add_dummy_builtin() {
+    /// A core builtin named @p name, taking @p arity arguments, that returns @p value.
+    void add_builtin(const std::string& name, std::int64_t value, std::uint32_t arity = 0u) {
+        const auto encoded = *eta::runtime::nanbox::ops::encode<std::int64_t>(value);
         builtins_.register_builtin(
-            "fixture.dummy",
-            0u,
+            name,
+            arity,
             false,
-            [](eta::runtime::types::PrimitiveArgs) {
+            [encoded](eta::runtime::types::PrimitiveArgs) {
                 return std::expected<
                     eta::runtime::nanbox::LispVal,
-                    eta::runtime::error::RuntimeError>(eta::runtime::nanbox::Nil);
+                    eta::runtime::error::RuntimeError>(encoded);
             });
         primitive_installer_.invalidate();
     }
@@ -282,47 +284,7 @@ public:
             file_registry.add(std::move(func));
         }
 
-        std::vector<eta::runtime::vm::ModuleEntry> module_entries;
-        module_entries.reserve(compile_result.modules.size());
-        for (const auto& module : compile_result.modules) {
-            eta::runtime::vm::ModuleEntry entry;
-            entry.name = module.name;
-            entry.init_func_index = module.init_func_index;
-            entry.total_globals = module.total_globals;
-            entry.main_func_slot = module.main_func_slot;
-            entry.first_func_index = module.first_func_index;
-            entry.func_count = module.func_count;
-            entry.owned_global_slots = module.owned_global_slots;
-
-            entry.import_bindings.reserve(module.import_bindings.size());
-            for (const auto& imp : module.import_bindings) {
-                eta::runtime::vm::ModuleEntry::ImportBinding out_imp;
-                out_imp.local_slot = imp.local_slot;
-                out_imp.from_module = imp.from_module;
-                out_imp.remote_name = imp.remote_name;
-                entry.import_bindings.push_back(std::move(out_imp));
-            }
-
-            entry.export_bindings.reserve(module.export_bindings.size());
-            for (const auto& ex : module.export_bindings) {
-                eta::runtime::vm::ModuleEntry::ExportBinding out_ex;
-                out_ex.name = ex.name;
-                out_ex.slot = ex.slot;
-                entry.export_bindings.push_back(std::move(out_ex));
-            }
-
-            entry.extension_bindings.reserve(module.extension_bindings.size());
-            for (const auto& ext : module.extension_bindings) {
-                eta::runtime::vm::ModuleEntry::ExtensionBinding out_ext;
-                out_ext.slot = ext.slot;
-                out_ext.name = ext.name;
-                out_ext.arity = ext.arity;
-                out_ext.has_rest = ext.has_rest;
-                entry.extension_bindings.push_back(std::move(out_ext));
-            }
-
-            module_entries.push_back(std::move(entry));
-        }
+        const auto module_entries = eta::session::etac_module_entries(compile_result);
 
         eta::runtime::vm::BytecodeSerializer serializer(heap_, intern_table_);
         std::ofstream out(etac_file, std::ios::out | std::ios::binary | std::ios::trunc);
@@ -339,12 +301,7 @@ public:
                 source_hash,
                 /*include_debug=*/true,
                 out,
-                compile_result.imports,
-                static_cast<uint32_t>(builtin_count()),
-                std::nullopt,
-                {},
-                nullptr,
-                extension_env_hash())) {
+                compile_result.imports)) {
             if (error_message) *error_message = "bytecode serializer failed";
             return false;
         }
@@ -434,7 +391,56 @@ BOOST_AUTO_TEST_CASE(run_etac_file_stale_source_hash_falls_back_to_source) {
     BOOST_TEST(*decoded == 2);
 }
 
-BOOST_AUTO_TEST_CASE(run_etac_file_stale_without_source_reports_error) {
+/// Rewrites an .etac's format version, as an artifact from an older etac has.
+void set_etac_format_version(const fs::path& etac_file, std::uint16_t version) {
+    std::string bytes;
+    {
+        std::ifstream in(etac_file, std::ios::in | std::ios::binary);
+        std::ostringstream buf;
+        buf << in.rdbuf();
+        bytes = buf.str();
+    }
+    BOOST_REQUIRE(bytes.size() > 6);
+    bytes[4] = static_cast<char>(version & 0xFFu);
+    bytes[5] = static_cast<char>((version >> 8) & 0xFFu);
+    std::ofstream out(etac_file, std::ios::out | std::ios::binary | std::ios::trunc);
+    out << bytes;
+}
+
+BOOST_AUTO_TEST_CASE(run_etac_file_older_format_falls_back_to_source) {
+    TempDir temp;
+    const auto source_file = temp.write_file(
+        "etac/loader/older.eta",
+        "(module etac.loader.older\n"
+        "  (export answer)\n"
+        "  (define answer 4))\n");
+    const auto etac_file = source_file.parent_path() / "older.etac";
+
+    EtacLoaderFixture compiler_fixture;
+    std::string compile_error;
+    BOOST_REQUIRE_MESSAGE(
+        compiler_fixture.compile_source_to_etac(source_file, etac_file, &compile_error),
+        compile_error);
+    set_etac_format_version(etac_file, eta::runtime::vm::BytecodeSerializer::FORMAT_VERSION - 1);
+
+    EtacLoaderFixture runner_fixture;
+    BOOST_REQUIRE_MESSAGE(
+        runner_fixture.run_etac_file(etac_file),
+        runner_fixture.diagnostics_text());
+
+    const auto diagnostics = runner_fixture.diagnostics_text();
+    BOOST_TEST(diagnostics.find("stale .etac detected: unsupported .etac version") != std::string::npos);
+    BOOST_TEST(diagnostics.find("falling back to source") != std::string::npos);
+
+    const auto answer_slot = runner_fixture.runtime_export_slot("etac.loader.older", "answer");
+    BOOST_REQUIRE(answer_slot.has_value());
+    const auto decoded =
+        eta::runtime::nanbox::ops::decode<int64_t>(runner_fixture.vm().globals()[*answer_slot]);
+    BOOST_REQUIRE(decoded.has_value());
+    BOOST_TEST(*decoded == 4);
+}
+
+BOOST_AUTO_TEST_CASE(run_etac_file_older_format_without_source_reports_error) {
     TempDir temp;
     const auto source_file = temp.write_file(
         "etac/loader/stale.eta",
@@ -448,20 +454,92 @@ BOOST_AUTO_TEST_CASE(run_etac_file_stale_without_source_reports_error) {
     BOOST_REQUIRE_MESSAGE(
         compiler_fixture.compile_source_to_etac(source_file, etac_file, &compile_error),
         compile_error);
+    set_etac_format_version(etac_file, eta::runtime::vm::BytecodeSerializer::FORMAT_VERSION - 1);
 
     std::error_code ec;
     fs::remove(source_file, ec);
     BOOST_REQUIRE_MESSAGE(!ec, "failed to remove sibling source before stale run");
 
     EtacLoaderFixture runner_fixture;
-    runner_fixture.add_dummy_builtin();
-
     const bool ok = runner_fixture.run_etac_file(etac_file);
     BOOST_TEST(!ok);
 
     const auto diagnostics = runner_fixture.diagnostics_text();
     BOOST_TEST(diagnostics.find("stale .etac detected") != std::string::npos);
     BOOST_TEST(diagnostics.find("no sibling source found for fallback") != std::string::npos);
+}
+
+/**
+ * Core builtins are linked by name, so a runtime that adds a builtin before
+ * the ones a .etac uses, or registers them in another order, still runs it.
+ */
+BOOST_AUTO_TEST_CASE(run_etac_file_links_builtins_by_name) {
+    TempDir temp;
+    const auto source_file = temp.write_file(
+        "etac/loader/builtins.eta",
+        "(module etac.loader.builtins\n"
+        "  (export from-one from-two)\n"
+        "  (define from-one (fixture.one))\n"
+        "  (define from-two (fixture.two)))\n");
+    const auto etac_file = source_file.parent_path() / "builtins.etac";
+
+    EtacLoaderFixture compiler_fixture;
+    compiler_fixture.add_builtin("fixture.one", 1);
+    compiler_fixture.add_builtin("fixture.two", 2);
+    std::string compile_error;
+    BOOST_REQUIRE_MESSAGE(
+        compiler_fixture.compile_source_to_etac(source_file, etac_file, &compile_error),
+        compile_error);
+
+    /// A builtin inserted ahead of both, and the two swapped: every slot moves.
+    EtacLoaderFixture runner_fixture;
+    runner_fixture.add_builtin("fixture.inserted", 99);
+    runner_fixture.add_builtin("fixture.two", 2);
+    runner_fixture.add_builtin("fixture.one", 1);
+    BOOST_REQUIRE_MESSAGE(
+        runner_fixture.run_etac_file(etac_file),
+        runner_fixture.diagnostics_text());
+
+    /// Loaded from bytecode, not recompiled from source.
+    BOOST_TEST(runner_fixture.diagnostics_text().find("stale .etac") == std::string::npos);
+
+    const auto from_one = runner_fixture.runtime_export_slot("etac.loader.builtins", "from-one");
+    const auto from_two = runner_fixture.runtime_export_slot("etac.loader.builtins", "from-two");
+    BOOST_REQUIRE(from_one.has_value());
+    BOOST_REQUIRE(from_two.has_value());
+    const auto one = eta::runtime::nanbox::ops::decode<int64_t>(runner_fixture.vm().globals()[*from_one]);
+    const auto two = eta::runtime::nanbox::ops::decode<int64_t>(runner_fixture.vm().globals()[*from_two]);
+    BOOST_REQUIRE(one.has_value());
+    BOOST_REQUIRE(two.has_value());
+    BOOST_TEST(*one == 1);
+    BOOST_TEST(*two == 2);
+}
+
+BOOST_AUTO_TEST_CASE(run_etac_file_builtin_with_other_arity_falls_back_to_source) {
+    TempDir temp;
+    const auto source_file = temp.write_file(
+        "etac/loader/builtin_arity.eta",
+        "(module etac.loader.builtin-arity\n"
+        "  (export answer)\n"
+        "  (define answer 6)\n"
+        "  (define (later) (fixture.one)))\n");
+    const auto etac_file = source_file.parent_path() / "builtin_arity.etac";
+
+    EtacLoaderFixture compiler_fixture;
+    compiler_fixture.add_builtin("fixture.one", 1);
+    std::string compile_error;
+    BOOST_REQUIRE_MESSAGE(
+        compiler_fixture.compile_source_to_etac(source_file, etac_file, &compile_error),
+        compile_error);
+
+    /// Same name, another signature: the runtime's builtin has changed.
+    EtacLoaderFixture runner_fixture;
+    runner_fixture.add_builtin("fixture.one", 1, /*arity=*/2u);
+    (void)runner_fixture.run_etac_file(etac_file);
+    const auto diagnostics = runner_fixture.diagnostics_text();
+    BOOST_TEST(diagnostics.find("uses primitives this program does not have (fixture.one)")
+               != std::string::npos);
+    BOOST_TEST(diagnostics.find("falling back to source") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(run_etac_file_links_extension_primitives_by_name) {
@@ -560,7 +638,7 @@ BOOST_AUTO_TEST_CASE(run_etac_file_missing_extension_falls_back_to_source) {
     EtacLoaderFixture runner_fixture;
     (void)runner_fixture.run_etac_file(etac_file);
     const auto diagnostics = runner_fixture.diagnostics_text();
-    BOOST_TEST(diagnostics.find("uses native primitives this program does not have (fixture.a)")
+    BOOST_TEST(diagnostics.find("uses primitives this program does not have (fixture.a)")
                != std::string::npos);
     BOOST_TEST(diagnostics.find("falling back to source") != std::string::npos);
 }

@@ -101,7 +101,7 @@ load_etac_exports_for_module(const std::filesystem::path& etac_path,
     runtime::memory::heap::Heap heap(8u * 1024u * 1024u);
     runtime::memory::intern::InternTable intern_table;
     runtime::vm::BytecodeSerializer serializer(heap, intern_table);
-    auto etac = serializer.deserialize(in, /*expected_builtins=*/0);
+    auto etac = serializer.deserialize(in);
     if (!etac) return std::nullopt;
 
     for (const auto& module : etac->modules) {

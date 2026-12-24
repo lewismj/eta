@@ -291,7 +291,7 @@ void SessionActorRuntime::install_worker_factories(const std::string& module_sea
             std::istringstream iss(std::string(sc.funcs_bytes.begin(),
                                                sc.funcs_bytes.end()),
                                    std::ios::binary);
-            auto etac_res = ser.deserialize(iss, /*expected_builtins=*/0);
+            auto etac_res = ser.deserialize(iss);
             if (!etac_res) {
                 alive->store(false, std::memory_order_release);
                 return;

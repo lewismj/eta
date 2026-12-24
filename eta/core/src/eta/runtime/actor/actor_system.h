@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -19,6 +20,7 @@
 
 #include "eta/runtime/actor/mailbox.h"
 #include "eta/runtime/actor/node_transport.h"
+#include "eta/runtime/actor/timed_mutex.h"
 #include "eta/runtime/types/pid.h"
 
 namespace eta::runtime::actor {
@@ -123,6 +125,10 @@ public:
         std::uint64_t global_queue_depth{0};
         /// Scheduler slots handed to a new thread because a call stalled them.
         std::uint64_t stall_handoffs{0};
+        /// The system-wide lock, and the run-queue locks (see Scheduler::StatsSnapshot).
+        TimedMutex::Stats system_lock{};
+        TimedMutex::Stats global_queue_lock{};
+        TimedMutex::Stats worker_queue_locks{};
         /// Threads handed off and still inside their long call.
         std::uint64_t stalled_threads{0};
     };
@@ -453,6 +459,37 @@ private:
         /// Payload messages the mailbox may hold; 0 is no limit.
         std::size_t mailbox_limit{0};
         MailboxFullAction on_full{MailboxFullAction::Refuse};
+        /**
+         * Guards what a sender and the actor's own dispatch decide together,
+         * so that neither needs mutex_ for it: `alive` going false, the
+         * changes of `run_state` that depend on what it was, `in_dispatch`,
+         * the payload count checked against `mailbox_limit` (and the limit
+         * itself). Taken after mutex_ when both are held, never before it.
+         */
+        mutable std::mutex state_mutex{};
+    };
+
+    /**
+     * Actors by pid, split into shards with a lock each, so a sender or a
+     * dispatch can find an actor without mutex_. Changed only under mutex_,
+     * alongside processes_, so the two always agree.
+     */
+    class ProcessDirectory {
+    public:
+        [[nodiscard]] std::shared_ptr<ActorProcess> find(const types::Pid& pid) const;
+        void insert(const std::shared_ptr<ActorProcess>& process);
+        /// Erases `pid`'s entry if it is `expected` (or any entry, if null).
+        void erase(const types::Pid& pid, const ActorProcess* expected = nullptr);
+        void clear();
+
+    private:
+        static constexpr std::size_t kShards = 64;
+        struct alignas(64) Shard {
+            mutable std::mutex mutex{};
+            std::unordered_map<types::Pid, std::shared_ptr<ActorProcess>, PidHasher> entries{};
+        };
+        [[nodiscard]] Shard& shard_for(const types::Pid& pid) const noexcept;
+        mutable std::array<Shard, kShards> shards_{};
     };
 
     /// What an exited actor no longer needs: its entry, which owns the
@@ -464,10 +501,52 @@ private:
 
     [[nodiscard]] types::Pid allocate_pid_unsafe();
     [[nodiscard]] std::shared_ptr<ActorProcess> lookup_process_unsafe(const types::Pid& pid) const;
+    /**
+     * The record of the actor bound to the calling thread, if that actor is
+     * `pid`; else null. While an actor is bound its record and mailbox stay
+     * valid (the binding holds the record), so the actor's own receives and
+     * mailbox reads need not take mutex_ to find them.
+     */
+    [[nodiscard]] ActorProcess* bound_process(const types::Pid& pid) const noexcept;
+    [[nodiscard]] ActorProcess* bound_process_for_non_blocking_receive(
+        const types::Pid& pid,
+        std::optional<std::chrono::milliseconds> timeout) const noexcept;
+    static void mark_own_process_after_receive(ActorProcess& process) noexcept;
+    /// After a pool slice that yielded: queue the actor again, or mark it Waiting. Caller holds process->state_mutex.
+    void requeue_after_yield_unsafe(
+        const std::shared_ptr<ActorProcess>& process,
+        YieldReason yield_reason);
+    /// Bind the calling thread to `process`. Caller holds mutex_ or process->state_mutex.
+    void bind_process_unsafe(const std::shared_ptr<ActorProcess>& process);
+    /// The record behind the calling thread's binding (see bound_process).
+    static thread_local std::shared_ptr<ActorProcess> t_bound_process_;
 
     /// Whether a payload message for @p pid finds room, under its limit.
     enum class Admission : std::uint8_t { Admit, Refuse, Stop };
-    [[nodiscard]] Admission admit_payload_unsafe(const types::Pid& pid) const;
+    /// Caller holds process.state_mutex.
+    [[nodiscard]] static Admission admit_payload_locked(const ActorProcess& process);
+
+    /**
+     * Send a payload to a local actor on the pool without mutex_: found
+     * through directory_, admitted and queued under the actor's state lock.
+     * Empty when the send needs mutex_ after all (not the pool, or a full
+     * mailbox whose actor must stop); `message` is then untouched.
+     */
+    [[nodiscard]] std::optional<SendStatus> try_send_local_fast(
+        const types::Pid& pid,
+        BinaryMessage& message);
+    /**
+     * Queue `message` for `process` and wake it if it waits. Caller holds
+     * process->state_mutex and has checked it alive. On the pool the
+     * message is pushed now; otherwise it goes to `outbox`, for the caller
+     * to push after unlocking. False if the mailbox has closed.
+     */
+    [[nodiscard]] bool enqueue_message_locked(
+        const std::shared_ptr<ActorProcess>& process,
+        Message message,
+        std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox);
+    /// As mark_process_runnable_from_message_unsafe; caller holds process->state_mutex.
+    void mark_process_runnable_from_message_locked(const std::shared_ptr<ActorProcess>& process);
 
     /**
      * Queue a payload message for a local actor, under its mailbox limit:
@@ -556,12 +635,15 @@ private:
     void mark_process_runnable_from_message_unsafe(const std::shared_ptr<ActorProcess>& process);
     void enqueue_runnable_unsafe(
         const std::shared_ptr<ActorProcess>& process,
-        std::optional<std::size_t> preferred_worker_index = std::nullopt);
+        std::optional<std::size_t> preferred_worker_index = std::nullopt,
+        bool to_global_queue = false);
     [[nodiscard]] static std::size_t default_scheduler_worker_count() noexcept;
 
-    mutable std::mutex mutex_{};
+    mutable TimedMutex mutex_{};
     /// Actors that can still run. An actor leaves when it has exited and its code has stopped.
     std::unordered_map<types::Pid, std::shared_ptr<ActorProcess>, PidHasher> processes_{};
+    /// The same actors, for lookups that do not take mutex_ (see ProcessDirectory).
+    ProcessDirectory directory_{};
     /// Threads of finished actors, joined by the next spawn or by shutdown.
     std::vector<std::thread> finished_threads_{};
     std::mutex crash_reporter_mutex_{};
@@ -588,6 +670,8 @@ private:
     std::atomic<MonitorRef> next_monitor_ref_{1};
     std::atomic<bool> shutting_down_{false};
     SchedulerMode scheduler_mode_{SchedulerMode::ThreadPerActor};
+    /// A copy of scheduler_mode_ that scheduler_mode() reads without mutex_ (the VM asks often).
+    std::atomic<SchedulerMode> published_scheduler_mode_{SchedulerMode::ThreadPerActor};
     std::unique_ptr<Scheduler> scheduler_{};
 
     /**

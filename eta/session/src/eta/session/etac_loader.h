@@ -13,6 +13,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "eta/runtime/builtin_env.h"
 #include "eta/runtime/error.h"
 #include "eta/runtime/extension_env.h"
 #include "eta/session/compilation_session.h"
@@ -79,7 +80,8 @@ public:
 
         [[nodiscard]] virtual std::size_t total_primitive_count() const noexcept = 0;
         [[nodiscard]] virtual std::size_t builtin_count() const noexcept = 0;
-        [[nodiscard]] virtual std::uint64_t extension_env_hash() const noexcept = 0;
+        /// The core builtins, in slot order.
+        [[nodiscard]] virtual const runtime::BuiltinEnvironment& builtin_environment() const noexcept = 0;
         /// The extension primitives registered so far, in slot order after the builtins.
         [[nodiscard]] virtual const runtime::ExtensionEnvironment& extension_environment() const noexcept = 0;
     };
@@ -101,10 +103,13 @@ private:
     [[nodiscard]] static std::optional<std::uint64_t> hash_file_for_etac_freshness(
         const std::filesystem::path& file_path);
 
-    /// This program's slot for an extension binding of a v8+ .etac, or nullopt
-    /// when no registered extension primitive has that name, arity and rest flag.
-    [[nodiscard]] std::optional<std::uint32_t> extension_runtime_slot(
-        std::string_view name, std::uint32_t arity, bool has_rest) const;
+    /**
+     * This program's slot for a primitive a .etac module names: a core
+     * builtin, or (@p extension) a native package's, with that name, arity
+     * and rest flag; nullopt when this program has none.
+     */
+    [[nodiscard]] std::optional<std::uint32_t> primitive_runtime_slot(
+        bool extension, std::string_view name, std::uint32_t arity, bool has_rest) const;
 
     bool execute_deserialized_etac(runtime::vm::EtacFile& etac,
                                    const std::filesystem::path& artifact_path);
@@ -126,6 +131,9 @@ private:
     Host& host_;
     CompilationSession& compilation_;
     CompilationSession::Host& compilation_host_;
+
+    /// Builtin name to slot, for primitive_runtime_slot; rebuilt when out of date.
+    mutable std::unordered_map<std::string, std::uint32_t> builtin_slot_index_;
 };
 
 } // namespace eta::session

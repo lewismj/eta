@@ -288,10 +288,7 @@ BOOST_AUTO_TEST_CASE(the_loader_rejects_an_etac_whose_stack_goes_wrong) {
         std::ofstream out(artifact, std::ios::binary);
         BOOST_REQUIRE(serializer.serialize({mod}, file_registry,
                                            eta::runtime::vm::BytecodeSerializer::hash_source(source_text),
-                                           /*include_debug=*/false, out, {},
-                                           static_cast<std::uint32_t>(driver.builtin_count()),
-                                           std::nullopt, {}, nullptr,
-                                           driver.extension_env_hash()));
+                                           /*include_debug=*/false, out));
     }
 
     const bool ok = driver.run_etac_file(artifact);

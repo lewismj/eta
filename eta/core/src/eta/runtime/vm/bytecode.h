@@ -161,6 +161,17 @@ enum class OpCode : std::uint8_t {
     WamSwitchOnStruct,
 };
 
+/**
+ * Whether an instruction's argument is a global slot. Loading a .etac maps
+ * every such argument to the running program's slot (primitives by name,
+ * imports by module and name, the module's own globals to fresh slots), and
+ * the verifier bounds-checks them: an opcode that names a global, such as a
+ * future WAM call by predicate slot, must be listed here.
+ */
+constexpr bool carries_global_slot(OpCode op) noexcept {
+    return op == OpCode::LoadGlobal || op == OpCode::StoreGlobal;
+}
+
 /// Human-readable mnemonic for an OpCode (e.g. "LoadConst").
 constexpr const char* to_string(OpCode op) noexcept {
     using enum OpCode;

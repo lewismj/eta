@@ -72,10 +72,11 @@ public:
             uint32_t slot{0};
         };
 
-        /// An extension primitive the module's code loads (see
-        /// runtime::vm::ModuleEntry::ExtensionBinding).
-        struct ExtensionBinding {
+        /// A primitive the module names, core or extension (see
+        /// runtime::vm::ModuleEntry::PrimitiveBinding).
+        struct PrimitiveBinding {
             uint32_t slot{0};
+            bool extension{false};   ///< a native package's, not a core builtin
             std::string name;
             uint32_t arity{0};
             bool has_rest{false};
@@ -90,7 +91,7 @@ public:
         std::vector<uint32_t> owned_global_slots;
         std::vector<ImportBinding> import_bindings;
         std::vector<ExportBinding> export_bindings;
-        std::vector<ExtensionBinding> extension_bindings;
+        std::vector<PrimitiveBinding> primitive_bindings;
     };
 
     struct CompileResult {
@@ -245,5 +246,12 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> etac_module_reservations_;
     std::vector<std::string> active_module_init_stack_;
 };
+
+/**
+ * The .etac module table for a compile result: what etac writes for the
+ * modules of one file (BytecodeSerializer::serialize).
+ */
+[[nodiscard]] std::vector<runtime::vm::ModuleEntry> etac_module_entries(
+    const CompilationSession::CompileResult& result);
 
 } // namespace eta::session

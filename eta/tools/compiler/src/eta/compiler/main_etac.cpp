@@ -118,7 +118,6 @@ int main(int argc, char* argv[]) {
     auto& cr = *compile_result;
 
     eta::semantics::BytecodeFunctionRegistry file_registry;
-    std::vector<eta::runtime::vm::ModuleEntry> module_entries;
 
     const auto& all_funcs = driver.registry().all();
     for (uint32_t i = cr.base_func_idx; i < cr.end_func_idx; ++i) {
@@ -127,41 +126,7 @@ int main(int argc, char* argv[]) {
         file_registry.add(std::move(func));
     }
 
-    for (const auto& cme : cr.modules) {
-        eta::runtime::vm::ModuleEntry entry;
-        entry.name = cme.name;
-        entry.init_func_index = cme.init_func_index;
-        entry.total_globals = cme.total_globals;
-        entry.main_func_slot = cme.main_func_slot;
-        entry.first_func_index = cme.first_func_index;
-        entry.func_count = cme.func_count;
-        entry.owned_global_slots = cme.owned_global_slots;
-        entry.import_bindings.reserve(cme.import_bindings.size());
-        for (const auto& imp : cme.import_bindings) {
-            eta::runtime::vm::ModuleEntry::ImportBinding out_imp;
-            out_imp.local_slot = imp.local_slot;
-            out_imp.from_module = imp.from_module;
-            out_imp.remote_name = imp.remote_name;
-            entry.import_bindings.push_back(std::move(out_imp));
-        }
-        entry.export_bindings.reserve(cme.export_bindings.size());
-        for (const auto& ex : cme.export_bindings) {
-            eta::runtime::vm::ModuleEntry::ExportBinding out_ex;
-            out_ex.name = ex.name;
-            out_ex.slot = ex.slot;
-            entry.export_bindings.push_back(std::move(out_ex));
-        }
-        entry.extension_bindings.reserve(cme.extension_bindings.size());
-        for (const auto& ext : cme.extension_bindings) {
-            eta::runtime::vm::ModuleEntry::ExtensionBinding out_ext;
-            out_ext.slot = ext.slot;
-            out_ext.name = ext.name;
-            out_ext.arity = ext.arity;
-            out_ext.has_rest = ext.has_rest;
-            entry.extension_bindings.push_back(std::move(out_ext));
-        }
-        module_entries.push_back(std::move(entry));
-    }
+    const auto module_entries = eta::session::etac_module_entries(cr);
 
     if (module_entries.empty()) {
         std::cerr << "warning: no modules found in " << input_file << "\n";
@@ -175,11 +140,8 @@ int main(int argc, char* argv[]) {
     }
 
     eta::runtime::vm::BytecodeSerializer serializer(driver.heap(), driver.intern_table());
-    auto num_builtins = static_cast<uint32_t>(driver.builtin_count());
     if (!serializer.serialize(module_entries, file_registry, source_hash, include_debug, out,
-                              cr.imports, num_builtins,
-                              std::nullopt, {}, nullptr,
-                              driver.extension_env_hash())) {
+                              cr.imports)) {
         std::cerr << "error: failed to serialize bytecode\n";
         return 1;
     }

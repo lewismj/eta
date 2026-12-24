@@ -16,16 +16,19 @@ Rules:
 - Never recompile a fixture, and never edit its `.etac` or `.expected`.
 - A new format version (new opcodes, a new header field) gets a new `v<N>/`,
   compiled by the release that introduces it, and a test case for it. The old
-  fixtures stay.
+  fixtures stay while the loader still reads their format.
 - The program uses builtins only, no imports, so a change to the standard
-  library cannot break it. It does use builtins by slot, so builtins must keep
-  their slots: add new ones at the end.
+  library cannot break it. From format 11 a `.etac` names each builtin it
+  uses, and the loader links it by name: a builtin may be added anywhere in
+  the list, but one the fixture uses must keep its name, arity and rest flag.
 
-The loader itself rejects an `.etac` from another compiler build or with
-another builtin count as stale and runs the source instead. The test stamps
-today's values into a copy of the header so that it tests the format and the
-opcodes, not that policy.
+The loader itself rejects an `.etac` from another compiler build as stale and
+runs the source instead. The test stamps today's compiler id into a copy of
+the header so that it tests the format and the opcodes, not that policy.
+
+Format 11 dropped reading formats 3 to 10 (an older `.etac` runs its source
+instead), so the format 9 fixture written by etac 0.4.7 was removed.
 
 | Directory | Format | Written by |
 | --------- | ------ | ---------- |
-| `v9/`     | 9      | etac 0.4.7 (Windows, MSVC) |
+| `v11/`    | 11     | etac 0.4.8 (Windows, MSVC) |

@@ -152,9 +152,8 @@ constexpr uint64_t kMinSpan         = 5 * 4;          ///< file_id + 2x(line, co
 constexpr uint64_t kMinDepHash      = kMinStr + 8;
 constexpr uint64_t kMinImportBind   = 4 + 2 * kMinStr;
 constexpr uint64_t kMinExportBind   = kMinStr + 4;
-constexpr uint64_t kMinExtensionBind = 4 + kMinStr + 4 + 1;
-constexpr uint64_t kMinModuleLegacy = kMinStr + 4 + 4 + 1 + 4;
-constexpr uint64_t kMinModuleV5     = kMinModuleLegacy + 5 * 4;
+constexpr uint64_t kMinPrimitiveBind = 4 + 1 + kMinStr + 4 + 1; ///< slot, kind, name, arity, rest
+constexpr uint64_t kMinModule       = kMinStr + 4 + 4 + 1 + 4 + 6 * 4; ///< fields + function range + 4 empty tables
 constexpr uint64_t kMinFunction     = kMinStr + 4 + 1 + 4 + 4 * 4; ///< header + 4 empty tables
 
 } ///< anonymous namespace
@@ -213,61 +212,19 @@ std::array<uint8_t, 16> BytecodeSerializer::default_compiler_id() {
 
 FreshnessResult
 BytecodeSerializer::check_freshness(const EtacFile& file, const FreshnessContext& context) {
-    if (file.format_version != FORMAT_VERSION_V3
-        && file.format_version != FORMAT_VERSION_V4
-        && file.format_version != FORMAT_VERSION_V5
-        && file.format_version != FORMAT_VERSION_V6
-        && file.format_version != FORMAT_VERSION_V7
-        && file.format_version != FORMAT_VERSION_V8
-        && file.format_version != FORMAT_VERSION_V9
-        && file.format_version != FORMAT_VERSION) {
+    if (file.format_version != FORMAT_VERSION) {
         return FreshnessResult{
             .status = FreshnessStatus::UnsupportedFormat,
             .detail = "format version " + std::to_string(file.format_version),
         };
     }
 
-    if (context.expected_compiler_id.has_value()) {
-        if (!file.has_compiler_id) {
-            return FreshnessResult{
-                .status = FreshnessStatus::MissingCompilerId,
-                .detail = "legacy artifact has no compiler fingerprint",
-            };
-        }
-        if (file.compiler_id != *context.expected_compiler_id) {
-            return FreshnessResult{
-                .status = FreshnessStatus::CompilerIdMismatch,
-                .detail = "artifact compiler fingerprint does not match runtime",
-            };
-        }
-    }
-
-    if (context.expected_builtin_count.has_value()
-        && file.builtin_count != *context.expected_builtin_count) {
+    if (context.expected_compiler_id.has_value()
+        && file.compiler_id != *context.expected_compiler_id) {
         return FreshnessResult{
-            .status = FreshnessStatus::BuiltinCountMismatch,
-            .detail = "artifact builtins=" + std::to_string(file.builtin_count)
-                + ", runtime builtins=" + std::to_string(*context.expected_builtin_count),
+            .status = FreshnessStatus::CompilerIdMismatch,
+            .detail = "artifact compiler fingerprint does not match runtime",
         };
-    }
-
-    /// v8+ name the extension primitives they use; the loader links those.
-    if (context.expected_extension_env_hash.has_value() && file.format_version < FORMAT_VERSION_V8) {
-        if (!file.has_extension_env_hash) {
-            if (*context.expected_extension_env_hash != 0) {
-                return FreshnessResult{
-                    .status = FreshnessStatus::MissingExtensionEnvHash,
-                    .detail = "legacy artifact has no extension environment hash",
-                };
-            }
-        } else if (file.extension_env_hash != *context.expected_extension_env_hash) {
-            return FreshnessResult{
-                .status = FreshnessStatus::ExtensionEnvHashMismatch,
-                .detail = "artifact extension hash=" + std::to_string(file.extension_env_hash)
-                    + ", runtime extension hash="
-                    + std::to_string(*context.expected_extension_env_hash),
-            };
-        }
     }
 
     if (context.expected_source_hash.has_value()
@@ -563,11 +520,9 @@ bool BytecodeSerializer::serialize(
         bool include_debug,
         std::ostream& os,
         const std::vector<std::string>& imports,
-        uint32_t num_builtins,
         const std::optional<PackageMetadata>& package_metadata,
         const std::vector<DependencyHashEntry>& dependency_hashes,
-        const std::array<uint8_t, 16>* compiler_id,
-        uint64_t extension_env_hash) const
+        const std::array<uint8_t, 16>* compiler_id) const
 {
     /// Header
     os.write(MAGIC, 4);
@@ -580,8 +535,6 @@ bool BytecodeSerializer::serialize(
     write_u16(os, flags);
 
     write_u64(os, source_hash);
-    write_u32(os, num_builtins);
-    write_u64(os, extension_env_hash);
     const auto effective_compiler_id =
         compiler_id != nullptr ? *compiler_id : default_compiler_id();
     os.write(reinterpret_cast<const char*>(effective_compiler_id.data()),
@@ -639,12 +592,13 @@ bool BytecodeSerializer::serialize(
             write_u32(os, ex.slot);
         }
 
-        write_u32(os, static_cast<uint32_t>(mod.extension_bindings.size()));
-        for (const auto& ext : mod.extension_bindings) {
-            write_u32(os, ext.slot);
-            write_str(os, ext.name);
-            write_u32(os, ext.arity);
-            write_u8(os, ext.has_rest ? 1 : 0);
+        write_u32(os, static_cast<uint32_t>(mod.primitive_bindings.size()));
+        for (const auto& prim : mod.primitive_bindings) {
+            write_u32(os, prim.slot);
+            write_u8(os, static_cast<uint8_t>(prim.kind));
+            write_str(os, prim.name);
+            write_u32(os, prim.arity);
+            write_u8(os, prim.has_rest ? 1 : 0);
         }
     }
 
@@ -698,7 +652,7 @@ bool BytecodeSerializer::serialize(
  */
 
 std::expected<EtacFile, SerializerError>
-BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) const
+BytecodeSerializer::deserialize(std::istream& is) const
 {
     EtacFile result;
 
@@ -717,16 +671,7 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
 
     uint16_t version;
     if (!read_u16(is, version)) return std::unexpected(SerializerError::Truncated);
-    if (version != FORMAT_VERSION_V3
-        && version != FORMAT_VERSION_V4
-        && version != FORMAT_VERSION_V5
-        && version != FORMAT_VERSION_V6
-        && version != FORMAT_VERSION_V7
-        && version != FORMAT_VERSION_V8
-        && version != FORMAT_VERSION_V9
-        && version != FORMAT_VERSION) {
-        return std::unexpected(SerializerError::VersionMismatch);
-    }
+    if (version != FORMAT_VERSION) return std::unexpected(SerializerError::VersionMismatch);
     result.format_version = version;
 
     uint16_t flags;
@@ -736,49 +681,33 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
 
     if (!read_u64(is, result.source_hash)) return std::unexpected(SerializerError::Truncated);
 
-    uint32_t file_builtins;
-    if (!read_u32(is, file_builtins)) return std::unexpected(SerializerError::Truncated);
-    result.builtin_count = file_builtins;
-    if (expected_builtins != 0 && file_builtins != expected_builtins)
-        return std::unexpected(SerializerError::BuiltinCountMismatch);
-
-    if (version >= FORMAT_VERSION_V6) {
-        if (!read_u64(is, result.extension_env_hash)) {
-            return std::unexpected(SerializerError::Truncated);
-        }
-        result.has_extension_env_hash = true;
+    if (!is.read(reinterpret_cast<char*>(result.compiler_id.data()),
+                 static_cast<std::streamsize>(result.compiler_id.size()))
+             .good()) {
+        return std::unexpected(SerializerError::Truncated);
     }
 
-    if (version >= FORMAT_VERSION_V4) {
-        if (!is.read(reinterpret_cast<char*>(result.compiler_id.data()),
-                     static_cast<std::streamsize>(result.compiler_id.size()))
-                 .good()) {
-            return std::unexpected(SerializerError::Truncated);
-        }
-        result.has_compiler_id = true;
+    if ((flags & FLAG_HAS_PACKAGE_META) != 0) {
+        PackageMetadata meta;
+        if (!read_str(is, meta.name)) return std::unexpected(SerializerError::Truncated);
+        if (!read_str(is, meta.version)) return std::unexpected(SerializerError::Truncated);
+        if (!read_u64(is, meta.manifest_hash)) return std::unexpected(SerializerError::Truncated);
+        result.package_metadata = std::move(meta);
+    }
 
-        if ((flags & FLAG_HAS_PACKAGE_META) != 0) {
-            PackageMetadata meta;
-            if (!read_str(is, meta.name)) return std::unexpected(SerializerError::Truncated);
-            if (!read_str(is, meta.version)) return std::unexpected(SerializerError::Truncated);
-            if (!read_u64(is, meta.manifest_hash)) return std::unexpected(SerializerError::Truncated);
-            result.package_metadata = std::move(meta);
+    if ((flags & FLAG_HAS_DEPHASH) != 0) {
+        uint32_t dep_count = 0;
+        if (!read_u32(is, dep_count)) return std::unexpected(SerializerError::Truncated);
+        if (dep_count > MAX_DEP_HASH_ENTRIES) {
+            return std::unexpected(SerializerError::CorruptConstant);
         }
-
-        if ((flags & FLAG_HAS_DEPHASH) != 0) {
-            uint32_t dep_count = 0;
-            if (!read_u32(is, dep_count)) return std::unexpected(SerializerError::Truncated);
-            if (dep_count > MAX_DEP_HASH_ENTRIES) {
-                return std::unexpected(SerializerError::CorruptConstant);
-            }
-            if (!count_fits(is, dep_count, kMinDepHash)) return std::unexpected(SerializerError::Truncated);
-            result.dependency_hashes.reserve(dep_count);
-            for (uint32_t i = 0; i < dep_count; ++i) {
-                DependencyHashEntry entry;
-                if (!read_str(is, entry.dependency)) return std::unexpected(SerializerError::Truncated);
-                if (!read_u64(is, entry.etac_hash)) return std::unexpected(SerializerError::Truncated);
-                result.dependency_hashes.push_back(std::move(entry));
-            }
+        if (!count_fits(is, dep_count, kMinDepHash)) return std::unexpected(SerializerError::Truncated);
+        result.dependency_hashes.reserve(dep_count);
+        for (uint32_t i = 0; i < dep_count; ++i) {
+            DependencyHashEntry entry;
+            if (!read_str(is, entry.dependency)) return std::unexpected(SerializerError::Truncated);
+            if (!read_u64(is, entry.etac_hash)) return std::unexpected(SerializerError::Truncated);
+            result.dependency_hashes.push_back(std::move(entry));
         }
     }
 
@@ -796,8 +725,7 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
     }
 
     /// Module table
-    const uint64_t min_module = version >= FORMAT_VERSION_V5 ? kMinModuleV5 : kMinModuleLegacy;
-    if (!count_fits(is, num_modules, min_module)) return std::unexpected(SerializerError::Truncated);
+    if (!count_fits(is, num_modules, kMinModule)) return std::unexpected(SerializerError::Truncated);
     result.modules.resize(num_modules);
     for (uint32_t m = 0; m < num_modules; ++m) {
         auto& mod = result.modules[m];
@@ -816,88 +744,69 @@ BytecodeSerializer::deserialize(std::istream& is, uint32_t expected_builtins) co
             return std::unexpected(SerializerError::InvalidBytecode);
         }
 
-        if (version >= FORMAT_VERSION_V5) {
-            if (!read_u32(is, mod.first_func_index)) return std::unexpected(SerializerError::Truncated);
-            if (!read_u32(is, mod.func_count)) return std::unexpected(SerializerError::Truncated);
-            if (static_cast<uint64_t>(mod.first_func_index) + mod.func_count > num_functions) {
+        if (!read_u32(is, mod.first_func_index)) return std::unexpected(SerializerError::Truncated);
+        if (!read_u32(is, mod.func_count)) return std::unexpected(SerializerError::Truncated);
+        if (static_cast<uint64_t>(mod.first_func_index) + mod.func_count > num_functions) {
+            return std::unexpected(SerializerError::InvalidBytecode);
+        }
+
+        uint32_t owned_count = 0;
+        if (!read_u32(is, owned_count)) return std::unexpected(SerializerError::Truncated);
+        if (!count_fits(is, owned_count, 4)) return std::unexpected(SerializerError::Truncated);
+        mod.owned_global_slots.resize(owned_count);
+        for (uint32_t i = 0; i < owned_count; ++i) {
+            if (!read_u32(is, mod.owned_global_slots[i])) {
+                return std::unexpected(SerializerError::Truncated);
+            }
+            if (mod.owned_global_slots[i] >= mod.total_globals) {
                 return std::unexpected(SerializerError::InvalidBytecode);
             }
-
-            uint32_t owned_count = 0;
-            if (!read_u32(is, owned_count)) return std::unexpected(SerializerError::Truncated);
-            if (!count_fits(is, owned_count, 4)) return std::unexpected(SerializerError::Truncated);
-            mod.owned_global_slots.resize(owned_count);
-            for (uint32_t i = 0; i < owned_count; ++i) {
-                if (!read_u32(is, mod.owned_global_slots[i])) {
-                    return std::unexpected(SerializerError::Truncated);
-                }
-                if (mod.owned_global_slots[i] >= mod.total_globals) {
-                    return std::unexpected(SerializerError::InvalidBytecode);
-                }
-            }
-
-            uint32_t import_binding_count = 0;
-            if (!read_u32(is, import_binding_count)) return std::unexpected(SerializerError::Truncated);
-            if (!count_fits(is, import_binding_count, kMinImportBind)) return std::unexpected(SerializerError::Truncated);
-            mod.import_bindings.resize(import_binding_count);
-            for (uint32_t i = 0; i < import_binding_count; ++i) {
-                auto& imp = mod.import_bindings[i];
-                if (!read_u32(is, imp.local_slot)) return std::unexpected(SerializerError::Truncated);
-                if (!read_str(is, imp.from_module)) return std::unexpected(SerializerError::Truncated);
-                if (!read_str(is, imp.remote_name)) return std::unexpected(SerializerError::Truncated);
-                if (imp.local_slot >= mod.total_globals) return std::unexpected(SerializerError::InvalidBytecode);
-            }
-
-            uint32_t export_binding_count = 0;
-            if (!read_u32(is, export_binding_count)) return std::unexpected(SerializerError::Truncated);
-            if (!count_fits(is, export_binding_count, kMinExportBind)) return std::unexpected(SerializerError::Truncated);
-            mod.export_bindings.resize(export_binding_count);
-            for (uint32_t i = 0; i < export_binding_count; ++i) {
-                auto& ex = mod.export_bindings[i];
-                if (!read_str(is, ex.name)) return std::unexpected(SerializerError::Truncated);
-                if (!read_u32(is, ex.slot)) return std::unexpected(SerializerError::Truncated);
-                if (ex.slot >= mod.total_globals) return std::unexpected(SerializerError::InvalidBytecode);
-            }
-
-            if (version >= FORMAT_VERSION_V8) {
-                uint32_t extension_binding_count = 0;
-                if (!read_u32(is, extension_binding_count)) return std::unexpected(SerializerError::Truncated);
-                if (!count_fits(is, extension_binding_count, kMinExtensionBind)) {
-                    return std::unexpected(SerializerError::Truncated);
-                }
-                mod.extension_bindings.resize(extension_binding_count);
-                for (uint32_t i = 0; i < extension_binding_count; ++i) {
-                    auto& ext = mod.extension_bindings[i];
-                    uint8_t has_rest = 0;
-                    if (!read_u32(is, ext.slot)) return std::unexpected(SerializerError::Truncated);
-                    if (!read_str(is, ext.name)) return std::unexpected(SerializerError::Truncated);
-                    if (!read_u32(is, ext.arity)) return std::unexpected(SerializerError::Truncated);
-                    if (!read_u8(is, has_rest)) return std::unexpected(SerializerError::Truncated);
-                    ext.has_rest = has_rest != 0;
-                    /// Extension slots follow the builtins and precede the module's own globals.
-                    if (ext.slot < file_builtins || ext.slot >= mod.total_globals || ext.name.empty()) {
-                        return std::unexpected(SerializerError::InvalidBytecode);
-                    }
-                }
-            }
         }
-    }
 
-    if (version < FORMAT_VERSION_V5) {
-        /**
-         * Legacy artifacts do not store per-module function ranges.
-         * Infer ranges from init-function indices, where each module init is
-         * emitted last for that module and module order is preserved.
-         */
-        uint32_t start = 0;
-        for (auto& mod : result.modules) {
-            mod.first_func_index = start;
-            if (mod.init_func_index >= start) {
-                mod.func_count = (mod.init_func_index - start) + 1;
-            } else {
-                mod.func_count = 0;
+        uint32_t import_binding_count = 0;
+        if (!read_u32(is, import_binding_count)) return std::unexpected(SerializerError::Truncated);
+        if (!count_fits(is, import_binding_count, kMinImportBind)) return std::unexpected(SerializerError::Truncated);
+        mod.import_bindings.resize(import_binding_count);
+        for (uint32_t i = 0; i < import_binding_count; ++i) {
+            auto& imp = mod.import_bindings[i];
+            if (!read_u32(is, imp.local_slot)) return std::unexpected(SerializerError::Truncated);
+            if (!read_str(is, imp.from_module)) return std::unexpected(SerializerError::Truncated);
+            if (!read_str(is, imp.remote_name)) return std::unexpected(SerializerError::Truncated);
+            if (imp.local_slot >= mod.total_globals) return std::unexpected(SerializerError::InvalidBytecode);
+        }
+
+        uint32_t export_binding_count = 0;
+        if (!read_u32(is, export_binding_count)) return std::unexpected(SerializerError::Truncated);
+        if (!count_fits(is, export_binding_count, kMinExportBind)) return std::unexpected(SerializerError::Truncated);
+        mod.export_bindings.resize(export_binding_count);
+        for (uint32_t i = 0; i < export_binding_count; ++i) {
+            auto& ex = mod.export_bindings[i];
+            if (!read_str(is, ex.name)) return std::unexpected(SerializerError::Truncated);
+            if (!read_u32(is, ex.slot)) return std::unexpected(SerializerError::Truncated);
+            if (ex.slot >= mod.total_globals) return std::unexpected(SerializerError::InvalidBytecode);
+        }
+
+        uint32_t primitive_binding_count = 0;
+        if (!read_u32(is, primitive_binding_count)) return std::unexpected(SerializerError::Truncated);
+        if (!count_fits(is, primitive_binding_count, kMinPrimitiveBind)) {
+            return std::unexpected(SerializerError::Truncated);
+        }
+        mod.primitive_bindings.resize(primitive_binding_count);
+        for (uint32_t i = 0; i < primitive_binding_count; ++i) {
+            auto& prim = mod.primitive_bindings[i];
+            uint8_t kind = 0;
+            uint8_t has_rest = 0;
+            if (!read_u32(is, prim.slot)) return std::unexpected(SerializerError::Truncated);
+            if (!read_u8(is, kind)) return std::unexpected(SerializerError::Truncated);
+            if (!read_str(is, prim.name)) return std::unexpected(SerializerError::Truncated);
+            if (!read_u32(is, prim.arity)) return std::unexpected(SerializerError::Truncated);
+            if (!read_u8(is, has_rest)) return std::unexpected(SerializerError::Truncated);
+            if (kind > static_cast<uint8_t>(ModuleEntry::PrimitiveKind::Extension)
+                || prim.slot >= mod.total_globals || prim.name.empty()) {
+                return std::unexpected(SerializerError::InvalidBytecode);
             }
-            start = mod.init_func_index + 1;
+            prim.kind = static_cast<ModuleEntry::PrimitiveKind>(kind);
+            prim.has_rest = has_rest != 0;
         }
     }
 

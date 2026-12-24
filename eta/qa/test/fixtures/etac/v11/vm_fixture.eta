@@ -1,6 +1,6 @@
-;;; vm_fixture.eta: the source of vm_fixture.etac, compiled by etac 0.4.7
-;;; (.etac format 9). See README.md: never recompile it.
-(module etac.fixture.v9
+;;; vm_fixture.eta: the source of vm_fixture.etac, compiled by etac 0.4.8
+;;; (.etac format 11). See README.md: never recompile it.
+(module etac.fixture.v11
   (begin
     (defun out (x) (display x) (newline))
 

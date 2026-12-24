@@ -227,8 +227,7 @@ static bool write_compiled_module_etac(const fs::path& out_path,
         /*source_hash=*/0u,
         /*include_debug=*/false,
         out,
-        /*imports=*/{},
-        /*num_builtins=*/0u);
+        /*imports=*/{});
 }
 
 /**

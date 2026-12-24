@@ -118,38 +118,7 @@ struct TempDir {
         file_registry.add(std::move(func));
     }
 
-    std::vector<eta::runtime::vm::ModuleEntry> module_entries;
-    module_entries.reserve(cr.modules.size());
-    for (const auto& module : cr.modules) {
-        eta::runtime::vm::ModuleEntry entry;
-        entry.name = module.name;
-        entry.init_func_index = module.init_func_index;
-        entry.total_globals = module.total_globals;
-        entry.main_func_slot = module.main_func_slot;
-        entry.first_func_index = module.first_func_index;
-        entry.func_count = module.func_count;
-        entry.owned_global_slots = module.owned_global_slots;
-        entry.import_bindings.reserve(module.import_bindings.size());
-        for (const auto& imp : module.import_bindings) {
-            eta::runtime::vm::ModuleEntry::ImportBinding out_imp;
-            out_imp.local_slot = imp.local_slot;
-            out_imp.from_module = imp.from_module;
-            out_imp.remote_name = imp.remote_name;
-            entry.import_bindings.push_back(std::move(out_imp));
-        }
-        entry.export_bindings.reserve(module.export_bindings.size());
-        for (const auto& ex : module.export_bindings) {
-            eta::runtime::vm::ModuleEntry::ExportBinding out_ex;
-            out_ex.name = ex.name;
-            out_ex.slot = ex.slot;
-            entry.export_bindings.push_back(std::move(out_ex));
-        }
-        for (const auto& ext : module.extension_bindings) {
-            entry.extension_bindings.push_back(eta::runtime::vm::ModuleEntry::ExtensionBinding{
-                ext.slot, ext.name, ext.arity, ext.has_rest});
-        }
-        module_entries.push_back(std::move(entry));
-    }
+    const auto module_entries = eta::session::etac_module_entries(cr);
     if (module_entries.empty()) {
         if (error_message) *error_message = "compile_file produced no modules";
         return false;
@@ -172,12 +141,9 @@ struct TempDir {
         return false;
     }
 
-    const auto num_builtins = static_cast<uint32_t>(compiler.builtin_count());
     if (!serializer.serialize(module_entries, file_registry,
                               source_hash, /*include_debug=*/true, out,
-                              cr.imports, num_builtins,
-                              std::nullopt, {}, nullptr,
-                              compiler.extension_env_hash())) {
+                              cr.imports)) {
         if (error_message) *error_message = "bytecode serializer failed";
         return false;
     }
@@ -197,7 +163,7 @@ struct TempDir {
         if (error_message) *error_message = "failed to open .etac for read";
         return false;
     }
-    auto parsed = serializer.deserialize(in, /*expected_builtins=*/0);
+    auto parsed = serializer.deserialize(in);
     if (!parsed) {
         if (error_message) {
             *error_message = "failed to deserialize .etac: "
@@ -220,16 +186,11 @@ struct TempDir {
 
     const bool include_debug =
         (etac.flags & eta::runtime::vm::BytecodeSerializer::FLAG_HAS_DEBUG) != 0;
-    const std::array<std::uint8_t, 16>* compiler_id = etac.has_compiler_id
-        ? &etac.compiler_id
-        : nullptr;
-
     if (!serializer.serialize(etac.modules, etac.registry,
                               etac.source_hash, include_debug, out,
-                              etac.imports, etac.builtin_count,
+                              etac.imports,
                               etac.package_metadata, etac.dependency_hashes,
-                              compiler_id,
-                              etac.has_extension_env_hash ? etac.extension_env_hash : 0)) {
+                              &etac.compiler_id)) {
         if (error_message) *error_message = "failed to serialize mutated .etac";
         return false;
     }

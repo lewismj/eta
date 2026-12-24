@@ -386,10 +386,7 @@ inline std::expected<ProcessManager::SerializedClosure, RuntimeError> build_seri
         }
 
         for (const auto& ins : f->code) {
-            if (ins.opcode != runtime::vm::OpCode::LoadGlobal &&
-                ins.opcode != runtime::vm::OpCode::StoreGlobal) {
-                continue;
-            }
+            if (!runtime::vm::carries_global_slot(ins.opcode)) continue;
             const auto slot = ins.arg;
             if (!seen_globals.insert(slot).second) continue;
 
@@ -471,9 +468,8 @@ inline std::expected<ProcessManager::SerializedClosure, RuntimeError> build_seri
         mod.total_globals    = static_cast<uint32_t>(vm_globals.size());
 
         std::ostringstream oss(std::ios::binary);
-        /// Pass num_builtins=0 to skip builtin-count validation on deserialization.
         /// With debug spans, so an actor that fails can say where (see actor plan step 2).
-        if (!ser.serialize({mod}, new_reg, 0, /*include_debug=*/true, oss, {}, 0)) {
+        if (!ser.serialize({mod}, new_reg, 0, /*include_debug=*/true, oss)) {
             return internal_error("spawn-thread: failed to serialize closure bytecode");
         }
 

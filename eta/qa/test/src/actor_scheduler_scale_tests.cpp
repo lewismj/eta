@@ -660,6 +660,10 @@ BOOST_AUTO_TEST_CASE(pool_lock_contention_profile_opt_in) {
               << " round trips, " << std::thread::hardware_concurrency()
               << " hardware threads\n";
     std::cout << "  schedulers      ms    messages/s   vs 1 thread\n";
+    std::ostringstream lock_report;
+    lock_report << "  locks, per message (counts include start-up):\n"
+                << "  schedulers  sys/msg  sys waited  sys wait%  rq/msg  rq waited  rq wait%"
+                << "  disp/msg  steals/msg  wakeups/msg\n";
 
     double base_rate = 0.0;
     for (const std::size_t threads : {1u, 4u, 16u}) {
@@ -700,6 +704,7 @@ BOOST_AUTO_TEST_CASE(pool_lock_contention_profile_opt_in) {
             << "  (define result (if (= finished " << pairs << ") (- (time:monotonic-ms) t0) -1)))\n";
 
         const auto elapsed_ms = harness.as_int(harness.run_module(src.str()));
+        const auto stats = harness.driver.vm().actor_system()->scheduler_stats();
         BOOST_REQUIRE_MESSAGE(elapsed_ms >= 0, "a ping-pong pair did not finish");
         const double seconds = (std::max)(static_cast<double>(elapsed_ms), 1.0) / 1000.0;
         const double rate = messages / seconds;
@@ -708,7 +713,30 @@ BOOST_AUTO_TEST_CASE(pool_lock_contention_profile_opt_in) {
                   << std::setw(14) << static_cast<std::uint64_t>(rate) << std::setw(13)
                   << std::fixed << std::setprecision(2) << (base_rate > 0 ? rate / base_rate : 0.0)
                   << "x\n";
+
+        /// Wait is shown as a share of all scheduler thread time in the run.
+        const double thread_ns = seconds * 1e9 * static_cast<double>(threads);
+        const auto& sys = stats.system_lock;
+        eta::runtime::actor::TimedMutex::Stats rq = stats.worker_queue_locks;
+        rq.acquisitions += stats.global_queue_lock.acquisitions;
+        rq.contended += stats.global_queue_lock.contended;
+        rq.wait_ns += stats.global_queue_lock.wait_ns;
+        const auto per_msg = [&](std::uint64_t n) { return static_cast<double>(n) / messages; };
+        const auto pct = [](std::uint64_t part, std::uint64_t whole) {
+            return whole == 0 ? 0.0 : 100.0 * static_cast<double>(part) / static_cast<double>(whole);
+        };
+        lock_report << std::fixed << std::setprecision(2) << "  " << std::setw(10) << threads
+                    << std::setw(9) << per_msg(sys.acquisitions)
+                    << std::setw(11) << pct(sys.contended, sys.acquisitions) << "%"
+                    << std::setw(10) << 100.0 * static_cast<double>(sys.wait_ns) / thread_ns << "%"
+                    << std::setw(8) << per_msg(rq.acquisitions)
+                    << std::setw(10) << pct(rq.contended, rq.acquisitions) << "%"
+                    << std::setw(9) << 100.0 * static_cast<double>(rq.wait_ns) / thread_ns << "%"
+                    << std::setw(10) << per_msg(stats.dequeued)
+                    << std::setw(12) << per_msg(stats.steals)
+                    << std::setw(13) << per_msg(stats.scheduler_wakeups) << "\n";
     }
+    std::cout << lock_report.str();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

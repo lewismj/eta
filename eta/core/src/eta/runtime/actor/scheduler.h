@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "eta/runtime/actor/timed_mutex.h"
 #include "eta/runtime/types/pid.h"
 
 namespace eta::runtime::actor {
@@ -58,6 +59,9 @@ public:
         std::uint64_t global_queue_depth{0};
         /// Slots handed to a new thread since start.
         std::uint64_t stall_handoffs{0};
+        /// The global run queue's lock, and the workers' own run-queue locks summed.
+        TimedMutex::Stats global_queue_lock{};
+        TimedMutex::Stats worker_queue_locks{};
         /// Handed-off threads still inside their call.
         std::uint64_t stalled_threads{0};
     };
@@ -93,6 +97,13 @@ public:
     [[nodiscard]] bool enqueue_for_worker(std::size_t worker_index, Runnable pid);
 
     /**
+     * @brief Enqueue on the calling worker's own queue when called from one of
+     * this scheduler's workers (an actor woken by a message from another stays
+     * near it; idle workers steal), else on the global queue.
+     */
+    [[nodiscard]] bool enqueue_from_current_thread(Runnable pid);
+
+    /**
      * @brief Deterministic dequeue helper for tests.
      */
     [[nodiscard]] std::optional<Runnable> try_dequeue_for_worker(std::size_t worker_index);
@@ -108,7 +119,7 @@ public:
 
 private:
     struct RunQueue {
-        mutable std::mutex mutex{};
+        mutable TimedMutex mutex{};
         std::deque<Runnable> entries{};
     };
 

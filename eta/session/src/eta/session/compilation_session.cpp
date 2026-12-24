@@ -672,33 +672,39 @@ bool CompilationSession::run_source_impl(Host& host,
                 });
 
             /**
-             * Extension primitives (native packages') the module's code
-             * loads, by name: their slots depend on which packages the
-             * program that runs the .etac registers, and in what order.
+             * Every primitive the module names (in its code or as an
+             * export), core or extension, by name: primitive slots depend on
+             * the program that runs the .etac, so the loader links each one.
              */
-            const uint32_t builtin_slot_count =
-                static_cast<uint32_t>(host.builtins().specs().size());
+            const auto& builtin_specs = host.builtins().specs();
+            const auto builtin_slot_count = static_cast<uint32_t>(builtin_specs.size());
             const auto& extension_specs = host.extensions().specs();
-            std::set<uint32_t> extension_slots;
+            std::set<uint32_t> primitive_slots;
             for (uint32_t f = module_func_begin; f < module_func_end; ++f) {
                 const auto* func = host.registry().get(f);
                 if (func == nullptr) continue;
                 for (const auto& instr : func->code) {
-                    if (instr.opcode != runtime::vm::OpCode::LoadGlobal
-                        && instr.opcode != runtime::vm::OpCode::StoreGlobal) {
-                        continue;
-                    }
-                    if (instr.arg >= builtin_slot_count && instr.arg < primitive_slot_limit) {
-                        extension_slots.insert(instr.arg);
+                    if (runtime::vm::carries_global_slot(instr.opcode)
+                        && instr.arg < primitive_slot_limit) {
+                        primitive_slots.insert(instr.arg);
                     }
                 }
             }
-            for (const auto slot : extension_slots) {
+            for (const auto& ex : cme.export_bindings) {
+                if (ex.slot < primitive_slot_limit) primitive_slots.insert(ex.slot);
+            }
+            for (const auto slot : primitive_slots) {
+                if (slot < builtin_slot_count) {
+                    const auto& spec = builtin_specs[slot];
+                    cme.primitive_bindings.push_back(CompileModuleEntry::PrimitiveBinding{
+                        slot, /*extension=*/false, spec.name, spec.arity, spec.has_rest});
+                    continue;
+                }
                 const auto index = static_cast<std::size_t>(slot - builtin_slot_count);
                 if (index >= extension_specs.size()) continue;
                 const auto& spec = extension_specs[index];
-                cme.extension_bindings.push_back(CompileModuleEntry::ExtensionBinding{
-                    slot, spec.name, spec.arity, spec.has_rest});
+                cme.primitive_bindings.push_back(CompileModuleEntry::PrimitiveBinding{
+                    slot, /*extension=*/true, spec.name, spec.arity, spec.has_rest});
             }
 
             out_cr->modules.push_back(std::move(cme));
@@ -910,6 +916,44 @@ void CompilationSession::record_compiled_link_exports_from_compiled_module(
     info.exports.erase(
         std::unique(info.exports.begin(), info.exports.end()),
         info.exports.end());
+}
+
+std::vector<runtime::vm::ModuleEntry> etac_module_entries(
+    const CompilationSession::CompileResult& result) {
+    using runtime::vm::ModuleEntry;
+    std::vector<ModuleEntry> entries;
+    entries.reserve(result.modules.size());
+    for (const auto& cme : result.modules) {
+        ModuleEntry entry;
+        entry.name = cme.name;
+        entry.init_func_index = cme.init_func_index;
+        entry.total_globals = cme.total_globals;
+        entry.main_func_slot = cme.main_func_slot;
+        entry.first_func_index = cme.first_func_index;
+        entry.func_count = cme.func_count;
+        entry.owned_global_slots = cme.owned_global_slots;
+        entry.import_bindings.reserve(cme.import_bindings.size());
+        for (const auto& imp : cme.import_bindings) {
+            entry.import_bindings.push_back({imp.local_slot, imp.from_module, imp.remote_name});
+        }
+        entry.export_bindings.reserve(cme.export_bindings.size());
+        for (const auto& ex : cme.export_bindings) {
+            entry.export_bindings.push_back({ex.name, ex.slot});
+        }
+        entry.primitive_bindings.reserve(cme.primitive_bindings.size());
+        for (const auto& prim : cme.primitive_bindings) {
+            entry.primitive_bindings.push_back(ModuleEntry::PrimitiveBinding{
+                .slot = prim.slot,
+                .kind = prim.extension ? ModuleEntry::PrimitiveKind::Extension
+                                       : ModuleEntry::PrimitiveKind::Builtin,
+                .name = prim.name,
+                .arity = prim.arity,
+                .has_rest = prim.has_rest,
+            });
+        }
+        entries.push_back(std::move(entry));
+    }
+    return entries;
 }
 
 } // namespace eta::session

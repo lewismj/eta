@@ -34,15 +34,12 @@ struct SerializerFixture {
               const semantics::BytecodeFunctionRegistry& reg,
               uint64_t hash = 42,
               bool debug = true,
-              uint32_t num_builtins = 0,
               const std::optional<PackageMetadata>& package_metadata = std::nullopt,
               const std::vector<DependencyHashEntry>& dependency_hashes = {},
-              const std::array<uint8_t, 16>* compiler_id = nullptr,
-              uint64_t extension_env_hash = 0) {
+              const std::array<uint8_t, 16>* compiler_id = nullptr) {
         std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-        if (!serializer.serialize(mods, reg, hash, debug, ss, {}, num_builtins,
-                                  package_metadata, dependency_hashes, compiler_id,
-                                  extension_env_hash)) {
+        if (!serializer.serialize(mods, reg, hash, debug, ss, {},
+                                  package_metadata, dependency_hashes, compiler_id)) {
             return std::unexpected(SerializerError::IOError);
         }
         ss.seekg(0);
@@ -62,9 +59,7 @@ BOOST_AUTO_TEST_CASE(roundtrip_empty_registry) {
     auto result = roundtrip(mods, reg);
     BOOST_REQUIRE(result.has_value());
     BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION);
-    BOOST_CHECK(result->has_extension_env_hash);
-    BOOST_CHECK_EQUAL(result->extension_env_hash, 0u);
-    BOOST_CHECK(result->has_compiler_id);
+    BOOST_CHECK(result->compiler_id == BytecodeSerializer::default_compiler_id());
     BOOST_CHECK_EQUAL(result->modules.size(), 0u);
     BOOST_CHECK_EQUAL(result->registry.size(), 0u);
 }
@@ -423,18 +418,12 @@ BOOST_AUTO_TEST_CASE(roundtrip_metadata_sections_with_compiler_and_deps) {
         {"std.math", 0x101ull},
         {"stats.core", 0x202ull},
     };
-    constexpr uint64_t extension_env_hash = 0x1122334455667788ull;
 
     auto result = roundtrip({}, reg, /*hash=*/77, /*debug=*/true,
-                            /*num_builtins=*/123, package_metadata, dep_hashes, &compiler_id,
-                            extension_env_hash);
+                            package_metadata, dep_hashes, &compiler_id);
     BOOST_REQUIRE(result.has_value());
     BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION);
-    BOOST_CHECK(result->has_compiler_id);
     BOOST_CHECK(result->compiler_id == compiler_id);
-    BOOST_CHECK_EQUAL(result->builtin_count, 123u);
-    BOOST_CHECK(result->has_extension_env_hash);
-    BOOST_CHECK_EQUAL(result->extension_env_hash, extension_env_hash);
 
     BOOST_REQUIRE(result->package_metadata.has_value());
     BOOST_CHECK_EQUAL(result->package_metadata->name, "mathx");
@@ -683,200 +672,6 @@ BOOST_AUTO_TEST_CASE(deserialize_version_mismatch) {
     BOOST_CHECK(result.error() == SerializerError::VersionMismatch);
 }
 
-BOOST_AUTO_TEST_CASE(deserialize_v3_legacy_format_is_supported) {
-    auto write_u16_le = [](std::ostream& os, uint16_t v) {
-        const char bytes[2] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-        };
-        os.write(bytes, 2);
-    };
-    auto write_u32_le = [](std::ostream& os, uint32_t v) {
-        const char bytes[4] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-        };
-        os.write(bytes, 4);
-    };
-    auto write_u64_le = [](std::ostream& os, uint64_t v) {
-        const char bytes[8] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-            static_cast<char>((v >> 32) & 0xFFu),
-            static_cast<char>((v >> 40) & 0xFFu),
-            static_cast<char>((v >> 48) & 0xFFu),
-            static_cast<char>((v >> 56) & 0xFFu),
-        };
-        os.write(bytes, 8);
-    };
-
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    ss.write("ETAC", 4);
-    write_u16_le(ss, BytecodeSerializer::FORMAT_VERSION_V3); // version
-    write_u16_le(ss, 0);                                     // flags
-    write_u64_le(ss, 0x1234u);                              // source hash
-    write_u32_le(ss, 7);                                    // builtin count
-    write_u32_le(ss, 0);                                    // num modules
-    write_u32_le(ss, 0);                                    // num functions
-    write_u32_le(ss, 0);                                    // num imports
-
-    ss.seekg(0);
-    auto result = serializer.deserialize(ss);
-    BOOST_REQUIRE(result.has_value());
-    BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION_V3);
-    BOOST_CHECK(!result->has_extension_env_hash);
-    BOOST_CHECK_EQUAL(result->extension_env_hash, 0u);
-    BOOST_CHECK(!result->has_compiler_id);
-    BOOST_CHECK_EQUAL(result->builtin_count, 7u);
-    BOOST_CHECK_EQUAL(result->modules.size(), 0u);
-    BOOST_CHECK_EQUAL(result->registry.size(), 0u);
-}
-
-BOOST_AUTO_TEST_CASE(deserialize_v4_legacy_format_is_supported) {
-    auto write_u16_le = [](std::ostream& os, uint16_t v) {
-        const char bytes[2] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-        };
-        os.write(bytes, 2);
-    };
-    auto write_u32_le = [](std::ostream& os, uint32_t v) {
-        const char bytes[4] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-        };
-        os.write(bytes, 4);
-    };
-    auto write_u64_le = [](std::ostream& os, uint64_t v) {
-        const char bytes[8] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-            static_cast<char>((v >> 32) & 0xFFu),
-            static_cast<char>((v >> 40) & 0xFFu),
-            static_cast<char>((v >> 48) & 0xFFu),
-            static_cast<char>((v >> 56) & 0xFFu),
-        };
-        os.write(bytes, 8);
-    };
-
-    std::array<uint8_t, 16> compiler_id{};
-    for (std::size_t i = 0; i < compiler_id.size(); ++i) {
-        compiler_id[i] = static_cast<uint8_t>(i + 1u);
-    }
-
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    ss.write("ETAC", 4);
-    write_u16_le(ss, BytecodeSerializer::FORMAT_VERSION_V4); // version
-    write_u16_le(ss, 0);                                     // flags
-    write_u64_le(ss, 0x5678u);                              // source hash
-    write_u32_le(ss, 9);                                    // builtin count
-    ss.write(reinterpret_cast<const char*>(compiler_id.data()),
-             static_cast<std::streamsize>(compiler_id.size()));
-    write_u32_le(ss, 0);                                    // num modules
-    write_u32_le(ss, 0);                                    // num functions
-    write_u32_le(ss, 0);                                    // num imports
-
-    ss.seekg(0);
-    auto result = serializer.deserialize(ss);
-    BOOST_REQUIRE(result.has_value());
-    BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION_V4);
-    BOOST_CHECK(!result->has_extension_env_hash);
-    BOOST_CHECK_EQUAL(result->extension_env_hash, 0u);
-    BOOST_CHECK(result->has_compiler_id);
-    BOOST_CHECK(result->compiler_id == compiler_id);
-    BOOST_CHECK_EQUAL(result->builtin_count, 9u);
-    BOOST_CHECK_EQUAL(result->modules.size(), 0u);
-    BOOST_CHECK_EQUAL(result->registry.size(), 0u);
-}
-
-BOOST_AUTO_TEST_CASE(deserialize_v5_legacy_format_is_supported) {
-    auto write_u16_le = [](std::ostream& os, uint16_t v) {
-        const char bytes[2] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-        };
-        os.write(bytes, 2);
-    };
-    auto write_u32_le = [](std::ostream& os, uint32_t v) {
-        const char bytes[4] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-        };
-        os.write(bytes, 4);
-    };
-    auto write_u64_le = [](std::ostream& os, uint64_t v) {
-        const char bytes[8] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-            static_cast<char>((v >> 32) & 0xFFu),
-            static_cast<char>((v >> 40) & 0xFFu),
-            static_cast<char>((v >> 48) & 0xFFu),
-            static_cast<char>((v >> 56) & 0xFFu),
-        };
-        os.write(bytes, 8);
-    };
-
-    std::array<uint8_t, 16> compiler_id{};
-    for (std::size_t i = 0; i < compiler_id.size(); ++i) {
-        compiler_id[i] = static_cast<uint8_t>(0xA0u + i);
-    }
-
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    ss.write("ETAC", 4);
-    write_u16_le(ss, BytecodeSerializer::FORMAT_VERSION_V5); // version
-    write_u16_le(ss, 0);                                     // flags
-    write_u64_le(ss, 0xABCDu);                              // source hash
-    write_u32_le(ss, 11);                                   // builtin count
-    ss.write(reinterpret_cast<const char*>(compiler_id.data()),
-             static_cast<std::streamsize>(compiler_id.size()));
-    write_u32_le(ss, 0);                                    // num modules
-    write_u32_le(ss, 0);                                    // num functions
-    write_u32_le(ss, 0);                                    // num imports
-
-    ss.seekg(0);
-    auto result = serializer.deserialize(ss);
-    BOOST_REQUIRE(result.has_value());
-    BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION_V5);
-    BOOST_CHECK(!result->has_extension_env_hash);
-    BOOST_CHECK_EQUAL(result->extension_env_hash, 0u);
-    BOOST_CHECK(result->has_compiler_id);
-    BOOST_CHECK(result->compiler_id == compiler_id);
-    BOOST_CHECK_EQUAL(result->builtin_count, 11u);
-    BOOST_CHECK_EQUAL(result->modules.size(), 0u);
-    BOOST_CHECK_EQUAL(result->registry.size(), 0u);
-}
-
-BOOST_AUTO_TEST_CASE(deserialize_builtin_count_mismatch) {
-    semantics::BytecodeFunctionRegistry reg;
-    BytecodeFunction func;
-    func.name = "b";
-    func.code.push_back({OpCode::Return, 0});
-    func.source_map.push_back({});
-    reg.add(std::move(func));
-
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    const bool ok = serializer.serialize({}, reg, /*hash=*/9, /*debug=*/true, ss,
-                                         /*imports=*/{}, /*num_builtins=*/17);
-    BOOST_REQUIRE(ok);
-    ss.seekg(0);
-
-    auto result = serializer.deserialize(ss, /*expected_builtins=*/23);
-    BOOST_CHECK(!result.has_value());
-    BOOST_CHECK(result.error() == SerializerError::BuiltinCountMismatch);
-}
-
 /**
  * Negative double constants (regression: bit-63 collision with FUNC_INDEX_TAG)
  */
@@ -1006,119 +801,42 @@ BOOST_AUTO_TEST_CASE(freshness_reports_compiler_mismatch) {
     BOOST_CHECK(freshness.status == FreshnessStatus::CompilerIdMismatch);
 }
 
-BOOST_AUTO_TEST_CASE(freshness_reports_extension_env_hash_mismatch) {
-    semantics::BytecodeFunctionRegistry reg;
-    BytecodeFunction func;
-    func.name = "fresh_ext_hash";
-    func.code.push_back({OpCode::Return, 0});
-    func.source_map.push_back({});
-    reg.add(std::move(func));
-
-    constexpr uint64_t artifact_hash = 0xAA55AA55AA55AA55ull;
-    auto result = roundtrip({}, reg, /*hash=*/17, /*debug=*/true, /*num_builtins=*/0,
-                            std::nullopt, {}, nullptr, artifact_hash);
-    BOOST_REQUIRE(result.has_value());
-    BOOST_CHECK(result->has_extension_env_hash);
-    BOOST_CHECK_EQUAL(result->extension_env_hash, artifact_hash);
-
-    /// A v6/v7 artifact has fixed extension slots, so the hash must match.
-    result->format_version = BytecodeSerializer::FORMAT_VERSION_V7;
-    FreshnessContext ctx;
-    ctx.expected_extension_env_hash = artifact_hash ^ 0xFFFFu;
-    auto freshness = BytecodeSerializer::check_freshness(*result, ctx);
-    BOOST_CHECK(!freshness.fresh());
-    BOOST_CHECK(freshness.status == FreshnessStatus::ExtensionEnvHashMismatch);
-}
-
-BOOST_AUTO_TEST_CASE(freshness_ignores_extension_env_hash_from_v8) {
-    semantics::BytecodeFunctionRegistry reg;
-    BytecodeFunction func;
-    func.name = "v8_ext_hash";
-    func.code.push_back({OpCode::Return, 0});
-    func.source_map.push_back({});
-    reg.add(std::move(func));
-
-    constexpr uint64_t artifact_hash = 0x1234ull;
-    auto result = roundtrip({}, reg, /*hash=*/17, /*debug=*/true, /*num_builtins=*/0,
-                            std::nullopt, {}, nullptr, artifact_hash);
-    BOOST_REQUIRE(result.has_value());
-    BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION);
-
-    /// The loader links v8 extension bindings by name instead.
-    FreshnessContext ctx;
-    ctx.expected_extension_env_hash = artifact_hash ^ 0xFFFFu;
-    BOOST_CHECK(BytecodeSerializer::check_freshness(*result, ctx).fresh());
-}
-
-/// Format 9 only added opcodes, so an .etac compiled by 0.4.0 or 0.4.1 still loads.
-BOOST_AUTO_TEST_CASE(v8_file_still_loads) {
-    semantics::BytecodeFunctionRegistry reg;
-    BytecodeFunction func;
-    func.name = "v8_closure";
-    func.upval_names = {"x"};
-    func.constants.push_back(Nil);
-    func.code = {{OpCode::LoadConst, 0}, {OpCode::StoreUpval, 0},
-                 {OpCode::LoadUpval, 0}, {OpCode::Return, 0}};
-    func.source_map.resize(func.code.size());
-    reg.add(std::move(func));
-
-    ModuleEntry mod;
-    mod.name = "v8";
-    mod.total_globals = 4;
-    mod.extension_bindings.push_back({.slot = 1, .name = "ext", .arity = 2, .has_rest = false});
-
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    BOOST_REQUIRE(serializer.serialize({mod}, reg, 42, true, ss, {}, 0));
-    auto bytes = ss.str();
-    BOOST_REQUIRE_EQUAL(static_cast<int>(bytes[4]), static_cast<int>(BytecodeSerializer::FORMAT_VERSION));
-    bytes[4] = static_cast<char>(BytecodeSerializer::FORMAT_VERSION_V8);
-
-    std::istringstream v8(bytes, std::ios::binary);
-    auto result = serializer.deserialize(v8);
-    BOOST_REQUIRE(result.has_value());
-    BOOST_CHECK_EQUAL(result->format_version, BytecodeSerializer::FORMAT_VERSION_V8);
-    BOOST_REQUIRE_EQUAL(result->modules.size(), 1u);
-    BOOST_REQUIRE_EQUAL(result->modules[0].extension_bindings.size(), 1u);
-    BOOST_CHECK_EQUAL(result->modules[0].extension_bindings[0].name, "ext");
-    BOOST_CHECK(result->registry.get(0)->code[1].opcode == OpCode::StoreUpval);
-
-    FreshnessContext ctx;
-    ctx.expected_extension_env_hash = 0x1234u;
-    BOOST_CHECK(BytecodeSerializer::check_freshness(*result, ctx).fresh());
-}
-
-BOOST_AUTO_TEST_CASE(roundtrip_extension_bindings) {
+BOOST_AUTO_TEST_CASE(roundtrip_primitive_bindings) {
     semantics::BytecodeFunctionRegistry reg;
     BytecodeFunction func;
     func.name = "init";
+    func.code.push_back({OpCode::LoadGlobal, 1});
     func.code.push_back({OpCode::LoadGlobal, 4});
     func.code.push_back({OpCode::Return, 0});
-    func.source_map.resize(2);
+    func.source_map.resize(3);
     reg.add(std::move(func));
 
+    using Kind = ModuleEntry::PrimitiveKind;
     ModuleEntry mod;
-    mod.name = "uses_ext";
+    mod.name = "uses_prims";
     mod.total_globals = 6;
     mod.func_count = 1;
-    mod.extension_bindings.push_back({3u, "pkg/open", 1u, false});
-    mod.extension_bindings.push_back({4u, "pkg/query", 2u, true});
+    mod.primitive_bindings.push_back({1u, Kind::Builtin, "car", 1u, false});
+    mod.primitive_bindings.push_back({4u, Kind::Extension, "pkg/query", 2u, true});
 
-    auto result = roundtrip({mod}, reg, /*hash=*/42, /*debug=*/true, /*num_builtins=*/3);
+    auto result = roundtrip({mod}, reg);
     BOOST_REQUIRE(result.has_value());
     BOOST_REQUIRE_EQUAL(result->modules.size(), 1u);
-    const auto& bindings = result->modules[0].extension_bindings;
+    const auto& bindings = result->modules[0].primitive_bindings;
     BOOST_REQUIRE_EQUAL(bindings.size(), 2u);
-    BOOST_CHECK_EQUAL(bindings[0].slot, 3u);
-    BOOST_CHECK_EQUAL(bindings[0].name, "pkg/open");
+    BOOST_CHECK_EQUAL(bindings[0].slot, 1u);
+    BOOST_CHECK(bindings[0].kind == Kind::Builtin);
+    BOOST_CHECK_EQUAL(bindings[0].name, "car");
     BOOST_CHECK_EQUAL(bindings[0].arity, 1u);
     BOOST_CHECK(!bindings[0].has_rest);
     BOOST_CHECK_EQUAL(bindings[1].slot, 4u);
+    BOOST_CHECK(bindings[1].kind == Kind::Extension);
     BOOST_CHECK_EQUAL(bindings[1].name, "pkg/query");
     BOOST_CHECK_EQUAL(bindings[1].arity, 2u);
     BOOST_CHECK(bindings[1].has_rest);
 }
 
-BOOST_AUTO_TEST_CASE(extension_binding_in_builtin_range_is_rejected) {
+BOOST_AUTO_TEST_CASE(bad_primitive_binding_is_rejected) {
     semantics::BytecodeFunctionRegistry reg;
     BytecodeFunction func;
     func.name = "init";
@@ -1126,179 +844,42 @@ BOOST_AUTO_TEST_CASE(extension_binding_in_builtin_range_is_rejected) {
     func.source_map.push_back({});
     reg.add(std::move(func));
 
-    ModuleEntry mod;
-    mod.name = "bad_ext";
-    mod.total_globals = 6;
-    mod.func_count = 1;
-    mod.extension_bindings.push_back({1u, "pkg/open", 1u, false}); ///< slot 1 is a builtin
+    using Kind = ModuleEntry::PrimitiveKind;
+    auto check_rejected = [&](ModuleEntry::PrimitiveBinding binding) {
+        ModuleEntry mod;
+        mod.name = "bad_prim";
+        mod.total_globals = 6;
+        mod.func_count = 1;
+        mod.primitive_bindings.push_back(std::move(binding));
+        auto result = roundtrip({mod}, reg);
+        BOOST_REQUIRE(!result.has_value());
+        BOOST_CHECK(result.error() == SerializerError::InvalidBytecode);
+    };
 
-    auto result = roundtrip({mod}, reg, /*hash=*/42, /*debug=*/true, /*num_builtins=*/3);
+    check_rejected({6u, Kind::Builtin, "car", 1u, false});              ///< slot past the module's globals
+    check_rejected({1u, Kind::Builtin, "", 1u, false});                 ///< no name
+    check_rejected({1u, static_cast<Kind>(7), "car", 1u, false});       ///< unknown kind
+}
+
+/// Only the current format is read; the loader runs an older file's source instead.
+BOOST_AUTO_TEST_CASE(older_format_is_not_read) {
+    semantics::BytecodeFunctionRegistry reg;
+    BytecodeFunction func;
+    func.name = "init";
+    func.code.push_back({OpCode::Return, 0});
+    func.source_map.push_back({});
+    reg.add(std::move(func));
+
+    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+    BOOST_REQUIRE(serializer.serialize({}, reg, 42, true, ss));
+    auto bytes = ss.str();
+    BOOST_REQUIRE_EQUAL(static_cast<int>(bytes[4]), static_cast<int>(BytecodeSerializer::FORMAT_VERSION));
+    bytes[4] = static_cast<char>(BytecodeSerializer::FORMAT_VERSION - 1);
+
+    std::istringstream older(bytes, std::ios::binary);
+    auto result = serializer.deserialize(older);
     BOOST_REQUIRE(!result.has_value());
-    BOOST_CHECK(result.error() == SerializerError::InvalidBytecode);
-}
-
-BOOST_AUTO_TEST_CASE(freshness_reports_missing_extension_env_hash_for_v5_when_nonzero_required) {
-    auto write_u16_le = [](std::ostream& os, uint16_t v) {
-        const char bytes[2] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-        };
-        os.write(bytes, 2);
-    };
-    auto write_u32_le = [](std::ostream& os, uint32_t v) {
-        const char bytes[4] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-        };
-        os.write(bytes, 4);
-    };
-    auto write_u64_le = [](std::ostream& os, uint64_t v) {
-        const char bytes[8] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-            static_cast<char>((v >> 32) & 0xFFu),
-            static_cast<char>((v >> 40) & 0xFFu),
-            static_cast<char>((v >> 48) & 0xFFu),
-            static_cast<char>((v >> 56) & 0xFFu),
-        };
-        os.write(bytes, 8);
-    };
-
-    std::array<uint8_t, 16> compiler_id{};
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    ss.write("ETAC", 4);
-    write_u16_le(ss, BytecodeSerializer::FORMAT_VERSION_V5);
-    write_u16_le(ss, 0);
-    write_u64_le(ss, 0x11u);
-    write_u32_le(ss, 0);
-    ss.write(reinterpret_cast<const char*>(compiler_id.data()),
-             static_cast<std::streamsize>(compiler_id.size()));
-    write_u32_le(ss, 0);
-    write_u32_le(ss, 0);
-    write_u32_le(ss, 0);
-    ss.seekg(0);
-
-    auto parsed = serializer.deserialize(ss);
-    BOOST_REQUIRE(parsed.has_value());
-    BOOST_CHECK(!parsed->has_extension_env_hash);
-
-    FreshnessContext ctx;
-    ctx.expected_extension_env_hash = 1;
-    auto freshness = BytecodeSerializer::check_freshness(*parsed, ctx);
-    BOOST_CHECK(!freshness.fresh());
-    BOOST_CHECK(freshness.status == FreshnessStatus::MissingExtensionEnvHash);
-}
-
-BOOST_AUTO_TEST_CASE(freshness_accepts_v5_missing_extension_env_hash_when_zero_required) {
-    auto write_u16_le = [](std::ostream& os, uint16_t v) {
-        const char bytes[2] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-        };
-        os.write(bytes, 2);
-    };
-    auto write_u32_le = [](std::ostream& os, uint32_t v) {
-        const char bytes[4] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-        };
-        os.write(bytes, 4);
-    };
-    auto write_u64_le = [](std::ostream& os, uint64_t v) {
-        const char bytes[8] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-            static_cast<char>((v >> 32) & 0xFFu),
-            static_cast<char>((v >> 40) & 0xFFu),
-            static_cast<char>((v >> 48) & 0xFFu),
-            static_cast<char>((v >> 56) & 0xFFu),
-        };
-        os.write(bytes, 8);
-    };
-
-    std::array<uint8_t, 16> compiler_id{};
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    ss.write("ETAC", 4);
-    write_u16_le(ss, BytecodeSerializer::FORMAT_VERSION_V5);
-    write_u16_le(ss, 0);
-    write_u64_le(ss, 0x22u);
-    write_u32_le(ss, 0);
-    ss.write(reinterpret_cast<const char*>(compiler_id.data()),
-             static_cast<std::streamsize>(compiler_id.size()));
-    write_u32_le(ss, 0);
-    write_u32_le(ss, 0);
-    write_u32_le(ss, 0);
-    ss.seekg(0);
-
-    auto parsed = serializer.deserialize(ss);
-    BOOST_REQUIRE(parsed.has_value());
-    BOOST_CHECK(!parsed->has_extension_env_hash);
-
-    FreshnessContext ctx;
-    ctx.expected_extension_env_hash = 0;
-    auto freshness = BytecodeSerializer::check_freshness(*parsed, ctx);
-    BOOST_CHECK(freshness.fresh());
-    BOOST_CHECK(freshness.status == FreshnessStatus::Fresh);
-}
-
-BOOST_AUTO_TEST_CASE(freshness_reports_missing_compiler_id_for_v3) {
-    auto write_u16_le = [](std::ostream& os, uint16_t v) {
-        const char bytes[2] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-        };
-        os.write(bytes, 2);
-    };
-    auto write_u32_le = [](std::ostream& os, uint32_t v) {
-        const char bytes[4] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-        };
-        os.write(bytes, 4);
-    };
-    auto write_u64_le = [](std::ostream& os, uint64_t v) {
-        const char bytes[8] = {
-            static_cast<char>(v & 0xFFu),
-            static_cast<char>((v >> 8) & 0xFFu),
-            static_cast<char>((v >> 16) & 0xFFu),
-            static_cast<char>((v >> 24) & 0xFFu),
-            static_cast<char>((v >> 32) & 0xFFu),
-            static_cast<char>((v >> 40) & 0xFFu),
-            static_cast<char>((v >> 48) & 0xFFu),
-            static_cast<char>((v >> 56) & 0xFFu),
-        };
-        os.write(bytes, 8);
-    };
-
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    ss.write("ETAC", 4);
-    write_u16_le(ss, BytecodeSerializer::FORMAT_VERSION_V3);
-    write_u16_le(ss, 0);
-    write_u64_le(ss, 0x99u);
-    write_u32_le(ss, 0);
-    write_u32_le(ss, 0);
-    write_u32_le(ss, 0);
-    write_u32_le(ss, 0);
-    ss.seekg(0);
-
-    auto parsed = serializer.deserialize(ss);
-    BOOST_REQUIRE(parsed.has_value());
-
-    FreshnessContext ctx;
-    ctx.expected_compiler_id = BytecodeSerializer::default_compiler_id();
-    auto freshness = BytecodeSerializer::check_freshness(*parsed, ctx);
-    BOOST_CHECK(!freshness.fresh());
-    BOOST_CHECK(freshness.status == FreshnessStatus::MissingCompilerId);
+    BOOST_CHECK(result.error() == SerializerError::VersionMismatch);
 }
 
 BOOST_AUTO_TEST_CASE(freshness_reports_source_manifest_and_dependency_mismatch) {
@@ -1318,8 +899,7 @@ BOOST_AUTO_TEST_CASE(freshness_reports_source_manifest_and_dependency_mismatch) 
         {"demo.dep", 111},
     };
 
-    auto parsed = roundtrip({}, reg, /*hash=*/50, /*debug=*/true, /*num_builtins=*/7,
-                            pkg_meta, dep_hashes);
+    auto parsed = roundtrip({}, reg, /*hash=*/50, /*debug=*/true, pkg_meta, dep_hashes);
     BOOST_REQUIRE(parsed.has_value());
 
     {
@@ -1512,14 +1092,12 @@ void put_u16(std::string& out, uint16_t v) { for (int i = 0; i < 2; ++i) put_u8(
 void put_u32(std::string& out, uint32_t v) { for (int i = 0; i < 4; ++i) put_u8(out, static_cast<uint8_t>(v >> (8 * i))); }
 void put_u64(std::string& out, uint64_t v) { for (int i = 0; i < 8; ++i) put_u8(out, static_cast<uint8_t>(v >> (8 * i))); }
 
-/// v6 header up to (and including) the module/function/import counts.
+/// Header up to (and including) the module/function/import counts.
 std::string etac_header(uint32_t num_modules, uint32_t num_functions, uint32_t num_imports) {
     std::string out(BytecodeSerializer::MAGIC, 4);
     put_u16(out, BytecodeSerializer::FORMAT_VERSION);
     put_u16(out, 0);            ///< flags
     put_u64(out, 0);            ///< source hash
-    put_u32(out, 0);            ///< builtins
-    put_u64(out, 0);            ///< extension env hash
     out.append(16, '\0');       ///< compiler id
     put_u32(out, num_modules);
     put_u32(out, num_functions);

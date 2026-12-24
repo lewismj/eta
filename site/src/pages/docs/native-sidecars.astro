@@ -39,7 +39,7 @@ import DocsLayout from "../../layouts/DocsLayout.astro";
     <li>The entry function registers C++ callbacks as named Eta primitives (e.g. <code>lgbm/predict</code>).</li>
     <li>An Eta wrapper module (<code>ml.lightgbm</code>) imports those raw primitives and re-exports them with idiomatic Eta names and argument validation.</li>
   </ol>
-  <p>The extension hash is embedded in compiled <code>.etac</code> freshness metadata, so a sidecar rebuild correctly invalidates cached bytecode.</p>
+  <p>A compiled <code>.etac</code> names each primitive it uses, and the loader links it by name, kind and arity. A sidecar rebuild that adds primitives, or registers them in another order, leaves cached bytecode valid; one that removes a primitive or changes its arity makes it stale, and the source runs instead.</p>
 
   <hr />
 

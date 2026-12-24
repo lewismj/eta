@@ -4,6 +4,7 @@ Status: proposed 2026-12-24. Goal: the special functions, random numbers, distri
 Evidence: source review of 0.4.7. The core already links Eigen (`runtime/stats_math.h`) and Boost 1.88, so Boost.Math, which is header-only, adds no dependency. `std.random` today is pure Eta: Park–Miller "minimal standard" (period 2^31 - 2) with Box–Muller normals, used only by its own tests.
 
 ## Rules
+
 - No `std.numerics`. The rule for where a name goes:
   - `std.math` takes numbers or functions and gives numbers: elementary and special functions, root finding, integration, 1-D minimisation.
   - `std.random` makes random and quasi-random numbers: generators, streams, uniform, normal and integer draws, Sobol sequences.
@@ -14,12 +15,14 @@ Evidence: source review of 0.4.7. The core already links Eigen (`runtime/stats_m
 - Each step starts with tests (reference values, and a finite-difference `check-grad` for every new tape op) and is its own commit.
 
 ## 1. Special functions in std.math, with tape ops
+
 - Add `erf`, `erfc`, `erf-inv`, `norm-cdf`, `norm-pdf`, `norm-inv`, `log1p`, `expm1`, `tanh`, `sinh`, `cosh`, `lgamma`, `gamma-fn`, `digamma`, `beta-fn`, and the regularised incomplete gamma and beta functions.
 - `gamma-fn` and `beta-fn` rather than `gamma` and `beta`, so the distribution names stay free and common user names are not taken.
 - New `TapeOp`s in `types/tape.h`: `Erf`, `Erfc`, `NormCdf`, `Log1p`, `Expm1`, `Tanh`, `Lgamma`, each with its backward rule. These functions are tape-aware the same way `exp` and `atan` already are.
 - Test: `grad` of a Black–Scholes price gives delta and vega that match the closed forms.
 
 ## 2. A proper std.random
+
 - **Native generators** in the core (C++ primitives), held as opaque generator objects:
   - `'philox`, the default: Philox4x32-10, counter-based. A generator is a key (from the seed) plus a counter, so it can skip ahead to any position in O(1) and give any number of independent streams.
   - `'xoshiro`: xoshiro256**, the fastest sequential choice, with `jump` for 2^128 non-overlapping sub-streams. Use Boost.Random's if 1.88 provides it, otherwise our own (about 40 lines).
@@ -35,7 +38,9 @@ Evidence: source review of 0.4.7. The core already links Eigen (`runtime/stats_m
 - Performance, recorded: normals per second from `random:normal!` in a loop and from `random:normal-vector!`; the bulk fill should be at least 20 times faster.
 
 ## 3. Fact tables as data in std.stats
+
 Fact tables already work as input in part: the multivariate functions take a table plus column indices, and `runtime/stats_extract.h` copies a column into an Eigen vector. This step makes that uniform, so steps 4 and 6 are built on it.
+
 - **Columns by name.** Every function that takes data accepts `(ft 'price)` or `(ft '(price volume))`, by symbol, string or index. Names are resolved once, in `stats_extract.h`; an unknown name raises an error listing the table's columns. Index forms keep working.
 - **Named results.** Regression results key coefficients, standard errors, t-statistics and p-values by column name, e.g. `(stats:ols-multi ft 'ret '(mkt smb hml))`; covariance and correlation matrices carry their row and column labels.
 - **Grouped statistics.** `(stats:aggregate ft 'desk '((mean pnl) (stddev pnl) (count)))` returns a fact table with one row per group, built on `fact-table-group-by`. Several key columns are allowed.
@@ -46,6 +51,7 @@ Fact tables already work as input in part: the multivariate functions take a tab
 - Tests: every data-taking export called with a list, a vector, a table and index, and a table and name, giving equal results; each `'missing` mode; `stats:aggregate` against hand-computed group results.
 
 ## 4. Distributions in std.stats
+
 - Fitting from data: `(stats:fit 'normal ft 'ret)` (maximum likelihood, or method of moments where that is the standard), taking any data form from step 3.
 - One generic API: `(stats:dist 'normal mu sigma)`, then `stats:pdf`, `stats:cdf`, `stats:quantile`, `stats:dist-mean`, `stats:dist-variance`, and `stats:sample` / `stats:sample-vector!` with a `std.random` generator.
 - Families: normal, lognormal, Student-t, chi-squared, F, gamma, beta, exponential, Poisson, binomial, non-central t and chi-squared, skew-normal; multivariate normal through a Cholesky factor from `std.linalg`.
@@ -54,19 +60,23 @@ Fact tables already work as input in part: the multivariate functions take a tab
 - `stats:cdf` of normal and lognormal is tape-aware (it goes through `NormCdf`), so prices built on it differentiate.
 
 ## 5. Solvers in std.math
+
 - `find-root` (Brent, TOMS748; Newton when a derivative is given), `integrate` (Gauss–Kronrod, tanh-sinh for end-point singularities), `minimize-1d` (Brent). Each takes an Eta closure and an options alist (tolerance, maximum iterations) and raises a clear error when it does not converge.
 - Implicit-function adjoint for `find-root`: on a tape, the root's derivative is `-(∂f/∂θ)/(∂f/∂x)` at the solution, so the iterations are not taped. Same for `minimize-1d` at an interior minimum.
 - Test: implied volatility from `find-root`, and its derivative with respect to the price, against the closed form 1/vega.
 
 ## 6. Data statistics in std.stats
+
 - Skewness, kurtosis, Jarque–Bera, Kolmogorov–Smirnov (one and two sample), chi-squared goodness of fit.
 - Rolling and exponentially weighted mean, variance, covariance and correlation for time series, returning vectors (step 3), e.g. `(stats:rolling-stddev ft 'ret 20)`.
 
 ## 7. Docs and examples
+
 - Update `docs/stdlib` for `std.math`, `std.random`, `std.stats` and `std.aad`, with a short "which module" note giving the rule above.
 - Cookbook examples: factor regression and per-desk statistics on a fact table loaded from CSV; Black–Scholes price, AAD greeks and an implied-volatility solve; a Monte Carlo pricer run on an actor pool with per-job streams, comparing pseudo-random and Sobol with a Brownian bridge.
 - Release notes: the new exports, the new default generator and `'minstd`, and the Boost-backed versions of the existing `stats:t-*` functions.
 
 ## Open questions
-- Should the AD-aware special functions also be builtins, like `exp`, so code that does not import `std.math` can still differentiate through them?
-- Should the bulk fills also write straight into `std.torch` tensors, so GPU Monte Carlo can use the same streams?
+
+- Should the AD-aware special functions also be builtins, like `exp`, so code that does not import `std.math` can still differentiate through them? (yes)
+- Should the bulk fills also write straight into `std.torch` tensors, so GPU Monte Carlo can use the same streams? (if correct do so - though see torch_extensions_plan.md, since torch will be udpated.)

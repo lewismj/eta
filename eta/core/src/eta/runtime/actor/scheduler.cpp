@@ -8,6 +8,10 @@ namespace eta::runtime::actor {
 
 namespace {
 
+/// The scheduler and worker slot the calling thread serves, if it is a worker.
+thread_local const Scheduler* t_worker_scheduler = nullptr;
+thread_local std::size_t t_worker_index = 0;
+
 /// Steady-clock time in nanoseconds; never zero, which marks an idle slot.
 [[nodiscard]] std::int64_t now_ns() noexcept {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -106,6 +110,11 @@ bool Scheduler::enqueue_for_worker(std::size_t worker_index, Runnable pid) {
     return true;
 }
 
+bool Scheduler::enqueue_from_current_thread(Runnable pid) {
+    if (t_worker_scheduler == this) return enqueue_for_worker(t_worker_index, std::move(pid));
+    return enqueue(std::move(pid));
+}
+
 std::optional<Scheduler::Runnable> Scheduler::try_dequeue_for_worker(std::size_t worker_index) {
     if (worker_index >= run_queues_.size()) return std::nullopt;
     return try_dequeue_internal(worker_index, true);
@@ -141,6 +150,13 @@ Scheduler::StatsSnapshot Scheduler::stats_snapshot() const {
     snapshot.steals = steals_.load(std::memory_order_relaxed);
     snapshot.stall_handoffs = stall_handoffs_.load(std::memory_order_relaxed);
     snapshot.stalled_threads = stalled_threads_.load(std::memory_order_relaxed);
+    snapshot.global_queue_lock = global_queue_.mutex.stats();
+    for (const auto& queue : run_queues_) {
+        const auto lock_stats = queue.mutex.stats();
+        snapshot.worker_queue_locks.acquisitions += lock_stats.acquisitions;
+        snapshot.worker_queue_locks.contended += lock_stats.contended;
+        snapshot.worker_queue_locks.wait_ns += lock_stats.wait_ns;
+    }
     {
         std::lock_guard lock(global_queue_.mutex);
         snapshot.global_queue_depth =
@@ -208,8 +224,19 @@ void Scheduler::worker_loop(std::size_t worker_index,
                             std::uint64_t owner,
                             std::shared_ptr<std::atomic<bool>> finished) {
     auto& slot = slots_[worker_index];
+    t_worker_scheduler = this;
+    t_worker_index = worker_index;
+    /**
+     * A worker serves its own queue first, and a message wakes its receiver
+     * onto the sender's worker, so a busy worker might never empty its queue.
+     * Every 61st pick looks at the global queue first, so actors queued there
+     * (new ones, ones woken by a timer or from outside the pool) still run.
+     */
+    std::uint32_t picks = 0;
     for (;;) {
-        auto runnable = try_dequeue_internal(worker_index, true);
+        std::optional<Runnable> runnable;
+        if (++picks % 61u == 0u) runnable = try_dequeue_global();
+        if (!runnable.has_value()) runnable = try_dequeue_internal(worker_index, true);
         if (runnable.has_value()) {
             {
                 /// Only the slot's owner gets here: a replaced thread exits below.
@@ -242,6 +269,7 @@ void Scheduler::worker_loop(std::size_t worker_index,
         });
         scheduler_wakeups_.fetch_add(1, std::memory_order_relaxed);
     }
+    t_worker_scheduler = nullptr;
     finished->store(true, std::memory_order_release);
 }
 

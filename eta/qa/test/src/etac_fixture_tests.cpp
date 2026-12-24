@@ -7,13 +7,12 @@
  * files are never recompiled: a VM change that breaks them breaks every .etac
  * already shipped in that format.
  *
- * The loader rejects an .etac made by a different compiler build or with a
- * different number of builtins as stale, and falls back to the source (see
- * EtacLoader::run_etac_file). That policy is not what is tested here, so the
- * test stamps today's compiler id, builtin count and extension hash into a copy
- * of the header first. What it tests is the rest: the format still reads, the
- * opcodes still mean what they meant, and builtins keep their slots (new ones
- * are added at the end).
+ * The loader rejects an .etac made by another compiler build as stale, and
+ * falls back to the source (see EtacLoader::run_etac_file). That policy is not
+ * what is tested here, so the test stamps today's compiler id into a copy of
+ * the header first. What it tests is the rest: the format still reads, the
+ * opcodes still mean what they meant, and every builtin the program uses still
+ * links by name (builtins added since, anywhere in the list, move its slots).
  */
 
 #include <boost/test/unit_test.hpp>
@@ -52,13 +51,6 @@ std::string read_text(const fs::path& path) {
     return text;
 }
 
-template <class T>
-void put_le(std::vector<char>& bytes, std::size_t offset, T value) {
-    for (std::size_t i = 0; i < sizeof(T); ++i) {
-        bytes[offset + i] = static_cast<char>((static_cast<std::uint64_t>(value) >> (8 * i)) & 0xff);
-    }
-}
-
 std::uint16_t get_u16_le(const std::vector<char>& bytes, std::size_t offset) {
     return static_cast<std::uint16_t>(static_cast<unsigned char>(bytes[offset])
                                       | (static_cast<unsigned char>(bytes[offset + 1]) << 8));
@@ -79,14 +71,12 @@ struct TempDir {
 };
 
 /**
- * Header layout of formats 6 to 9: magic (4), version (2), flags (2),
- * source hash (8), builtin count (4), extension hash (8), compiler id (16).
+ * Header layout of format 11: magic (4), version (2), flags (2),
+ * source hash (8), compiler id (16).
  */
 constexpr std::size_t kVersionOffset = 4;
-constexpr std::size_t kBuiltinCountOffset = 16;
-constexpr std::size_t kExtensionHashOffset = 20;
-constexpr std::size_t kCompilerIdOffset = 28;
-constexpr std::size_t kHeaderEnd = 44;
+constexpr std::size_t kCompilerIdOffset = 16;
+constexpr std::size_t kHeaderEnd = 32;
 
 void check_fixture(const std::string& version_dir, std::uint16_t format) {
     const fs::path dir = fs::path(ETA_TEST_FIXTURES_DIR) / "etac" / version_dir;
@@ -99,8 +89,6 @@ void check_fixture(const std::string& version_dir, std::uint16_t format) {
     auto port = std::make_shared<eta::runtime::StringPort>(eta::runtime::StringPort::Mode::Output);
     driver.set_output_port(port);
 
-    put_le(bytes, kBuiltinCountOffset, static_cast<std::uint32_t>(driver.builtin_count()));
-    put_le(bytes, kExtensionHashOffset, driver.extension_env_hash());
     const auto compiler_id = eta::runtime::vm::BytecodeSerializer::default_compiler_id();
     for (std::size_t i = 0; i < compiler_id.size(); ++i) {
         bytes[kCompilerIdOffset + i] = static_cast<char>(compiler_id[i]);
@@ -135,9 +123,9 @@ void check_fixture(const std::string& version_dir, std::uint16_t format) {
 
 BOOST_AUTO_TEST_SUITE(etac_fixture_tests)
 
-/// Written by etac 0.4.7.
-BOOST_AUTO_TEST_CASE(format_9_fixture_loads_and_runs) {
-    check_fixture("v9", 9);
+/// Written by etac 0.4.8.
+BOOST_AUTO_TEST_CASE(format_11_fixture_loads_and_runs) {
+    check_fixture("v11", 11);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

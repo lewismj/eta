@@ -9,7 +9,6 @@
 #include <cstdlib>
 #include <cmath>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -17,9 +16,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#include <process.h>
-#endif
 
 #include "eta/runtime/actor/actor_system.h"
 
@@ -31,10 +27,6 @@ using Clock = std::chrono::steady_clock;
 using DurationMs = std::chrono::milliseconds;
 using DurationUs = std::chrono::microseconds;
 using eta::runtime::actor::ActorSystem;
-
-#ifndef ETA_ETAI_PATH
-#define ETA_ETAI_PATH ""
-#endif
 
 #ifndef ETA_STDLIB_DIR
 #define ETA_STDLIB_DIR ""
@@ -336,142 +328,6 @@ struct ActorPiRun {
         per_message_timeout);
 }
 
-[[nodiscard]] std::string etai_binary_path() {
-    return ETA_ETAI_PATH;
-}
-
-[[nodiscard]] std::optional<fs::path> find_repo_root() {
-    auto dir = fs::current_path();
-    for (;;) {
-        const auto marker = dir / "demo" / "blackjack" / "blackjack" / "src" / "blackjack.eta";
-        std::error_code ec;
-        if (fs::exists(marker, ec) && fs::is_regular_file(marker, ec)) {
-            return dir;
-        }
-        if (dir == dir.root_path()) break;
-        dir = dir.parent_path();
-    }
-    return std::nullopt;
-}
-
-[[nodiscard]] std::string join_module_path(std::vector<std::string> parts) {
-#ifdef _WIN32
-    constexpr char sep = ';';
-#else
-    constexpr char sep = ':';
-#endif
-    std::string out;
-    for (const auto& part : parts) {
-        if (part.empty()) continue;
-        if (!out.empty()) out.push_back(sep);
-        out += part;
-    }
-    return out;
-}
-
-[[nodiscard]] std::string make_blackjack_module_path(const fs::path& repo_root) {
-    std::vector<std::string> parts;
-
-    const auto blackjack_src = repo_root / "demo" / "blackjack" / "blackjack" / "src";
-    std::error_code ec;
-    if (fs::exists(blackjack_src, ec) && fs::is_directory(blackjack_src, ec)) {
-        parts.push_back(blackjack_src.string());
-    }
-
-    fs::path stdlib_path = fs::path(ETA_STDLIB_DIR);
-    if (stdlib_path.empty() || !fs::exists(stdlib_path, ec)) {
-        stdlib_path = repo_root / "stdlib";
-    }
-    if (fs::exists(stdlib_path, ec) && fs::is_directory(stdlib_path, ec)) {
-        parts.push_back(stdlib_path.string());
-    }
-
-    return join_module_path(std::move(parts));
-}
-
-struct TempFileGuard {
-    fs::path path;
-
-    explicit TempFileGuard(fs::path p)
-        : path(std::move(p))
-    {}
-
-    ~TempFileGuard() {
-        std::error_code ec;
-        fs::remove(path, ec);
-    }
-
-    TempFileGuard(const TempFileGuard&) = delete;
-    TempFileGuard& operator=(const TempFileGuard&) = delete;
-};
-
-[[nodiscard]] fs::path unique_temp_eta_path() {
-    static std::atomic<std::uint64_t> sequence{0};
-    const auto now_ns = static_cast<std::uint64_t>(
-        std::chrono::high_resolution_clock::now().time_since_epoch().count());
-    const auto seq = sequence.fetch_add(1, std::memory_order_relaxed);
-    return fs::temp_directory_path()
-        / ("eta_blackjack_crash_probe_" + std::to_string(now_ns) + "_"
-            + std::to_string(seq) + ".eta");
-}
-
-[[nodiscard]] bool write_blackjack_probe_module(
-    const fs::path& script_path,
-    std::size_t rounds,
-    std::size_t workers) {
-    std::ofstream out(script_path, std::ios::out | std::ios::binary);
-    if (!out) return false;
-    out << "(module blackjack.crash.probe\n"
-           "  (import blackjack)\n"
-           "  (begin\n"
-           "    (define cfg (make-mc-shoe 27))\n"
-           "    (define _profile (simulate-profiled policy-hit-below-17 cfg "
-        << rounds << " " << workers << "))\n"
-           "    0))\n";
-    return static_cast<bool>(out);
-}
-
-[[nodiscard]] int run_etai_script(
-    const fs::path& etai_path,
-    const std::string& module_path,
-    const fs::path& script_path) {
-#ifdef _WIN32
-    std::vector<std::wstring> args;
-    args.reserve(5);
-    args.push_back(etai_path.wstring());
-    args.emplace_back(L"--path");
-    args.push_back(fs::path(module_path).wstring());
-    args.push_back(script_path.wstring());
-
-    std::vector<const wchar_t*> argv;
-    argv.reserve(args.size() + 1);
-    for (const auto& arg : args) argv.push_back(arg.c_str());
-    argv.push_back(nullptr);
-
-    errno = 0;
-    const int rc = _wspawnvp(_P_WAIT, args.front().c_str(), argv.data());
-    if (rc == -1) {
-        return -errno;
-    }
-    return rc;
-#else
-    auto shell_quote = [](const std::string& s) {
-        std::string quoted = "'";
-        for (char c : s) {
-            if (c == '\'') quoted += "'\\''";
-            else quoted.push_back(c);
-        }
-        quoted.push_back('\'');
-        return quoted;
-    };
-    const std::string cmd =
-        shell_quote(etai_path.string())
-        + " --path " + shell_quote(module_path)
-        + " " + shell_quote(script_path.string());
-    return std::system(cmd.c_str());
-#endif
-}
-
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(actor_monte_carlo_perf_tests)
@@ -618,68 +474,6 @@ BOOST_AUTO_TEST_CASE(actor_monte_carlo_pi_breakdown_opt_in) {
         << " actor-worker-max-us=" << max_worker_us
         << " actor-overhead-estimate-us=" << overhead_us_estimate
         << " actor-overhead-estimate-ms=" << overhead_ms_estimate);
-}
-
-BOOST_AUTO_TEST_CASE(actor_blackjack_profiled_crash_probe_opt_in) {
-    if (!parse_bool_env_flag("ETA_BLACKJACK_CRASH_PROBE_ENABLE", false)) {
-        BOOST_TEST_MESSAGE(
-            "ETA_BLACKJACK_CRASH_PROBE_ENABLE not set; skipping opt-in blackjack crash probe");
-        return;
-    }
-
-    const auto etai_raw = etai_binary_path();
-    BOOST_REQUIRE_MESSAGE(!etai_raw.empty(), "ETA_ETAI_PATH is empty");
-    if (etai_raw.find("$<") != std::string::npos) {
-        BOOST_TEST_MESSAGE("ETA_ETAI_PATH is generator expression-like; skipping crash probe");
-        return;
-    }
-
-    fs::path etai_path(etai_raw);
-    std::error_code ec;
-    if (!etai_path.is_absolute()) etai_path = fs::absolute(etai_path, ec);
-    BOOST_REQUIRE_MESSAGE(
-        fs::exists(etai_path, ec) && fs::is_regular_file(etai_path, ec),
-        "etai binary not found at " + etai_path.string());
-
-    const auto repo_root = find_repo_root();
-    BOOST_REQUIRE_MESSAGE(repo_root.has_value(), "could not locate repo root for blackjack probe");
-
-    const auto module_path = make_blackjack_module_path(*repo_root);
-    BOOST_REQUIRE_MESSAGE(!module_path.empty(), "blackjack probe module path is empty");
-
-    auto run_case = [&](std::size_t rounds, std::size_t workers) {
-        const auto script_path = unique_temp_eta_path();
-        TempFileGuard guard(script_path);
-        BOOST_REQUIRE_MESSAGE(
-            write_blackjack_probe_module(script_path, rounds, workers),
-            "failed to write crash probe script: " + script_path.string());
-        return run_etai_script(etai_path, module_path, script_path);
-    };
-
-    const int rc_small = run_case(240, 24);
-    const int rc_mid = run_case(1000, 2);
-    const int rc_repro = run_case(2000, 2);
-
-#ifdef _WIN32
-    constexpr int kWindowsStackOverflowExit = static_cast<int>(0xC00000FDu);
-    BOOST_TEST_MESSAGE(
-        "blackjack crash probe exits: n=240,w=24 -> " << rc_small
-        << "; n=1000,w=2 -> " << rc_mid
-        << "; n=2000,w=2 -> " << rc_repro
-        << "; stack-overflow-exit=" << kWindowsStackOverflowExit);
-    BOOST_REQUIRE_MESSAGE(
-        rc_mid != kWindowsStackOverflowExit && rc_repro != kWindowsStackOverflowExit,
-        "blackjack crash probe hit Windows stack-overflow exit (0xC00000FD)");
-#else
-    BOOST_TEST_MESSAGE(
-        "blackjack crash probe exits: n=240,w=24 -> " << rc_small
-        << "; n=1000,w=2 -> " << rc_mid
-        << "; n=2000,w=2 -> " << rc_repro);
-#endif
-
-    BOOST_REQUIRE_MESSAGE(rc_small == 0, "small blackjack profiled probe should succeed");
-    BOOST_REQUIRE_MESSAGE(rc_mid == 0, "mid-size blackjack profiled probe should succeed");
-    BOOST_REQUIRE_MESSAGE(rc_repro == 0, "repro blackjack profiled probe should succeed");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

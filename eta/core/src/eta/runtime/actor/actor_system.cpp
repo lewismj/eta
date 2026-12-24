@@ -162,6 +162,9 @@ ActorSystem::~ActorSystem() {
     shutdown();
     /// A spawn that raced an earlier shutdown may have left a thread here.
     join_finished_threads();
+    /// The destroying thread (usually the main actor's) lets go of its record,
+    /// so a later system at this address does not find it.
+    unbind_current_thread_pid();
 }
 
 std::expected<types::Pid, std::string> ActorSystem::register_current_thread_actor() {
@@ -178,11 +181,13 @@ std::expected<types::Pid, std::string> ActorSystem::register_current_thread_acto
         process->pid = allocate_pid_unsafe();
         process->is_main_thread_actor = true;
         processes_.emplace(process->pid, process);
+        directory_.insert(process);
     }
 
     if (!bind_current_thread_pid(process->pid)) {
         std::lock_guard lock(mutex_);
         processes_.erase(process->pid);
+        directory_.erase(process->pid, process.get());
         return std::unexpected("failed to bind main actor thread");
     }
     return process->pid;
@@ -230,6 +235,7 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(
         pool_managed = scheduler_mode_ == SchedulerMode::Pool;
         process->managed_by_scheduler = pool_managed;
         processes_.emplace(process->pid, process);
+        directory_.insert(process);
 
         /// Before the actor can run: under this lock, nothing can end it yet.
         if (linker) {
@@ -304,6 +310,7 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(
             }
         }
         processes_.erase(process->pid);
+        directory_.erase(process->pid, process.get());
         return std::unexpected("failed to create actor thread");
     }
 
@@ -321,22 +328,28 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(
     return process->pid;
 }
 
+thread_local std::shared_ptr<ActorSystem::ActorProcess> ActorSystem::t_bound_process_{};
+
 bool ActorSystem::bind_current_thread_pid(const types::Pid& pid) {
     std::lock_guard lock(mutex_);
     auto process = lookup_process_unsafe(pid);
     if (!process) return false;
     if (!process->alive.load(std::memory_order_acquire)) return false;
+    bind_process_unsafe(process);
+    return true;
+}
 
+void ActorSystem::bind_process_unsafe(const std::shared_ptr<ActorProcess>& process) {
     g_thread_actor_binding.system = this;
-    g_thread_actor_binding.pid = pid;
+    g_thread_actor_binding.pid = process->pid;
     g_thread_actor_binding.active = true;
     g_thread_actor_binding.reductions_counter = &process->reductions;
     g_thread_actor_binding.yield_reason = &process->last_yield_reason;
+    t_bound_process_ = process;
     process->run_state.store(RunState::Running, std::memory_order_relaxed);
     process->last_yield_reason.store(
         YieldReason::None,
         std::memory_order_relaxed);
-    return true;
 }
 
 void ActorSystem::unbind_current_thread_pid() {
@@ -346,6 +359,33 @@ void ActorSystem::unbind_current_thread_pid() {
     g_thread_actor_binding.active = false;
     g_thread_actor_binding.reductions_counter = nullptr;
     g_thread_actor_binding.yield_reason = nullptr;
+    t_bound_process_.reset();
+}
+
+ActorSystem::ActorProcess* ActorSystem::bound_process(const types::Pid& pid) const noexcept {
+    if (g_thread_actor_binding.system != this || !g_thread_actor_binding.active) return nullptr;
+    if (!(g_thread_actor_binding.pid == pid)) return nullptr;
+    return t_bound_process_.get();
+}
+
+/**
+ * A receive by the bound actor itself that does not wait: the pool's
+ * receive, which suspends instead. It changes no state a sender reads (a
+ * sender wakes only a Waiting actor, and a running one is not Waiting), so
+ * it needs no lock. A receive that may wait marks the actor Waiting under
+ * mutex_, so that a sender's wake-up cannot be missed: that keeps the lock.
+ */
+ActorSystem::ActorProcess* ActorSystem::bound_process_for_non_blocking_receive(
+    const types::Pid& pid,
+    std::optional<std::chrono::milliseconds> timeout) const noexcept {
+    if (!timeout.has_value() || timeout->count() > 0) return nullptr;
+    return bound_process(pid);
+}
+
+void ActorSystem::mark_own_process_after_receive(ActorProcess& process) noexcept {
+    process.run_state.store(
+        process.alive.load(std::memory_order_acquire) ? RunState::Running : RunState::Exited,
+        std::memory_order_relaxed);
 }
 
 std::optional<types::Pid> ActorSystem::current_pid() const {
@@ -370,8 +410,7 @@ bool ActorSystem::send(const types::Pid& pid, BinaryMessage message) {
 bool ActorSystem::current_actor_exited() const {
     const auto pid = current_pid();
     if (!pid.has_value()) return false;
-    std::lock_guard lock(mutex_);
-    auto process = lookup_process_unsafe(*pid);
+    const auto* process = bound_process(*pid);
     return process && !process->alive.load(std::memory_order_acquire);
 }
 
@@ -380,6 +419,9 @@ ActorSystem::SendStatus ActorSystem::send_checked(const types::Pid& pid, BinaryM
     if (current_actor_exited()) return SendStatus::Delivered;
 
     if (pid.node_id == local_node_id_) {
+        /// The common case, on the pool: no mutex_ at all.
+        if (auto fast = try_send_local_fast(pid, message); fast.has_value()) return *fast;
+
         std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
         std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
         std::vector<RemoteMonitorSubscription> remote_demonitors;
@@ -850,8 +892,8 @@ void ActorSystem::complete_actor(const types::Pid& pid, ExitReason reason) {
 bool ActorSystem::current_actor_is_scheduled() const {
     const auto pid = current_pid();
     if (!pid.has_value()) return false;
-    std::lock_guard lock(mutex_);
-    auto process = lookup_process_unsafe(*pid);
+    /// Set at spawn, before the actor is published, and never changed.
+    const auto* process = bound_process(*pid);
     return process && process->managed_by_scheduler;
 }
 
@@ -859,12 +901,16 @@ void ActorSystem::prepare_receive_suspend(
     const types::Pid& pid,
     std::size_t seen_mailbox_size,
     std::optional<std::chrono::steady_clock::time_point> deadline) {
-    {
-        std::lock_guard lock(mutex_);
-        auto process = lookup_process_unsafe(pid);
-        if (!process) return;
+    /// Read only by this actor's own dispatch, on this thread, when its slice ends.
+    if (auto* process = bound_process(pid)) {
         process->receive_seen_size.store(seen_mailbox_size, std::memory_order_release);
         process->receive_suspended.store(true, std::memory_order_release);
+    } else {
+        std::lock_guard lock(mutex_);
+        auto found = lookup_process_unsafe(pid);
+        if (!found) return;
+        found->receive_seen_size.store(seen_mailbox_size, std::memory_order_release);
+        found->receive_suspended.store(true, std::memory_order_release);
     }
     if (!deadline.has_value()) return;
 
@@ -909,6 +955,12 @@ void ActorSystem::receive_timer_loop() {
 std::optional<ActorSystem::Message> ActorSystem::receive(
     const types::Pid& pid,
     std::optional<std::chrono::milliseconds> timeout) {
+    if (auto* own = bound_process_for_non_blocking_receive(pid, timeout)) {
+        auto message = own->mailbox->pop(timeout);
+        mark_own_process_after_receive(*own);
+        return message;
+    }
+
     std::shared_ptr<Mailbox> mailbox;
     std::shared_ptr<ActorProcess> process;
     {
@@ -940,6 +992,12 @@ ActorSystem::receive_matching(
     const types::Pid& pid,
     std::optional<std::chrono::milliseconds> timeout,
     const MessageMatcher& matcher) {
+    if (auto* own = bound_process_for_non_blocking_receive(pid, timeout)) {
+        auto matched = own->mailbox->pop_matching(timeout, matcher);
+        mark_own_process_after_receive(*own);
+        return matched;
+    }
+
     std::shared_ptr<Mailbox> mailbox;
     std::shared_ptr<ActorProcess> process;
     {
@@ -968,6 +1026,7 @@ ActorSystem::receive_matching(
 }
 
 std::optional<std::size_t> ActorSystem::mailbox_size(const types::Pid& pid) const {
+    if (const auto* own = bound_process(pid)) return own->mailbox->size();
     std::shared_ptr<Mailbox> mailbox;
     {
         std::lock_guard lock(mutex_);
@@ -1067,6 +1126,7 @@ void ActorSystem::set_scheduler_mode(SchedulerMode mode) {
     }
 
     scheduler_mode_ = mode;
+    published_scheduler_mode_.store(mode, std::memory_order_release);
 
     if (mode == SchedulerMode::ThreadPerActor) return;
 
@@ -1104,14 +1164,14 @@ void ActorSystem::set_scheduler_mode(SchedulerMode mode) {
 }
 
 ActorSystem::SchedulerMode ActorSystem::scheduler_mode() const {
-    std::lock_guard lock(mutex_);
-    return scheduler_mode_;
+    return published_scheduler_mode_.load(std::memory_order_acquire);
 }
 
 ActorSystem::SchedulerStats ActorSystem::scheduler_stats() const {
     std::lock_guard lock(mutex_);
     SchedulerStats stats;
     stats.mode = scheduler_mode_;
+    stats.system_lock = mutex_.stats();
     if (!scheduler_) return stats;
 
     const auto snapshot = scheduler_->stats_snapshot();
@@ -1123,13 +1183,16 @@ ActorSystem::SchedulerStats ActorSystem::scheduler_stats() const {
     stats.global_queue_depth = snapshot.global_queue_depth;
     stats.stall_handoffs = snapshot.stall_handoffs;
     stats.stalled_threads = snapshot.stalled_threads;
+    stats.global_queue_lock = snapshot.global_queue_lock;
+    stats.worker_queue_locks = snapshot.worker_queue_locks;
     return stats;
 }
 
 void ActorSystem::notify_external_runnable(const types::Pid& pid) {
-    std::lock_guard lock(mutex_);
-    auto process = lookup_process_unsafe(pid);
+    /// Timers wake actors often: found through the directory, under the actor's state lock.
+    auto process = directory_.find(pid);
     if (!process) return;
+    std::lock_guard state(process->state_mutex);
     if (!process->alive.load(std::memory_order_acquire)) return;
     if (scheduler_mode_ == SchedulerMode::Pool && !process->managed_by_scheduler) return;
 
@@ -1231,11 +1294,11 @@ std::vector<std::string> ActorSystem::registered_names() const {
 }
 
 void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t worker_index) {
-    std::shared_ptr<ActorProcess> process;
+    /// Found and started without mutex_: the actor's own state lock is enough.
+    auto process = directory_.find(pid);
+    if (!process) return;
     {
-        std::lock_guard lock(mutex_);
-        process = lookup_process_unsafe(pid);
-        if (!process) return;
+        std::lock_guard state(process->state_mutex);
         process->run_queue_enqueued.store(false, std::memory_order_relaxed);
         if (!process->managed_by_scheduler) return;
         if (!process->alive.load(std::memory_order_acquire)) {
@@ -1246,37 +1309,42 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
             return;
         }
         process->in_dispatch.store(true, std::memory_order_release);
+        bind_process_unsafe(process);
     }
 
     ExitReason reason;
     reason.kind = ExitReason::Kind::Normal;
 
-    if (!bind_current_thread_pid(pid)) {
-        reason.kind = ExitReason::Kind::Error;
-    } else {
-        try {
-            process->entry(pid);
-        } catch (...) {
-            reason = error_reason_for(pid, describe_current_exception());
-        }
+    try {
+        process->entry(pid);
+    } catch (...) {
+        reason = error_reason_for(pid, describe_current_exception());
     }
 
+    /**
+     * The actor's state lock ends the slice: it clears in_dispatch and, for
+     * an actor that yielded, queues it again or marks it Waiting. A sender
+     * wakes the actor under the same lock, so a message sent meanwhile is
+     * seen here or wakes the actor, never neither. An exit decides under it
+     * too whether the slice or the exit retires the actor.
+     */
     YieldReason yield_reason = YieldReason::None;
     bool alive = false;
     std::vector<RetiredActor> retired;
     {
-        std::lock_guard lock(mutex_);
-        auto refreshed = lookup_process_unsafe(pid);
-        if (refreshed) {
-            refreshed->in_dispatch.store(false, std::memory_order_release);
-            alive = refreshed->alive.load(std::memory_order_acquire);
-            yield_reason = refreshed->last_yield_reason.load(std::memory_order_relaxed);
-            /// Killed while its slice ran: the kill left the entry and the record to us.
-            if (!alive) {
-                retire_actor_unsafe(*refreshed, retired);
-                forget_actor_unsafe(refreshed);
-            }
+        std::lock_guard state(process->state_mutex);
+        process->in_dispatch.store(false, std::memory_order_release);
+        alive = process->alive.load(std::memory_order_acquire);
+        yield_reason = process->last_yield_reason.load(std::memory_order_relaxed);
+        if (alive && reason.kind != ExitReason::Kind::Error) {
+            requeue_after_yield_unsafe(process, yield_reason);
         }
+    }
+    if (!alive) {
+        /// Killed while its slice ran: the kill left the entry and the record to us.
+        std::lock_guard lock(mutex_);
+        retire_actor_unsafe(*process, retired);
+        forget_actor_unsafe(process);
     }
 
     unbind_current_thread_pid();
@@ -1289,41 +1357,8 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
     }
     if (!alive) return;
 
-    if (yield_reason == YieldReason::BudgetExhausted) {
-        std::lock_guard lock(mutex_);
-        auto refreshed = lookup_process_unsafe(pid);
-        if (!refreshed) return;
-        if (!refreshed->alive.load(std::memory_order_acquire)) return;
-        refreshed->run_state.store(RunState::Runnable, std::memory_order_relaxed);
-        enqueue_runnable_unsafe(refreshed);
-        return;
-    }
-
-    if (yield_reason == YieldReason::BlockedOnReceive) {
-        std::lock_guard lock(mutex_);
-        auto refreshed = lookup_process_unsafe(pid);
-        if (!refreshed) return;
-        if (!refreshed->alive.load(std::memory_order_acquire)) return;
-        /**
-         * A receive that suspended has already looked at the first
-         * `seen` messages and wanted none of them: only a newer one (or
-         * its deadline's timer) makes it worth running again.
-         */
-        const bool receive_suspended =
-            refreshed->receive_suspended.exchange(false, std::memory_order_acq_rel);
-        const std::size_t seen = receive_suspended
-            ? refreshed->receive_seen_size.load(std::memory_order_acquire)
-            : 0;
-        if (refreshed->run_state.load(std::memory_order_relaxed) == RunState::Runnable) {
-            enqueue_runnable_unsafe(refreshed);
-            return;
-        }
-        if (refreshed->mailbox->size() > seen) {
-            refreshed->run_state.store(RunState::Runnable, std::memory_order_relaxed);
-            enqueue_runnable_unsafe(refreshed);
-        } else {
-            refreshed->run_state.store(RunState::Waiting, std::memory_order_relaxed);
-        }
+    if (yield_reason == YieldReason::BudgetExhausted
+        || yield_reason == YieldReason::BlockedOnReceive) {
         return;
     }
 
@@ -1335,6 +1370,44 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
     }
 
     complete_actor(pid, reason);
+}
+
+void ActorSystem::requeue_after_yield_unsafe(
+    const std::shared_ptr<ActorProcess>& process,
+    YieldReason yield_reason) {
+    if (yield_reason == YieldReason::BudgetExhausted) {
+        /**
+         * Out of budget: to the back of the global queue, as before, so busy
+         * actors take turns with everything else. On its own worker's queue
+         * it would come round again before anything queued globally (new
+         * actors, timer wake-ups), which waits for every 61st pick.
+         */
+        process->run_state.store(RunState::Runnable, std::memory_order_relaxed);
+        enqueue_runnable_unsafe(process, std::nullopt, /*to_global_queue=*/true);
+        return;
+    }
+    if (yield_reason != YieldReason::BlockedOnReceive) return;
+
+    /**
+     * A receive that suspended has already looked at the first `seen`
+     * messages and wanted none of them: only a newer one (or its
+     * deadline's timer) makes it worth running again.
+     */
+    const bool receive_suspended =
+        process->receive_suspended.exchange(false, std::memory_order_acq_rel);
+    const std::size_t seen = receive_suspended
+        ? process->receive_seen_size.load(std::memory_order_acquire)
+        : 0;
+    if (process->run_state.load(std::memory_order_relaxed) == RunState::Runnable) {
+        enqueue_runnable_unsafe(process);
+        return;
+    }
+    if (process->mailbox->size() > seen) {
+        process->run_state.store(RunState::Runnable, std::memory_order_relaxed);
+        enqueue_runnable_unsafe(process);
+    } else {
+        process->run_state.store(RunState::Waiting, std::memory_order_relaxed);
+    }
 }
 
 void ActorSystem::dispatch_shadow_runnable(const types::Pid& pid) {
@@ -1353,6 +1426,7 @@ void ActorSystem::mark_process_waiting_if_blocking_receive_unsafe(
     const bool potentially_blocking_receive =
         !timeout.has_value() || timeout->count() > 0;
     if (!potentially_blocking_receive) return;
+    std::lock_guard state(process->state_mutex);
     if (process->mailbox->size() > 0) return;
     process->run_state.store(RunState::Waiting, std::memory_order_relaxed);
 }
@@ -1371,6 +1445,18 @@ void ActorSystem::mark_process_exited_unsafe(const std::shared_ptr<ActorProcess>
 void ActorSystem::mark_process_runnable_from_message_unsafe(
     const std::shared_ptr<ActorProcess>& process) {
     if (!process) return;
+    std::lock_guard state(process->state_mutex);
+    mark_process_runnable_from_message_locked(process);
+}
+
+/**
+ * Wake a Waiting actor for a message just queued. With the actor's dispatch
+ * ending under the same state lock (requeue_after_yield_unsafe), a message
+ * is either seen there, in the mailbox, or finds the actor Waiting here.
+ */
+void ActorSystem::mark_process_runnable_from_message_locked(
+    const std::shared_ptr<ActorProcess>& process) {
+    if (!process) return;
     if (!process->alive.load(std::memory_order_acquire)) return;
 
     const auto previous = process->run_state.load(std::memory_order_relaxed);
@@ -1386,7 +1472,8 @@ void ActorSystem::mark_process_runnable_from_message_unsafe(
 
 void ActorSystem::enqueue_runnable_unsafe(
     const std::shared_ptr<ActorProcess>& process,
-    std::optional<std::size_t> preferred_worker_index) {
+    std::optional<std::size_t> preferred_worker_index,
+    bool to_global_queue) {
     if (!process) return;
     if (scheduler_mode_ != SchedulerMode::Pool && scheduler_mode_ != SchedulerMode::PoolShadow) {
         return;
@@ -1399,6 +1486,9 @@ void ActorSystem::enqueue_runnable_unsafe(
     bool queued = false;
     if (scheduler_mode_ == SchedulerMode::Pool && preferred_worker_index.has_value()) {
         queued = scheduler_->enqueue_for_worker(*preferred_worker_index, process->pid);
+    } else if (scheduler_mode_ == SchedulerMode::Pool && !to_global_queue) {
+        /// Woken from a worker: onto that worker's own queue (others steal it if idle).
+        queued = scheduler_->enqueue_from_current_thread(process->pid);
     } else {
         queued = scheduler_->enqueue(process->pid);
     }
@@ -1460,10 +1550,13 @@ void ActorSystem::shutdown() {
         registry_by_name_.clear();
         registry_by_pid_.clear();
         for (const auto& [_, process] : processes_) {
-            process->alive.store(false, std::memory_order_release);
-            process->run_state.store(RunState::Exited, std::memory_order_relaxed);
-            process->run_queue_enqueued.store(false, std::memory_order_relaxed);
-            process->in_dispatch.store(false, std::memory_order_relaxed);
+            {
+                std::lock_guard state(process->state_mutex);
+                process->alive.store(false, std::memory_order_release);
+                process->run_state.store(RunState::Exited, std::memory_order_relaxed);
+                process->run_queue_enqueued.store(false, std::memory_order_relaxed);
+                process->in_dispatch.store(false, std::memory_order_relaxed);
+            }
             process->links.clear();
             process->monitors.clear();
             process->registered_name.clear();
@@ -1490,10 +1583,47 @@ void ActorSystem::shutdown() {
     {
         std::lock_guard lock(mutex_);
         processes_.clear();
+        directory_.clear();
     }
     join_finished_threads();
 
     unbind_current_thread_pid();
+}
+
+ActorSystem::ProcessDirectory::Shard& ActorSystem::ProcessDirectory::shard_for(
+    const types::Pid& pid) const noexcept {
+    /// Actor ids are handed out in order, so they spread evenly over the shards.
+    return shards_[static_cast<std::size_t>(pid.actor_id % kShards)];
+}
+
+std::shared_ptr<ActorSystem::ActorProcess> ActorSystem::ProcessDirectory::find(
+    const types::Pid& pid) const {
+    auto& shard = shard_for(pid);
+    std::lock_guard lock(shard.mutex);
+    auto it = shard.entries.find(pid);
+    return it == shard.entries.end() ? nullptr : it->second;
+}
+
+void ActorSystem::ProcessDirectory::insert(const std::shared_ptr<ActorProcess>& process) {
+    auto& shard = shard_for(process->pid);
+    std::lock_guard lock(shard.mutex);
+    shard.entries.insert_or_assign(process->pid, process);
+}
+
+void ActorSystem::ProcessDirectory::erase(const types::Pid& pid, const ActorProcess* expected) {
+    auto& shard = shard_for(pid);
+    std::lock_guard lock(shard.mutex);
+    auto it = shard.entries.find(pid);
+    if (it == shard.entries.end()) return;
+    if (expected && it->second.get() != expected) return;
+    shard.entries.erase(it);
+}
+
+void ActorSystem::ProcessDirectory::clear() {
+    for (auto& shard : shards_) {
+        std::lock_guard lock(shard.mutex);
+        shard.entries.clear();
+    }
 }
 
 std::size_t ActorSystem::PidHasher::operator()(const types::Pid& pid) const noexcept {
@@ -1524,8 +1654,16 @@ bool ActorSystem::enqueue_message_unsafe(
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox) {
     auto process = lookup_process_unsafe(pid);
     if (!process) return false;
+    std::lock_guard state(process->state_mutex);
     if (!process->alive.load(std::memory_order_acquire)) return false;
-    /// Counted now, under the lock, so a limit holds even before the push.
+    return enqueue_message_locked(process, std::move(message), outbox);
+}
+
+bool ActorSystem::enqueue_message_locked(
+    const std::shared_ptr<ActorProcess>& process,
+    Message message,
+    std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox) {
+    /// Counted now, under the state lock, so a limit holds even before the push.
     const bool payload = message.kind == Message::Kind::Payload;
     if (payload) process->mailbox->reserve_payload();
     if (scheduler_mode_ == SchedulerMode::Pool) {
@@ -1534,20 +1672,45 @@ bool ActorSystem::enqueue_message_unsafe(
             if (payload) process->mailbox->release_payload();
             return false;
         }
-        mark_process_runnable_from_message_unsafe(process);
+        mark_process_runnable_from_message_locked(process);
         return true;
     }
 
-    mark_process_runnable_from_message_unsafe(process);
+    mark_process_runnable_from_message_locked(process);
     outbox.emplace_back(process->mailbox, std::move(message));
     return true;
 }
 
-ActorSystem::Admission ActorSystem::admit_payload_unsafe(const types::Pid& pid) const {
-    auto process = lookup_process_unsafe(pid);
-    if (!process || process->mailbox_limit == 0) return Admission::Admit;
-    if (process->mailbox->payload_count() < process->mailbox_limit) return Admission::Admit;
-    return process->on_full == MailboxFullAction::Stop ? Admission::Stop : Admission::Refuse;
+ActorSystem::Admission ActorSystem::admit_payload_locked(const ActorProcess& process) {
+    if (process.mailbox_limit == 0) return Admission::Admit;
+    if (process.mailbox->payload_count() < process.mailbox_limit) return Admission::Admit;
+    return process.on_full == MailboxFullAction::Stop ? Admission::Stop : Admission::Refuse;
+}
+
+std::optional<ActorSystem::SendStatus> ActorSystem::try_send_local_fast(
+    const types::Pid& pid,
+    BinaryMessage& message) {
+    if (published_scheduler_mode_.load(std::memory_order_acquire) != SchedulerMode::Pool) {
+        return std::nullopt;
+    }
+    auto process = directory_.find(pid);
+    if (!process) return SendStatus::NoSuchPid;
+
+    std::lock_guard state(process->state_mutex);
+    if (!process->alive.load(std::memory_order_acquire)) return SendStatus::DeadPid;
+    switch (admit_payload_locked(*process)) {
+        case Admission::Admit:
+            break;
+        case Admission::Refuse:
+            return SendStatus::MailboxFull;
+        case Admission::Stop:
+            return std::nullopt;  // ending the actor needs mutex_
+    }
+    /// On the pool nothing goes to the outbox: the message is pushed here.
+    std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> unused_outbox;
+    return enqueue_message_locked(process, Message::make_payload(std::move(message)), unused_outbox)
+        ? SendStatus::Delivered
+        : SendStatus::DeadPid;
 }
 
 ActorSystem::SendStatus ActorSystem::deliver_payload_unsafe(
@@ -1557,11 +1720,23 @@ ActorSystem::SendStatus ActorSystem::deliver_payload_unsafe(
     std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
     std::vector<RemoteMonitorSubscription>& remote_demonitors,
     std::vector<RetiredActor>& retired) {
-    switch (admit_payload_unsafe(pid)) {
-        case Admission::Admit:
-            return enqueue_message_unsafe(pid, Message::make_payload(std::move(message)), outbox)
+    auto process = lookup_process_unsafe(pid);
+    if (!process) return SendStatus::DeadPid;
+    Admission admission = Admission::Admit;
+    {
+        /// Admitted and counted under one hold of the state lock, so senders on
+        /// the fast path (which do not take mutex_) cannot overshoot the limit.
+        std::lock_guard state(process->state_mutex);
+        if (!process->alive.load(std::memory_order_acquire)) return SendStatus::DeadPid;
+        admission = admit_payload_locked(*process);
+        if (admission == Admission::Admit) {
+            return enqueue_message_locked(process, Message::make_payload(std::move(message)), outbox)
                 ? SendStatus::Delivered
                 : SendStatus::DeadPid;
+        }
+    }
+    switch (admission) {
+        case Admission::Admit:
         case Admission::Refuse:
             return SendStatus::MailboxFull;
         case Admission::Stop: {
@@ -1587,6 +1762,8 @@ bool ActorSystem::set_mailbox_limit(
     std::lock_guard lock(mutex_);
     auto process = lookup_process_unsafe(pid);
     if (!process) return false;
+    /// Under the state lock: senders on the fast path read the limit under it.
+    std::lock_guard state(process->state_mutex);
     if (!process->alive.load(std::memory_order_acquire)) return false;
     process->mailbox_limit = limit;
     process->on_full = on_full;
@@ -1830,11 +2007,6 @@ void ActorSystem::terminate_actor_chain_unsafe(
 
         auto process = lookup_process_unsafe(pid);
         if (!process) continue;
-        if (!process->alive.load(std::memory_order_acquire)) continue;
-
-        process->alive.store(false, std::memory_order_release);
-        process->run_state.store(RunState::Exited, std::memory_order_relaxed);
-        process->mailbox->close();
 
         /**
          * A pool actor between slices will not run again, so its runtime and
@@ -1842,9 +2014,21 @@ void ActorSystem::terminate_actor_chain_unsafe(
          * killing itself) is still using them: dispatch_pool_runnable retires
          * it when the slice returns. An actor with its own thread is retired
          * there. `process` keeps the record alive for the rest of this pass.
+         * Whether it is in a slice is read under its state lock, the lock
+         * under which the slice starts and ends.
          */
-        if (process->managed_by_scheduler
-            && !process->in_dispatch.load(std::memory_order_acquire)) {
+        bool retire_now = false;
+        {
+            std::lock_guard state(process->state_mutex);
+            if (!process->alive.load(std::memory_order_acquire)) continue;
+            process->alive.store(false, std::memory_order_release);
+            process->run_state.store(RunState::Exited, std::memory_order_relaxed);
+            retire_now = process->managed_by_scheduler
+                && !process->in_dispatch.load(std::memory_order_acquire);
+        }
+        process->mailbox->close();
+
+        if (retire_now) {
             retire_actor_unsafe(*process, retired);
             forget_actor_unsafe(process);
         }
@@ -2020,6 +2204,7 @@ void ActorSystem::report_crash(const types::Pid& pid, const ExitReason& reason) 
 void ActorSystem::forget_actor_unsafe(const std::shared_ptr<ActorProcess>& process) {
     auto it = processes_.find(process->pid);
     if (it != processes_.end() && it->second == process) processes_.erase(it);
+    directory_.erase(process->pid, process.get());
     if (process->worker.joinable()) {
         finished_threads_.push_back(std::move(process->worker));
     } else {

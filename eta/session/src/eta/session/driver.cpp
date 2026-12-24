@@ -601,8 +601,8 @@ std::size_t Driver::builtin_count() const noexcept {
     return primitive_installer_.builtin_count();
 }
 
-std::uint64_t Driver::extension_env_hash() const noexcept {
-    return extensions_.fingerprint();
+const runtime::BuiltinEnvironment& Driver::builtin_environment() const noexcept {
+    return builtins_;
 }
 
 const runtime::ExtensionEnvironment& Driver::extension_environment() const noexcept {
@@ -1163,7 +1163,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
         std::istringstream bytecode_stream(
             std::string(state->funcs_bytes.begin(), state->funcs_bytes.end()),
             std::ios::binary);
-        auto etac_payload = serializer.deserialize(bytecode_stream, /*expected_builtins=*/0);
+        auto etac_payload = serializer.deserialize(bytecode_stream);
         if (!etac_payload) {
             fail("actor could not start: bytecode deserialize failed");
             return;

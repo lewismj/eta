@@ -109,9 +109,31 @@ bool EtacLoader::run_etac_file(const fs::path& path) {
         return false;
     }
 
+    /// A .etac this program cannot use; the source beside it may still run.
+    const auto fall_back_to_source = [&](const std::string& reason) -> bool {
+        const std::string message = "stale .etac detected: " + reason;
+        auto sibling_source = path;
+        sibling_source.replace_extension(".eta");
+        if (std::error_code ec; fs::is_regular_file(sibling_source, ec) && !ec) {
+            const bool fallback_ok = host_.run_source_file(sibling_source);
+            host_.diagnostics().emit_warning(
+                diagnostic::DiagnosticCode::ModuleNotFound, {},
+                message + "; falling back to source: " + sibling_source.string());
+            return fallback_ok;
+        }
+        host_.diagnostics().emit_error(
+            diagnostic::DiagnosticCode::ModuleNotFound, {},
+            message + "; no sibling source found for fallback");
+        return false;
+    };
+
     runtime::vm::BytecodeSerializer serializer(host_.heap(), host_.intern_table());
-    auto etac_res = serializer.deserialize(in, /*expected_builtins=*/0);
+    auto etac_res = serializer.deserialize(in);
     if (!etac_res) {
+        /// Another format (an older etac's) is not read, but its source still runs.
+        if (etac_res.error() == runtime::vm::SerializerError::VersionMismatch) {
+            return fall_back_to_source(runtime::vm::to_string(etac_res.error()));
+        }
         host_.diagnostics().emit_error(
             diagnostic::DiagnosticCode::ModuleNotFound, {},
             "failed to load .etac: " + std::string(runtime::vm::to_string(etac_res.error())));
@@ -128,8 +150,6 @@ bool EtacLoader::run_etac_file(const fs::path& path) {
 
     runtime::vm::FreshnessContext freshness;
     freshness.expected_compiler_id = runtime::vm::BytecodeSerializer::default_compiler_id();
-    freshness.expected_builtin_count = static_cast<uint32_t>(host_.builtin_count());
-    freshness.expected_extension_env_hash = host_.extension_env_hash();
 
     auto sibling_source = path;
     sibling_source.replace_extension(".eta");
@@ -147,66 +167,72 @@ bool EtacLoader::run_etac_file(const fs::path& path) {
 
     const auto freshness_result =
         runtime::vm::BytecodeSerializer::check_freshness(etac, freshness);
-
-    /**
-     * v8+ artifacts name the extension primitives each module uses; this
-     * program must have registered each one (its packages are installed or
-     * locked), with the same arity.
-     */
-    std::string missing_extensions;
-    for (const auto& mod : etac.modules) {
-        if (compilation_.has_module(mod.name)) continue;
-        for (const auto& binding : mod.extension_bindings) {
-            if (extension_runtime_slot(binding.name, binding.arity, binding.has_rest).has_value()) {
-                continue;
-            }
-            if (!missing_extensions.empty()) missing_extensions += ", ";
-            missing_extensions += binding.name;
-        }
+    if (!freshness_result.fresh()) {
+        std::string reason(runtime::vm::to_string(freshness_result.status));
+        if (!freshness_result.detail.empty()) reason += " (" + freshness_result.detail + ")";
+        return fall_back_to_source(reason);
     }
 
-    if (!freshness_result.fresh() || !missing_extensions.empty()) {
-        std::string message;
-        if (!freshness_result.fresh()) {
-            message = "stale .etac detected: "
-                + std::string(runtime::vm::to_string(freshness_result.status));
-            if (!freshness_result.detail.empty()) {
-                message += " (" + freshness_result.detail + ")";
-            }
-        } else {
-            message = "stale .etac detected: it uses native primitives this program does not have ("
-                + missing_extensions + "); is the package that provides them a dependency?";
+    /**
+     * Each module names the primitives it uses; this program must have each
+     * one (a native package's is installed or locked), with the same arity.
+     */
+    std::string missing_primitives;
+    for (const auto& mod : etac.modules) {
+        if (compilation_.has_module(mod.name)) continue;
+        for (const auto& binding : mod.primitive_bindings) {
+            const auto runtime_slot = primitive_runtime_slot(
+                binding.kind == runtime::vm::ModuleEntry::PrimitiveKind::Extension,
+                binding.name, binding.arity, binding.has_rest);
+            if (runtime_slot.has_value()) continue;
+            if (!missing_primitives.empty()) missing_primitives += ", ";
+            missing_primitives += binding.name;
         }
-
-        std::error_code ec;
-        if (fs::is_regular_file(sibling_source, ec) && !ec) {
-            const bool fallback_ok = host_.run_source_file(sibling_source);
-            host_.diagnostics().emit_warning(
-                diagnostic::DiagnosticCode::ModuleNotFound, {},
-                message + "; falling back to source: " + sibling_source.string());
-            return fallback_ok;
-        }
-
-        host_.diagnostics().emit_error(
-            diagnostic::DiagnosticCode::ModuleNotFound, {},
-            message + "; no sibling source found for fallback");
-        return false;
+    }
+    if (!missing_primitives.empty()) {
+        return fall_back_to_source(
+            "it uses primitives this program does not have (" + missing_primitives
+            + "); is the package that provides them a dependency?");
     }
 
     return execute_deserialized_etac(etac, path);
 }
 
-std::optional<std::uint32_t> EtacLoader::extension_runtime_slot(
-    const std::string_view name, const std::uint32_t arity, const bool has_rest) const {
-    const auto& specs = host_.extension_environment().specs();
-    for (std::size_t i = 0; i < specs.size(); ++i) {
-        if (specs[i].name != name) continue;
-        if (specs[i].arity != arity || specs[i].has_rest != has_rest) {
+std::optional<std::uint32_t> EtacLoader::primitive_runtime_slot(
+    const bool extension, const std::string_view name, const std::uint32_t arity,
+    const bool has_rest) const {
+    const auto same_signature = [&](const auto& spec) {
+        return spec.arity == arity && spec.has_rest == has_rest;
+    };
+
+    if (extension) {
+        const auto& extensions = host_.extension_environment();
+        const auto index = extensions.lookup(name);
+        if (!index || !same_signature(extensions.specs()[*index])) return std::nullopt;
+        return static_cast<std::uint32_t>(host_.builtin_count() + *index);
+    }
+
+    const auto& specs = host_.builtin_environment().specs();
+    const auto find_builtin = [&]() -> std::optional<std::uint32_t> {
+        const auto it = builtin_slot_index_.find(std::string(name));
+        if (it == builtin_slot_index_.end() || it->second >= specs.size()
+            || specs[it->second].name != name) {
             return std::nullopt;
         }
-        return static_cast<std::uint32_t>(host_.builtin_count() + i);
+        return it->second;
+    };
+    auto slot = find_builtin();
+    if (!slot) {
+        /// Built on first use, and again whenever a name is not where the index says.
+        builtin_slot_index_.clear();
+        builtin_slot_index_.reserve(specs.size());
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            builtin_slot_index_.try_emplace(specs[i].name, static_cast<std::uint32_t>(i));
+        }
+        slot = find_builtin();
     }
-    return std::nullopt;
+    if (!slot || !same_signature(specs[*slot])) return std::nullopt;
+    return slot;
 }
 
 void EtacLoader::relocate_function_global_slots(
@@ -214,10 +240,7 @@ void EtacLoader::relocate_function_global_slots(
     const std::unordered_map<uint32_t, uint32_t>& slot_map) {
     if (slot_map.empty()) return;
     for (auto& instr : func.code) {
-        if (instr.opcode != runtime::vm::OpCode::LoadGlobal
-            && instr.opcode != runtime::vm::OpCode::StoreGlobal) {
-            continue;
-        }
+        if (!runtime::vm::carries_global_slot(instr.opcode)) continue;
         auto it = slot_map.find(instr.arg);
         if (it != slot_map.end()) {
             instr.arg = it->second;
@@ -275,109 +298,6 @@ bool EtacLoader::execute_deserialized_etac(runtime::vm::EtacFile& etac,
         if (!host_.run_module_file(*imp_path)) return false;
     }
 
-    if (etac.format_version < runtime::vm::BytecodeSerializer::FORMAT_VERSION_V5) {
-        /**
-         * Legacy path for v3/v4 artifacts that do not carry relocation
-         * metadata. Keep existing behavior for backward compatibility.
-         */
-        uint32_t base_idx = static_cast<uint32_t>(host_.registry().size());
-        for (const auto& func : etac.registry.all()) {
-            runtime::vm::BytecodeFunction copy = func;
-            copy.rebase_func_indices(static_cast<int32_t>(base_idx));
-            host_.registry().add(std::move(copy));
-        }
-        if (auto rejected = verify_loaded_functions(base_idx)) {
-            return fall_back_after_rejection(*rejected, artifact_path);
-        }
-
-        uint32_t accounted_globals = static_cast<uint32_t>(host_.vm().globals().size());
-        for (const auto& mod : etac.modules) {
-            compilation_.record_compiled_link_exports_from_compiled_module(
-                mod,
-                artifact_path);
-
-            if (compilation_.has_module(mod.name)) {
-                if (mod.total_globals > accounted_globals) {
-                    accounted_globals = mod.total_globals;
-                }
-                continue;
-            }
-
-            if (mod.total_globals > accounted_globals) {
-                const auto reserve_slots = mod.total_globals - accounted_globals;
-                std::string reserve_module_name;
-                if (!compilation_.append_etac_global_reservation(
-                        compilation_host_,
-                        reserve_slots,
-                        &reserve_module_name)) {
-                    return false;
-                }
-                compilation_.add_etac_module_reservation(
-                    mod.name,
-                    std::move(reserve_module_name));
-                accounted_globals = mod.total_globals;
-            }
-
-            auto& globals = host_.vm().globals();
-            if (globals.size() < mod.total_globals) {
-                globals.resize(mod.total_globals, runtime::nanbox::Nil);
-            }
-
-            if (!host_.primitive_installer().installed()) {
-                auto install_res = host_.primitive_installer().install_into(
-                    globals,
-                    mod.total_globals);
-                if (!install_res) {
-                    host_.emit_runtime_error(install_res.error());
-                    return false;
-                }
-                host_.primitive_installer().record_names(compilation_.mutable_global_names());
-            }
-
-            uint32_t func_idx = base_idx + mod.init_func_index;
-            const auto* init_func = host_.registry().get(func_idx);
-            if (!init_func) {
-                host_.diagnostics().emit_error(
-                    diagnostic::DiagnosticCode::ModuleNotFound, {},
-                    "missing init function for module: " + mod.name);
-                return false;
-            }
-
-            auto exec_res = host_.vm().execute(*init_func);
-            if (!exec_res) {
-                host_.emit_runtime_error(exec_res.error());
-                return false;
-            }
-
-            compilation_.mark_module_executed(mod.name);
-            std::unordered_map<std::string, uint32_t> legacy_export_slots;
-            legacy_export_slots.reserve(mod.export_bindings.size());
-            for (const auto& ex : mod.export_bindings) {
-                legacy_export_slots[ex.name] = ex.slot;
-            }
-            compilation_.record_runtime_exports_from_compiled_module(
-                mod.name,
-                legacy_export_slots);
-
-            if (mod.main_func_slot) {
-                auto main_val = globals[*mod.main_func_slot];
-                if (main_val != runtime::nanbox::Nil) {
-                    auto main_res = invoke_module_main(
-                        host_.vm(),
-                        host_.heap(),
-                        host_.intern_table(),
-                        main_val,
-                        compilation_host_.command_line_arguments());
-                    if (!main_res) {
-                        host_.emit_runtime_error(main_res.error());
-                        return false;
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
     struct ModuleRelocationPlan {
         bool execute{true};
         std::unordered_map<uint32_t, uint32_t> slot_map;
@@ -416,17 +336,25 @@ bool EtacLoader::execute_deserialized_etac(runtime::vm::EtacFile& etac,
             continue;
         }
 
-        for (const auto& binding : mod.extension_bindings) {
-            const auto runtime_slot =
-                extension_runtime_slot(binding.name, binding.arity, binding.has_rest);
+        for (const auto& binding : mod.primitive_bindings) {
+            const auto runtime_slot = primitive_runtime_slot(
+                binding.kind == runtime::vm::ModuleEntry::PrimitiveKind::Extension,
+                binding.name, binding.arity, binding.has_rest);
             if (!runtime_slot.has_value()) {
                 host_.diagnostics().emit_error(
                     diagnostic::DiagnosticCode::ModuleNotFound, {},
-                    "cannot link native primitive '" + binding.name + "' while loading '"
-                        + mod.name + "': no package registered it");
+                    "cannot link primitive '" + binding.name + "' while loading '"
+                        + mod.name + "': this program does not have it");
                 return false;
             }
-            plan.slot_map.emplace(binding.slot, *runtime_slot);
+            auto [it, inserted] = plan.slot_map.emplace(binding.slot, *runtime_slot);
+            if (!inserted && it->second != *runtime_slot) {
+                host_.diagnostics().emit_error(
+                    diagnostic::DiagnosticCode::ModuleNotFound, {},
+                    "inconsistent relocation for slot " + std::to_string(binding.slot)
+                        + " while loading '" + mod.name + "'");
+                return false;
+            }
         }
 
         for (const auto& imp : mod.import_bindings) {

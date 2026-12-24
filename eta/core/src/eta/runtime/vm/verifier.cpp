@@ -279,6 +279,12 @@ std::expected<void, VerifyError> check_structure(const BytecodeFunction& func,
             return fault(pc, "unknown opcode byte " +
                                  std::to_string(static_cast<unsigned>(instr.opcode)));
 
+        if (carries_global_slot(instr.opcode) && context.global_limit
+            && instr.arg >= *context.global_limit) {
+            return fault(pc, "global slot " + std::to_string(instr.arg) + " of " +
+                                 std::to_string(*context.global_limit));
+        }
+
         switch (instr.opcode) {
             case OpCode::LoadConst:
                 if (instr.arg >= nconsts)
@@ -317,12 +323,6 @@ std::expected<void, VerifyError> check_structure(const BytecodeFunction& func,
                 if (instr.arg >= nupvals)
                     return fault(pc, "upvalue " + std::to_string(instr.arg) + " of " +
                                          std::to_string(nupvals));
-                break;
-            case OpCode::LoadGlobal:
-            case OpCode::StoreGlobal:
-                if (context.global_limit && instr.arg >= *context.global_limit)
-                    return fault(pc, "global slot " + std::to_string(instr.arg) + " of " +
-                                         std::to_string(*context.global_limit));
                 break;
             case OpCode::Jump:
             case OpCode::JumpIfFalse:

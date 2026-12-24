@@ -320,7 +320,6 @@ struct CompiledExampleFixture {
 
         /// Build sub-registry and module entries from CompileResult
         eta::semantics::BytecodeFunctionRegistry file_registry;
-        std::vector<eta::runtime::vm::ModuleEntry> module_entries;
 
         const auto& all_funcs = compiler.registry().all();
         for (uint32_t i = cr.base_func_idx; i < cr.end_func_idx; ++i) {
@@ -329,36 +328,7 @@ struct CompiledExampleFixture {
             file_registry.add(std::move(func));
         }
 
-        for (const auto& cme : cr.modules) {
-            eta::runtime::vm::ModuleEntry entry;
-            entry.name = cme.name;
-            entry.init_func_index = cme.init_func_index;
-            entry.total_globals = cme.total_globals;
-            entry.main_func_slot = cme.main_func_slot;
-            entry.first_func_index = cme.first_func_index;
-            entry.func_count = cme.func_count;
-            entry.owned_global_slots = cme.owned_global_slots;
-            entry.import_bindings.reserve(cme.import_bindings.size());
-            for (const auto& imp : cme.import_bindings) {
-                eta::runtime::vm::ModuleEntry::ImportBinding out_imp;
-                out_imp.local_slot = imp.local_slot;
-                out_imp.from_module = imp.from_module;
-                out_imp.remote_name = imp.remote_name;
-                entry.import_bindings.push_back(std::move(out_imp));
-            }
-            entry.export_bindings.reserve(cme.export_bindings.size());
-            for (const auto& ex : cme.export_bindings) {
-                eta::runtime::vm::ModuleEntry::ExportBinding out_ex;
-                out_ex.name = ex.name;
-                out_ex.slot = ex.slot;
-                entry.export_bindings.push_back(std::move(out_ex));
-            }
-            for (const auto& ext : cme.extension_bindings) {
-                entry.extension_bindings.push_back(eta::runtime::vm::ModuleEntry::ExtensionBinding{
-                    ext.slot, ext.name, ext.arity, ext.has_rest});
-            }
-            module_entries.push_back(std::move(entry));
-        }
+        const auto module_entries = eta::session::etac_module_entries(cr);
 
         if (module_entries.empty()) return {false, ""};
 
@@ -379,12 +349,9 @@ struct CompiledExampleFixture {
                 compiler.heap(), compiler.intern_table());
             std::ofstream out(temp_etac, std::ios::out | std::ios::binary);
             if (!out) return {false, ""};
-            auto num_builtins = static_cast<uint32_t>(compiler.builtin_count());
             if (!serializer.serialize(module_entries, file_registry,
                                       source_hash, /*include_debug=*/true, out,
-                                      cr.imports, num_builtins,
-                                      std::nullopt, {}, nullptr,
-                                      compiler.extension_env_hash())) {
+                                      cr.imports)) {
                 return {false, ""};
             }
         }

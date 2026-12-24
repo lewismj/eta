@@ -328,15 +328,11 @@ public:
 
     semantics::OptimizationPipeline& optimization_pipeline() noexcept override;
 
-    /// Number of registered builtins (used to embed in .etac for mismatch detection).
+    /// Number of registered builtins: extension primitive slots start here.
     [[nodiscard]] std::size_t builtin_count() const noexcept override;
 
-    /**
-     * @brief Deterministic hash of the currently registered extension environment.
-     *
-     * Returns 0 when no extension primitives are registered.
-     */
-    [[nodiscard]] std::uint64_t extension_env_hash() const noexcept override;
+    /// The core builtins, in slot order (a .etac links the ones it names).
+    [[nodiscard]] const runtime::BuiltinEnvironment& builtin_environment() const noexcept override;
     [[nodiscard]] const runtime::ExtensionEnvironment& extension_environment() const noexcept override;
 
     /**

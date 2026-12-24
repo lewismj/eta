@@ -127,4 +127,4 @@ Status: agreed, 2026-12-22, after review. Step 5 is step 3 of
 ## Acceptance
 
 - A step is kept when its target benchmarks improve, the geometric mean and the stdlib suite do not regress beyond noise, and memory does not grow.
-- New opcodes (steps 4 and 6) mean a new `.etac` format version; the old fixture from step 1 must still load and run.
+- New opcodes (steps 4 and 6) mean a new `.etac` format version; the fixture of every format the loader still reads must load and run. (2026-12-24: format 11 links core builtins by name, as format 8 did for extension primitives, and drops formats 3 to 10, so the step 1 format 9 fixture was replaced by a format 11 one in `eta/qa/test/fixtures/etac/v11/`. Builtins may now be added anywhere in the list.)
