@@ -55,6 +55,14 @@ Mailbox::Message Mailbox::Message::make_node_down(
     return message;
 }
 
+Mailbox::Message Mailbox::Message::make_crash_report(types::Pid failed_pid, ExitReason exit_reason) {
+    Message message;
+    message.kind = Kind::CrashReport;
+    message.pid = failed_pid;
+    message.reason = std::move(exit_reason);
+    return message;
+}
+
 bool Mailbox::push(Message message) {
     {
         std::lock_guard lock(mutex_);

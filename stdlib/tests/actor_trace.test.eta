@@ -1,0 +1,229 @@
+;;; stdlib/tests/actor_trace.test.eta - Unit tests for std.actor.trace.
+
+;; eta-lint:disable-file=ETA501
+(module actor_trace.tests
+  (import std.test std.collections std.json std.actor std.actor.trace)
+  (begin
+
+    (defun %get (event key) (let ((hit (assq key event))) (if hit (cdr hit) 'missing)))
+
+    ;; The first event of `kind` whose field `key` is equal? to `value`, or #f.
+    (defun %find (events kind key value)
+      (cond ((null? events) #f)
+        ((and (eq? (%get (car events) 'kind) kind) (equal? (%get (car events) key) value))
+         (car events))
+        (else (%find (cdr events) kind key value))))
+
+    (defun %ok? (r) (and (pair? r) (eq? (car r) '%ok)))
+
+    (defun %all-kinds-in? (events kinds)
+      (cond ((null? events) #t)
+        ((member (%get (car events) 'kind) kinds) (%all-kinds-in? (cdr events) kinds))
+        (else #f)))
+
+    (defun %wait-gone (pid tries)
+      (when (and (alive? pid) (> tries 0))
+        (receive-match (lambda (m) #f) 50)
+        (%wait-gone pid (- tries 1))))
+
+    (define suite
+      (make-group
+        "std.actor.trace"
+        (list
+          (make-test
+            "no trace running: nothing to collect"
+            (lambda ()
+              (trace-stop)
+              (assert-equal '() (trace-events))
+              (assert-equal '() (trace-stop))))
+          (make-test
+            "send and receive, for chosen actors, with contents"
+            (lambda ()
+              (let* ((me (self))
+                     (child
+                       (spawn
+                         (lambda ()
+                           (let ((m (receive-match (lambda (m) (eq? m 'trace-ping)) 5000)))
+                             (send me (list 'trace-pong m)))))))
+                (trace-start 'actors (list child) 'kinds '(send receive) 'contents #t)
+                (send child 'trace-ping)
+                (assert-true
+                  (pair? (receive-match (lambda (m) (and (pair? m) (eq? (car m) 'trace-pong))) 5000)))
+                (%wait-gone child 40)
+                (let ((events (trace-stop)))
+                  (assert-true (%all-kinds-in? events '(send receive)))
+                  (let ((sent (%find events 'send 'peer child))
+                        (received (%find events 'receive 'pid child))
+                        (reply (%find events 'send 'pid child)))
+                    (assert-true (pair? sent))
+                    (assert-equal me (%get sent 'pid))
+                    (assert-equal 'trace-ping (%get sent 'message))
+                    (assert-true (> (%get sent 'size) 0))
+                    (assert-true (pair? received))
+                    (assert-equal 'trace-ping (%get received 'message))
+                    (assert-true (pair? reply))
+                    (assert-equal me (%get reply 'peer))
+                    (assert-equal '(trace-pong trace-ping) (%get reply 'message))
+                    ;; Oldest first.
+                    (assert-true (<= (%get sent 'time) (%get received 'time)))
+                    (assert-true (<= (%get received 'time) (%get reply 'time))))))))
+          (make-test
+            "without 'contents, events carry sizes but no messages"
+            (lambda ()
+              (let ((me (self)))
+                (trace-start 'actors (list me) 'kinds '(send))
+                (send me 'trace-private)
+                (assert-equal 'trace-private (receive-after 1000))
+                (let ((sent (%find (trace-stop) 'send 'peer me)))
+                  (assert-true (pair? sent))
+                  (assert-true (> (%get sent 'size) 0))
+                  (assert-equal 'missing (%get sent 'message))))))
+          (make-test
+            "spawn, scheduling and exit"
+            (lambda ()
+              (let ((me (self)))
+                (trace-start 'kinds '(spawn in out exit))
+                (let ((child (spawn (lambda () (send me 'trace-child-done)))))
+                  (assert-equal
+                    'trace-child-done
+                    (receive-match (lambda (m) (eq? m 'trace-child-done)) 5000))
+                  (%wait-gone child 40)
+                  (let ((events (trace-stop)))
+                    (assert-true (%all-kinds-in? events '(spawn in out exit)))
+                    (let ((spawned (%find events 'spawn 'peer child))
+                          (in (%find events 'in 'pid child))
+                          (out (%find events 'out 'pid child))
+                          (exited (%find events 'exit 'pid child)))
+                      (assert-true (pair? spawned))
+                      (assert-equal me (%get spawned 'pid))
+                      (assert-true (pair? in))
+                      (assert-true (pair? out))
+                      (assert-true (symbol? (%get out 'reason)))
+                      (assert-true (pair? exited))
+                      (assert-equal 'normal (%get exited 'reason))))))))
+          (make-test
+            "link and unlink, by registered name"
+            (lambda ()
+              (let ((me (self))
+                    (child (spawn (lambda () (receive-match (lambda (m) (eq? m 'trace-stop-now)) 5000)))))
+                (assert-true (register 'trace-linked-child child))
+                (trace-start 'actors '(trace-linked-child) 'kinds '(link unlink))
+                (link child)
+                (unlink child)
+                (let ((events (trace-stop)))
+                  (assert-true (pair? (%find events 'link 'peer child)))
+                  (assert-true (pair? (%find events 'unlink 'peer child)))
+                  (assert-equal me (%get (%find events 'link 'peer child) 'pid)))
+                (send child 'trace-stop-now)
+                (%wait-gone child 40))))
+          (make-test
+            "a full buffer drops the oldest events and counts them"
+            (lambda ()
+              (let ((me (self)))
+                (trace-start 'actors (list me) 'kinds '(send) 'contents #t 'buffer-size 4)
+                (let loop ((i 0))
+                  (when (< i 10)
+                    (send me (list 'trace-n i))
+                    (loop (+ i 1))))
+                (let ((events (trace-stop)))
+                  (assert-equal 4 (length events))
+                  (assert-equal
+                    '((trace-n 6) (trace-n 7) (trace-n 8) (trace-n 9))
+                    (map (lambda (e) (%get e 'message)) events))
+                  (assert-equal 6 (trace-dropped)))
+                (let loop ((i 0))
+                  (when (< i 10)
+                    (receive-match (lambda (m) (and (pair? m) (eq? (car m) 'trace-n))) 1000)
+                    (loop (+ i 1)))))))
+          (make-test
+            "trace-events collects as it goes; the trace runs on"
+            (lambda ()
+              (let ((me (self)))
+                (trace-start 'actors (list me) 'kinds '(send))
+                (send me 'trace-first)
+                (assert-equal 1 (length (trace-events)))
+                (send me 'trace-second)
+                (let ((later (trace-stop)))
+                  (assert-equal 1 (length later))
+                  (assert-equal me (%get (car later) 'peer)))
+                (receive-after 1000)
+                (receive-after 1000))))
+          (make-test
+            "a failure is a crash event"
+            (lambda ()
+              (trace-start 'kinds '(crash))
+              (let* ((started (spawn-monitor (lambda () (error "traced crash"))))
+                     (child (car started)))
+                (receive-match
+                  (lambda (m) (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) (cdr started))))
+                  5000)
+                (let ((crashed (%find (trace-stop) 'crash 'pid child)))
+                  (assert-true (pair? crashed))
+                  (assert-equal 'error (car (%get crashed 'reason)))
+                  (assert-equal "traced crash" (car (cdr (%get crashed 'reason))))))))
+          (make-test
+            "trace-timeline: lanes, slices, marks and message arrows"
+            (lambda ()
+              (let* ((events
+                       '(((kind . spawn) (time . 0) (pid . a) (peer . b) (size . 0))
+                         ((kind . in) (time . 10) (pid . b) (peer . #f) (size . 0))
+                         ((kind . send) (time . 20) (pid . b) (peer . a) (size . 12))
+                         ((kind . out) (time . 30) (pid . b) (peer . #f) (size . 0) (reason . budget-exhausted))
+                         ((kind . crash) (time . 40) (pid . b) (peer . #f) (size . 0) (reason error "boom" "x.eta:1:1"))
+                         ((kind . exit) (time . 41) (pid . b) (peer . #f) (size . 0) (reason error "boom" "x.eta:1:1"))
+                         ((kind . in) (time . 50) (pid . a) (peer . #f) (size . 0))))
+                     (timeline (trace-timeline events '((a . main))))
+                     (part (lambda (key) (cdr (assq key timeline)))))
+                (assert-equal '(("a" . "main") ("b" . "b"))
+                  (map (lambda (l) (cons (%get l 'id) (%get l 'label))) (part 'lanes)))
+                (assert-equal
+                  '(("b" 10 30 "busy") ("a" 50 50 "busy"))
+                  (map (lambda (s) (list (%get s 'lane) (%get s 'start) (%get s 'end) (%get s 'tone))) (part 'spans)))
+                (assert-equal
+                  '(("b" "start" "spawned by main") ("b" "error" "crash: boom") ("b" "end" "exit: boom"))
+                  (map (lambda (m) (list (%get m 'lane) (%get m 'kind) (%get m 'label))) (part 'marks)))
+                (assert-equal
+                  '(("b" "a" 20 "12 bytes"))
+                  (map (lambda (a) (list (%get a 'from) (%get a 'to) (%get a 'at) (%get a 'label))) (part 'arrows))))))
+          (make-test
+            "trace-message-graph: counts, two-way pairs, and cycles kept acyclic"
+            (lambda ()
+              (let* ((send (lambda (from to size) (list (cons 'kind 'send) (cons 'time 0) (cons 'pid from) (cons 'peer to) (cons 'size size))))
+                     (graph
+                       (trace-message-graph
+                         (list (send 'a 'b 10) (send 'a 'b 5) (send 'b 'a 1) (send 'a 'a 3)
+                               (send 'x 'y 1) (send 'y 'z 1) (send 'z 'x 1))))
+                     (edges (map (lambda (e) (list (%get e 'from) (%get e 'to) (%get e 'kind))) (cdr (assq 'edges graph)))))
+                (assert-equal '("a" "b" "x" "y" "z") (map (lambda (n) (%get n 'id)) (cdr (assq 'nodes graph))))
+                (assert-equal "sent 3, received 2" (%get (car (cdr (assq 'nodes graph))) 'note))
+                (assert-equal
+                  '(("a" "b" "bidirected") ("x" "y" "directed") ("y" "z" "directed") ("z" "x" "undirected"))
+                  edges)
+                (assert-equal "a -> b: 2 msgs, 15 bytes; b -> a: 1 msg, 1 bytes"
+                  (%get (car (cdr (assq 'edges graph))) 'label)))))
+          (make-test
+            "trace->chrome writes the Trace Event Format"
+            (lambda ()
+              (let* ((json
+                       (trace->chrome
+                         '(((kind . in) (time . 10) (pid . a) (peer . #f) (size . 0))
+                           ((kind . send) (time . 15) (pid . a) (peer . b) (size . 4))
+                           ((kind . out) (time . 30) (pid . a) (peer . #f) (size . 0) (reason . finished)))))
+                     (trace (json:read-string json))
+                     (events (vector->list (hash-map-ref trace "traceEvents")))
+                     (phase (lambda (ph) (filter (lambda (e) (equal? (hash-map-ref e "ph") ph)) events))))
+                (assert-equal 2 (length (phase "M")))
+                (assert-equal 1 (length (phase "X")))
+                (assert-equal 20 (exact (hash-map-ref (car (phase "X")) "dur")))
+                (assert-equal 1 (length (phase "i")))
+                (assert-equal "ms" (hash-map-ref trace "displayTimeUnit")))))
+          (make-test
+            "bad options are refused"
+            (lambda ()
+              (assert-false (%ok? (catch (cons '%ok (trace-start 'kinds '(no-such-kind))))))
+              (assert-false (%ok? (catch (cons '%ok (trace-start 'actors '())))))
+              (assert-false (%ok? (catch (cons '%ok (trace-start 'actors '(trace-no-such-name))))))
+              (assert-false (%ok? (catch (cons '%ok (trace-start 'buffer-size 0)))))
+              (trace-stop))))))
+
+    (print-tap (run suite))))

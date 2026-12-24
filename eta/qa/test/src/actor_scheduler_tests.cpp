@@ -9,7 +9,9 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include "eta/runtime/actor/actor_system.h"
 #include "eta/runtime/actor/scheduler.h"
@@ -945,6 +947,216 @@ BOOST_AUTO_TEST_CASE(actor_killed_while_running_frees_its_entry_only_when_it_sto
     BOOST_TEST(wait_until([&] { return watch.expired(); }));
     BOOST_TEST(wait_until([&] { return system.list_processes().size() == 1u; }));
     system.shutdown();
+}
+
+/// Each kind of event, for both schedulers, and nothing while no trace runs.
+BOOST_AUTO_TEST_CASE(trace_records_each_kind_of_event) {
+    using eta::runtime::actor::ActorSystem;
+    using eta::runtime::actor::TraceEvent;
+    using eta::runtime::actor::TraceEventKind;
+    using eta::runtime::actor::TraceOptions;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        auto main_pid = system.register_current_thread_actor();
+        BOOST_REQUIRE(main_pid.has_value());
+        system.set_scheduler_mode(mode);
+
+        /// Off: a send records nothing.
+        BOOST_TEST(system.send(*main_pid, {1}));
+        BOOST_TEST(system.receive(*main_pid, std::chrono::milliseconds(1000)).has_value());
+        BOOST_TEST(system.tracer().stop().empty());
+
+        TraceOptions options;
+        options.contents = true;
+        system.tracer().start(options);
+
+        auto child = system.spawn([&system](const eta::runtime::types::Pid& self) {
+            (void)system.receive(self, std::chrono::milliseconds(5000));
+        });
+        BOOST_REQUIRE(child.has_value());
+        BOOST_REQUIRE(system.link(*main_pid, *child));
+        BOOST_REQUIRE(system.unlink(*main_pid, *child));
+        BOOST_TEST(system.send(*child, {7, 8, 9}));
+        BOOST_REQUIRE(wait_until([&] { return !system.pid_exists(*child); }));
+
+        const auto events = system.tracer().stop();
+        const auto find = [&](TraceEventKind kind) -> const TraceEvent* {
+            for (const auto& event : events) {
+                if (event.kind == kind && (event.pid == *child || event.peer == *child)) return &event;
+            }
+            return nullptr;
+        };
+        const auto* spawned = find(TraceEventKind::Spawn);
+        const auto* linked = find(TraceEventKind::Link);
+        const auto* unlinked = find(TraceEventKind::Unlink);
+        const auto* sent = find(TraceEventKind::Send);
+        const auto* received = find(TraceEventKind::Receive);
+        const auto* in = find(TraceEventKind::In);
+        const auto* out = find(TraceEventKind::Out);
+        const auto* exited = find(TraceEventKind::Exit);
+        BOOST_REQUIRE(spawned && linked && unlinked && sent && received && in && out && exited);
+        BOOST_TEST((spawned->pid == *main_pid));
+        BOOST_TEST((linked->pid == *main_pid));
+        BOOST_TEST((sent->pid == *main_pid));
+        BOOST_TEST(sent->size == 3u);
+        BOOST_REQUIRE(sent->contents);
+        BOOST_TEST((*sent->contents == ActorSystem::BinaryMessage{7, 8, 9}));
+        BOOST_TEST(received->size == 3u);
+        BOOST_REQUIRE(exited->reason);
+        BOOST_TEST(
+            static_cast<int>(exited->reason->kind)
+            == static_cast<int>(ActorSystem::ExitReason::Kind::Normal));
+        BOOST_TEST(spawned->time_ns <= exited->time_ns);
+        BOOST_TEST(std::is_sorted(
+            events.begin(),
+            events.end(),
+            [](const TraceEvent& lhs, const TraceEvent& rhs) { return lhs.time_ns < rhs.time_ns; }));
+        system.shutdown();
+    }
+}
+
+/// Only the chosen actors and kinds are kept.
+BOOST_AUTO_TEST_CASE(trace_keeps_only_the_chosen_actors_and_kinds) {
+    using eta::runtime::actor::ActorSystem;
+    using eta::runtime::actor::TraceEventKind;
+    using eta::runtime::actor::TraceOptions;
+    using eta::runtime::actor::trace_kind_bit;
+
+    ActorSystem system;
+    auto main_pid = system.register_current_thread_actor();
+    BOOST_REQUIRE(main_pid.has_value());
+    system.set_scheduler_mode(ActorSystem::SchedulerMode::Pool);
+
+    std::promise<void> gate;
+    auto opened = gate.get_future().share();
+    auto traced = system.spawn([opened](const eta::runtime::types::Pid&) { opened.wait(); });
+    auto other = system.spawn([opened](const eta::runtime::types::Pid&) { opened.wait(); });
+    BOOST_REQUIRE(traced.has_value() && other.has_value());
+
+    TraceOptions options;
+    options.pids = {*traced};
+    options.kinds = trace_kind_bit(TraceEventKind::Send);
+    system.tracer().start(options);
+    BOOST_TEST(system.send(*traced, {1}));
+    BOOST_TEST(system.send(*other, {2}));
+    BOOST_REQUIRE(system.link(*main_pid, *traced));
+    const auto events = system.tracer().stop();
+    BOOST_REQUIRE(events.size() == 1u);
+    BOOST_TEST((events[0].kind == TraceEventKind::Send));
+    BOOST_TEST((events[0].peer == *traced));
+    BOOST_TEST(!events[0].contents);
+
+    gate.set_value();
+    system.shutdown();
+}
+
+/**
+ * Many threads record while another collects: every event is either
+ * collected or counted as dropped, and a full ring keeps the newest.
+ */
+BOOST_AUTO_TEST_CASE(trace_rings_account_for_every_event_under_concurrency) {
+    using eta::runtime::actor::TraceEventKind;
+    using eta::runtime::actor::TraceOptions;
+    using eta::runtime::actor::Tracer;
+
+    Tracer tracer;
+    BOOST_TEST(!tracer.enabled());
+    TraceOptions options;
+    options.buffer_size = 256;
+    tracer.start(options);
+    BOOST_TEST(tracer.enabled());
+
+    constexpr int kThreads = 4;
+    constexpr int kEvents = 20000;
+    std::atomic<bool> done{false};
+    std::size_t collected = 0;
+    std::thread collector([&] {
+        while (!done.load(std::memory_order_acquire)) {
+            collected += tracer.collect().size();
+            std::this_thread::yield();
+        }
+    });
+    std::vector<std::thread> writers;
+    for (int t = 0; t < kThreads; ++t) {
+        writers.emplace_back([&tracer, t] {
+            const eta::runtime::types::Pid pid{.node_id = 0, .actor_id = static_cast<std::uint64_t>(t + 1), .incarnation = 0};
+            for (int i = 0; i < kEvents; ++i) {
+                tracer.record(TraceEventKind::Send, pid, {}, static_cast<std::uint64_t>(i), 0, nullptr, nullptr);
+            }
+        });
+    }
+    for (auto& writer : writers) writer.join();
+    done.store(true, std::memory_order_release);
+    collector.join();
+    const auto rest = tracer.stop();
+    collected += rest.size();
+    BOOST_TEST(!tracer.enabled());
+    BOOST_TEST(collected + tracer.dropped() == static_cast<std::size_t>(kThreads * kEvents));
+
+    /// One thread over a small ring: the last events stay.
+    options.buffer_size = 4;
+    tracer.start(options);
+    for (std::uint64_t i = 0; i < 10; ++i) {
+        tracer.record(TraceEventKind::Send, {.node_id = 0, .actor_id = 1, .incarnation = 0}, {}, i, 0, nullptr, nullptr);
+    }
+    const auto last = tracer.stop();
+    BOOST_REQUIRE(last.size() == 4u);
+    BOOST_TEST(last.front().size == 6u);
+    BOOST_TEST(last.back().size == 9u);
+    BOOST_TEST(tracer.dropped() == 6u);
+}
+
+/// A watcher gets a CrashReport message for a failure, not for a kill, and none once it stops.
+BOOST_AUTO_TEST_CASE(crash_reports_come_as_messages_to_watchers) {
+    using eta::runtime::actor::ActorSystem;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        system.set_crash_reporter([](const ActorSystem::CrashReport&) {});
+        auto main_pid = system.register_current_thread_actor();
+        BOOST_REQUIRE(main_pid.has_value());
+        system.set_scheduler_mode(mode);
+
+        BOOST_TEST(!system.crash_reports_to({.node_id = 0, .actor_id = 999999, .incarnation = 0}, true));
+        BOOST_REQUIRE(system.crash_reports_to(*main_pid, true));
+
+        auto failed = system.spawn([](const eta::runtime::types::Pid&) {
+            throw std::runtime_error("watched failure");
+        });
+        BOOST_REQUIRE(failed.has_value());
+        auto report = system.receive(*main_pid, std::chrono::milliseconds(5000));
+        BOOST_REQUIRE(report.has_value());
+        BOOST_TEST(
+            static_cast<int>(report->kind)
+            == static_cast<int>(ActorSystem::Message::Kind::CrashReport));
+        BOOST_TEST((report->pid == *failed));
+        BOOST_TEST(
+            static_cast<int>(report->reason.kind)
+            == static_cast<int>(ActorSystem::ExitReason::Kind::Error));
+        BOOST_TEST(report->reason.message == "watched failure");
+
+        std::promise<void> gate;
+        auto opened = gate.get_future().share();
+        auto killed = system.spawn([opened](const eta::runtime::types::Pid&) { opened.wait(); });
+        BOOST_REQUIRE(killed.has_value());
+        ActorSystem::ExitReason kill_reason;
+        kill_reason.kind = ActorSystem::ExitReason::Kind::Killed;
+        BOOST_REQUIRE(system.signal_exit(std::nullopt, *killed, kill_reason, /*untrappable=*/true));
+        gate.set_value();
+        BOOST_REQUIRE(wait_until([&] { return !system.pid_exists(*killed); }));
+
+        BOOST_REQUIRE(system.crash_reports_to(*main_pid, false));
+        auto unwatched = system.spawn([](const eta::runtime::types::Pid&) {
+            throw std::runtime_error("unwatched failure");
+        });
+        BOOST_REQUIRE(unwatched.has_value());
+        BOOST_REQUIRE(wait_until([&] { return !system.pid_exists(*unwatched); }));
+        BOOST_TEST(!system.receive(*main_pid, std::chrono::milliseconds(200)).has_value());
+        system.shutdown();
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

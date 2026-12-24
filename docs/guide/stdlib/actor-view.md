@@ -19,6 +19,8 @@ graph, a process table and an event log.
 | `(actor:process-table snapshot . props)` | One row per actor: path, kind, run state, mailbox, reductions, restarts, what it does. Props go to `ui:table`. |
 | `(actor:event-table snapshot . props)` | Recent supervisor events: starts, exits with reasons, restarts with the strategy, give-ups. Props go to `ui:table`. |
 | `(actor:node-details snapshot path)` | Key/value details of one actor for a side panel; `#f` when `path` is unknown. |
+| `(actor:timeline events . props)` | Trace events (from [`std.actor.trace`](actor-trace.md)) as a `chart:timeline`: a lane per actor, labelled with its registered name when it has one; time on a scheduler thread as spans (busy when it ran out of budget, red when it failed), spawns, exits, crashes and links as marks, messages as arrows between lanes. Props go to `chart:timeline`; keep the events from `trace-events` across UI ticks and pass `'window` to watch live. |
+| `(actor:message-graph events . props)` | Who sent messages to whom, as a `chart:dag`: a node per actor (hover: messages sent and received), an edge per pair with messages and bytes; two actors that message each other share one two-way edge. Props go to `chart:dag`. |
 
 Take a new snapshot on each UI tick to watch the tree live:
 

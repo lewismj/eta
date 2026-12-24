@@ -24,8 +24,10 @@
     actor:tree-graph
     actor:process-table
     actor:event-table
-    actor:node-details)
-  (import std.actor std.actor.supervisor std.collections std.io std.time std.ui std.chart)
+    actor:node-details
+    actor:timeline
+    actor:message-graph)
+  (import std.actor std.actor.supervisor std.actor.trace std.collections std.io std.time std.ui std.chart)
   (begin
 
     (defun %get (alist key default)
@@ -362,4 +364,51 @@
                 (cons "Restarts" (number->string (%get row 'restarts 0))))
               (if (eq? (%get row 'kind 'worker) 'supervisor)
                 (list (cons "Strategy" (%str (%get row 'strategy #f))))
-                '()))))))))
+                '()))))))
+
+    ;; ------------------------------------------------------------ tracing
+
+    ;; Registered names, as (pid . name) pairs, to label actors with.
+    (defun %registered-names ()
+      (foldl
+        (lambda (acc name) (let ((pid (whereis name))) (if pid (cons (cons pid name) acc) acc)))
+        '()
+        (registered)))
+
+    ;;@doc (actor:timeline events . props)
+    ;;@category Actor
+    ;;@module std.actor.view
+    ;; Trace events (from std.actor.trace) as a chart:timeline: a lane per
+    ;; actor, labelled with its registered name when it has one; its time on
+    ;; a scheduler thread as spans, spawns, exits, crashes and links as
+    ;; marks, and messages as arrows between lanes. Props go to
+    ;; chart:timeline ('title, 'window, 'height, 'selected, 'on-select ...).
+    ;; Keep the events from trace-events across ticks and pass 'window to
+    ;; watch live.
+    ;;@example
+    ;; (actor:timeline events 'title "Actors" 'window 2000000)
+    (defun actor:timeline (events . props)
+      (let ((timeline (trace-timeline events (%registered-names))))
+        (apply
+          chart:timeline
+          (cdr (assq 'lanes timeline))
+          'spans
+          (cdr (assq 'spans timeline))
+          'marks
+          (cdr (assq 'marks timeline))
+          'arrows
+          (cdr (assq 'arrows timeline))
+          props)))
+
+    ;;@doc (actor:message-graph events . props)
+    ;;@category Actor
+    ;;@module std.actor.view
+    ;; Who sent messages to whom in trace events, as a chart:dag: a node per
+    ;; actor (registered name when it has one; hover shows what it sent and
+    ;; received), an edge per pair with the messages and bytes; actors that
+    ;; message each other share one two-way edge. Props go to chart:dag.
+    ;;@example
+    ;; (actor:message-graph events 'title "Who messages whom")
+    (defun actor:message-graph (events . props)
+      (let ((graph (trace-message-graph events (%registered-names))))
+        (apply chart:dag (cdr (assq 'nodes graph)) (cdr (assq 'edges graph)) props)))))

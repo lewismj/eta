@@ -1,0 +1,421 @@
+;;; std/actor/trace.eta - Trace what actors do on this node.
+;;;
+;;;   (trace-start 'actors (list server 'cache) 'kinds '(send receive exit))
+;;;   ... run ...
+;;;   (define events (trace-stop))
+;;;
+;;; Each event is an alist: kind, time (microseconds since the trace
+;;; started), pid, peer (#f when there is none) and size (message bytes),
+;;; with reason for exit, out and crash, and message for send and receive when the
+;;; trace keeps contents.
+;;;
+;;;   spawn    pid spawned peer (pid is #f when no actor spawned it)
+;;;   exit     pid exited; reason is the exit reason
+;;;   link     pid linked to peer (spawn-link gives one too)
+;;;   unlink   pid unlinked from peer
+;;;   send     pid sent size bytes to peer
+;;;   receive  pid took a message of size bytes from its mailbox
+;;;   in, out  pid was scheduled in and out; reason for out is why it
+;;;            stopped (budget-exhausted, blocked-on-receive, finished, error)
+;;;   crash    pid failed; reason is (error "message" "file:line:col")
+;;;
+;;; Tracing is off until started, and then costs one check per event. Each
+;;; scheduler thread keeps its own buffer of 'buffer-size events: when one is
+;;; full the oldest event goes, and `trace-dropped` counts it. Tracing never
+;;; makes an actor wait; an event that would have to wait is dropped and
+;;; counted instead. Messages are kept only with 'contents #t, as they may be
+;;; large or private.
+
+(module std.actor.trace
+  (import std.core std.collections std.io std.json)
+  (export trace-start
+    trace-stop
+    trace-events
+    trace-dropped
+    trace-timeline
+    trace-message-graph
+    trace->chrome
+    trace-write-chrome)
+  (begin
+
+    (defun %option (opts key default)
+      (cond ((or (null? opts) (null? (cdr opts))) default)
+        ((eq? (car opts) key) (car (cdr opts)))
+        (else (%option (cdr (cdr opts)) key default))))
+
+    ;;@doc (trace-start . options)
+    ;;@category Actor
+    ;;@module std.actor.trace
+    ;; Start tracing, replacing any trace already running. Options:
+    ;; 'actors, a list of pids and registered names (names are looked up
+    ;; now), or #t for every actor (the default): an event is kept when its
+    ;; pid or its peer is one of them. 'kinds, a list of spawn exit link
+    ;; unlink send receive in out crash, or #t for all (the default). 'contents #t
+    ;; keeps each message sent or received (default #f). 'buffer-size, the
+    ;; events each scheduler thread keeps (default 16384).
+    ;;@example
+    ;; (trace-start 'actors (list (self)) 'kinds '(send receive) 'contents #t)
+    (defun trace-start options
+      (%actor-trace-start
+        (%option options 'actors #t)
+        (%option options 'kinds #t)
+        (%option options 'contents #f)
+        (%option options 'buffer-size 16384)))
+
+    ;;@doc (trace-stop)
+    ;;@category Actor
+    ;;@module std.actor.trace
+    ;; Stop tracing and return the events not yet collected, oldest first.
+    ;;@example
+    ;; (length (trace-stop))
+    (define trace-stop %actor-trace-stop)
+
+    ;;@doc (trace-events)
+    ;;@category Actor
+    ;;@module std.actor.trace
+    ;; The events recorded since the last call (or since the trace started),
+    ;; oldest first. The trace goes on: call it on each tick to watch live.
+    ;;@example
+    ;; (for-each display (trace-events))
+    (define trace-events %actor-trace-events)
+
+    ;;@doc (trace-dropped)
+    ;;@category Actor
+    ;;@module std.actor.trace
+    ;; How many events the running (or last) trace dropped: buffers that were
+    ;; full, or busy being read.
+    ;;@example
+    ;; (when (> (trace-dropped) 0) (display "trace buffers overflowed"))
+    (define trace-dropped %actor-trace-dropped)
+
+    ;; ---------------------------------------------------------------- views
+    ;;
+    ;; Plain data built from a list of events, no UI. An actor is known by
+    ;; the text of its pid; `names`, a list of (pid . name) pairs, gives
+    ;; labels instead (std.actor.view passes the registered names).
+
+    (defun %field (alist key) (let ((hit (assq key alist))) (and hit (cdr hit))))
+
+    (defun %pid-id (pid) (display->string pid))
+
+    (defun %names-map (rest)
+      (foldl
+        (lambda (m entry) (hash-map-assoc m (%pid-id (car entry)) (display->string (cdr entry))))
+        (hash-map)
+        (if (null? rest) '() (car rest))))
+
+    (defun %label (names id) (hash-map-ref names id id))
+
+    ;; An exit or crash reason as text: the message of (error "message" place).
+    (defun %reason-text (reason)
+      (if (and (pair? reason) (eq? (car reason) 'error) (pair? (cdr reason)))
+        (display->string (car (cdr reason)))
+        (display->string reason)))
+
+    ;; A slice ended by running out of budget was busy; one that failed, an error.
+    (defun %slice-tone (reason)
+      (cond ((eq? reason 'budget-exhausted) "busy") ((eq? reason 'error) "error") (#t "")))
+
+    ;;@doc (trace-timeline events [names])
+    ;;@category Actor
+    ;;@module std.actor.trace
+    ;; Trace events as a timeline: an alist with 'lanes (one per actor, in
+    ;; the order first seen: 'id and 'label), 'spans (time on a scheduler
+    ;; thread, from in to out: 'lane 'start 'end 'tone 'label, where tone is
+    ;; "busy" when the actor ran out of budget and "error" when it failed),
+    ;; 'marks (spawn, exit, crash, link: 'lane 'at 'kind 'label) and
+    ;; 'arrows (messages: 'from 'to 'at 'label). An actor still running when
+    ;; the events end gets a span up to the last event. `names` is a list of
+    ;; (pid . name) pairs used as lane labels. The parts go to chart:timeline.
+    ;;@example
+    ;; (cdr (assq 'lanes (trace-timeline (trace-events))))
+    (defun trace-timeline (events . rest)
+      (let ((names (%names-map rest))
+            (lanes '())
+            (seen (hash-map))
+            (running (hash-map))
+            (spans '())
+            (marks '())
+            (arrows '())
+            (latest 0))
+        (letrec ((lane!
+                   (lambda (pid)
+                     (and
+                       pid
+                       (let ((id (%pid-id pid)))
+                         (unless (hash-map-ref seen id #f)
+                           (set! seen (hash-map-assoc seen id #t))
+                           (set! lanes (cons id lanes)))
+                         id))))
+                 (span!
+                   (lambda (id start end tone label)
+                     (set! spans
+                       (cons
+                         (list (cons 'lane id) (cons 'start start) (cons 'end end) (cons 'tone tone) (cons 'label label))
+                         spans))))
+                 (mark!
+                   (lambda (id at kind label)
+                     (when id
+                       (set! marks
+                         (cons (list (cons 'lane id) (cons 'at at) (cons 'kind kind) (cons 'label label)) marks))))))
+          (for-each
+            (lambda (event)
+              (let ((kind (%field event 'kind))
+                    (at (%field event 'time))
+                    (id (lane! (%field event 'pid)))
+                    (peer (%field event 'peer))
+                    (reason (%field event 'reason)))
+                (set! latest at)
+                (cond ((not id) (when (eq? kind 'spawn) (mark! (lane! peer) at "start" "spawned")))
+                  ((eq? kind 'in) (set! running (hash-map-assoc running id at)))
+                  ((eq? kind 'out)
+                   (let ((start (hash-map-ref running id #f)))
+                     (when start
+                       (set! running (hash-map-dissoc running id))
+                       (span! id start at (%slice-tone reason) (display->string reason)))))
+                  ((eq? kind 'spawn)
+                   (mark! (lane! peer) at "start" (string-append "spawned by " (%label names id))))
+                  ((eq? kind 'exit) (mark! id at "end" (string-append "exit: " (%reason-text reason))))
+                  ((eq? kind 'crash) (mark! id at "error" (string-append "crash: " (%reason-text reason))))
+                  ((member kind '(link unlink))
+                   (let ((other (lane! peer)))
+                     (mark!
+                       id
+                       at
+                       "link"
+                       (string-append (symbol->string kind) " " (if other (%label names other) "?")))))
+                  ((eq? kind 'send)
+                   (let ((to (lane! peer)))
+                     (when to
+                       (set! arrows
+                         (cons
+                           (list
+                             (cons 'from id)
+                             (cons 'to to)
+                             (cons 'at at)
+                             (cons 'label (string-append (number->string (%field event 'size)) " bytes")))
+                           arrows)))))
+                  (#t #f))))
+            events)
+          (hash-map-fold (lambda (acc id start) (span! id start latest "busy" "running")) #f running)
+          (list
+            (cons 'lanes (map (lambda (id) (list (cons 'id id) (cons 'label (%label names id)))) (reverse lanes)))
+            (cons 'spans (reverse spans))
+            (cons 'marks (reverse marks))
+            (cons 'arrows (reverse arrows))))))
+
+    ;; A pair of actors in the message graph: #(from to count bytes).
+    (defun %pair-key (from to) (string-append from "|" to))
+
+    (defun %pair-text (pair)
+      (let ((count (vector-ref pair 2)))
+        (string-append
+          (number->string count)
+          (if (= count 1) " msg, " " msgs, ")
+          (number->string (vector-ref pair 3))
+          " bytes")))
+
+    ;; Keys of the one-way pairs that close a cycle, found depth first.
+    (defun %back-pairs (ids one-way)
+      (let ((out (foldl
+                   (lambda (m pair)
+                     (let ((from (vector-ref pair 0)))
+                       (hash-map-assoc m from (cons (vector-ref pair 1) (hash-map-ref m from '())))))
+                   (hash-map)
+                   one-way))
+            (state (hash-map))
+            (back (hash-map)))
+        (letrec ((visit
+                   (lambda (id)
+                     (set! state (hash-map-assoc state id 'active))
+                     (for-each
+                       (lambda (to)
+                         (let ((seen (hash-map-ref state to #f)))
+                           (cond ((eq? seen 'active) (set! back (hash-map-assoc back (%pair-key id to) #t)))
+                             ((not seen) (visit to))
+                             (#t #f))))
+                       (reverse (hash-map-ref out id '())))
+                     (set! state (hash-map-assoc state id 'done)))))
+          (for-each (lambda (id) (unless (hash-map-ref state id #f) (visit id))) ids))
+        back))
+
+    (defun %graph-edge (from to kind label)
+      (list (cons 'from from) (cons 'to to) (cons 'kind kind) (cons 'label label)))
+
+    ;;@doc (trace-message-graph events [names])
+    ;;@category Actor
+    ;;@module std.actor.trace
+    ;; Who sent messages to whom: an alist with 'nodes (one per actor: 'id
+    ;; 'label 'note, the messages it sent and received) and 'edges ('from
+    ;; 'to 'kind 'label). Two actors that message each other share one
+    ;; "bidirected" edge; a one-way edge that closes a cycle is drawn
+    ;; "undirected", its label saying the direction, so the graph stays
+    ;; acyclic. Messages an actor sends itself count on its node only.
+    ;; The parts go to chart:dag.
+    ;;@example
+    ;; (cdr (assq 'edges (trace-message-graph (trace-events))))
+    (defun trace-message-graph (events . rest)
+      (let ((names (%names-map rest)) (pairs (hash-map)) (order '()) (actors '()) (counts (hash-map)))
+        (letrec ((count!
+                   (lambda (id sent received)
+                     (let ((old (hash-map-ref counts id #f)))
+                       (unless old (set! actors (cons id actors)))
+                       (set! counts
+                         (hash-map-assoc
+                           counts
+                           id
+                           (if old (cons (+ (car old) sent) (+ (cdr old) received)) (cons sent received))))))))
+          (for-each
+            (lambda (event)
+              (let ((pid (%field event 'pid)) (peer (%field event 'peer)))
+                (when (and (eq? (%field event 'kind) 'send) pid peer)
+                  (let* ((from (%pid-id pid))
+                         (to (%pid-id peer))
+                         (key (%pair-key from to))
+                         (old (hash-map-ref pairs key #f))
+                         (size (%field event 'size)))
+                    (count! from 1 0)
+                    (count! to 0 1)
+                    (unless old (set! order (cons key order)))
+                    (set! pairs
+                      (hash-map-assoc
+                        pairs
+                        key
+                        (if old
+                          (vector from to (+ (vector-ref old 2) 1) (+ (vector-ref old 3) size))
+                          (vector from to 1 size))))))))
+            events))
+        (let* ((reverse-of
+                 (lambda (pair) (hash-map-ref pairs (%pair-key (vector-ref pair 1) (vector-ref pair 0)) #f)))
+               (between
+                 (filter
+                   (lambda (pair) (not (equal? (vector-ref pair 0) (vector-ref pair 1))))
+                   (map (lambda (key) (hash-map-ref pairs key #f)) (reverse order))))
+               (back
+                 (%back-pairs (reverse actors) (filter (lambda (pair) (not (reverse-of pair))) between)))
+               (says
+                 (lambda (pair)
+                   (string-append
+                     (%label names (vector-ref pair 0))
+                     " -> "
+                     (%label names (vector-ref pair 1))
+                     ": "
+                     (%pair-text pair))))
+               (drawn (hash-map))
+               (edge
+                 (lambda (pair)
+                   (let ((from (vector-ref pair 0)) (to (vector-ref pair 1)) (other (reverse-of pair)))
+                     (cond (other
+                            ;; Both ways: one edge, drawn when the pair is first met.
+                            (and
+                              (not (hash-map-ref drawn (%pair-key to from) #f))
+                              (begin
+                                (set! drawn (hash-map-assoc drawn (%pair-key from to) #t))
+                                (%graph-edge from to "bidirected" (string-append (says pair) "; " (says other))))))
+                       ((hash-map-ref back (%pair-key from to) #f) (%graph-edge from to "undirected" (says pair)))
+                       (#t (%graph-edge from to "directed" (%pair-text pair))))))))
+          (list
+            (cons
+              'nodes
+              (map
+                (lambda (id)
+                  (let ((sent-received (hash-map-ref counts id #f)))
+                    (list
+                      (cons 'id id)
+                      (cons 'label (%label names id))
+                      (cons
+                        'note
+                        (string-append
+                          "sent "
+                          (number->string (car sent-received))
+                          ", received "
+                          (number->string (cdr sent-received)))))))
+                (reverse actors)))
+            (cons 'edges (filter (lambda (e) e) (map edge between)))))))
+
+    ;; ---------------------------------------------------------- Chrome trace
+
+    (defun %chrome-event (ph name category at tid . more)
+      (apply hash-map "ph" ph "name" name "cat" category "ts" at "pid" 1 "tid" tid more))
+
+    ;;@doc (trace->chrome events [names])
+    ;;@category Actor
+    ;;@module std.actor.trace
+    ;; Trace events as Chrome trace JSON (the Trace Event Format), a string.
+    ;; Perfetto (ui.perfetto.dev, in any browser), the Firefox Profiler and
+    ;; chrome://tracing open it: one track per actor, its time on a scheduler
+    ;; thread as slices, and spawns, exits, crashes, links and sends as
+    ;; instant events. `names` as for trace-timeline.
+    ;;@example
+    ;; (trace->chrome (trace-stop))
+    (defun trace->chrome (events . rest)
+      (let ((timeline (apply trace-timeline events rest)) (names (%names-map rest)) (tids (hash-map)))
+        (for-each
+          (lambda (lane) (set! tids (hash-map-assoc tids (%field lane 'id) (+ 1 (hash-map-size tids)))))
+          (%field timeline 'lanes))
+        (let ((tid (lambda (id) (hash-map-ref tids id 0))))
+          (json:write-string
+            (hash-map
+              "displayTimeUnit"
+              "ms"
+              "traceEvents"
+              (list->vector
+                (append
+                  (map
+                    (lambda (lane)
+                      (%chrome-event
+                        "M"
+                        "thread_name"
+                        "__metadata"
+                        0
+                        (tid (%field lane 'id))
+                        "args"
+                        (hash-map "name" (%field lane 'label))))
+                    (%field timeline 'lanes))
+                  (map
+                    (lambda (span)
+                      (%chrome-event
+                        "X"
+                        "run"
+                        "actor"
+                        (%field span 'start)
+                        (tid (%field span 'lane))
+                        "dur"
+                        (- (%field span 'end) (%field span 'start))
+                        "args"
+                        (hash-map "until" (%field span 'label))))
+                    (%field timeline 'spans))
+                  (map
+                    (lambda (mark)
+                      (%chrome-event
+                        "i"
+                        (%field mark 'label)
+                        (%field mark 'kind)
+                        (%field mark 'at)
+                        (tid (%field mark 'lane))
+                        "s"
+                        "t"))
+                    (%field timeline 'marks))
+                  (map
+                    (lambda (arrow)
+                      (%chrome-event
+                        "i"
+                        (string-append "send to " (%label names (%field arrow 'to)) ", " (%field arrow 'label))
+                        "message"
+                        (%field arrow 'at)
+                        (tid (%field arrow 'from))
+                        "s"
+                        "t"))
+                    (%field timeline 'arrows)))))))))
+
+    ;;@doc (trace-write-chrome path events [names])
+    ;;@category Actor
+    ;;@module std.actor.trace
+    ;; Write trace->chrome of `events` to the file `path`, to open in Perfetto.
+    ;;@example
+    ;; (trace-write-chrome "actors.json" (trace-stop))
+    (defun trace-write-chrome (path events . rest)
+      (let ((port (open-output-file path)))
+        (write-string (apply trace->chrome events rest) port)
+        (close-port port)
+        path))))

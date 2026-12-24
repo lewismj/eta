@@ -385,6 +385,13 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%actor-receive",        2, false);
     r("%actor-mailbox-len",    0, false);
     r("%actor-process-info",   1, true);
+    r("%actor-list",           0, false);
+    r("%actor-scheduler-stats", 0, false);
+    r("%actor-trace-start",    4, false);
+    r("%actor-trace-stop",     0, false);
+    r("%actor-trace-events",   0, false);
+    r("%actor-trace-dropped",  0, false);
+    r("%actor-crash-reports-to", 1, true);
     r("%actor-trap-exit!",     1, false);
     r("%actor-set-mailbox-limit!", 1, true);
     r("%actor-link",           1, false);

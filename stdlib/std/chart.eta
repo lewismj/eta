@@ -29,7 +29,8 @@
     chart:bars
     chart:heatmap
     chart:surface
-    chart:dag)
+    chart:dag
+    chart:timeline)
   (begin
 
     ;;@doc (chart:field row spec)
@@ -443,4 +444,76 @@
           (pair-handler on-edge)
           'on-connect
           (pair-handler on-connect)
-          (%chart-without opts '(selectable on-select on-edge on-connect)))))))
+          (%chart-without opts '(selectable on-select on-edge on-connect)))))
+
+    ;; A timeline item as a hash map: its lane fields as ids, the rest as given.
+    (defun %chart-timeline-item (row lane-fields names)
+      (unless (or (hash-map? row) (pair? row)) (error "chart:timeline: an item must be a map or alist" row))
+      (apply
+        hash-map
+        (append
+          (foldl
+            (lambda (acc name)
+              (let ((v (%chart-dag-field row name)))
+                (unless v (error "chart:timeline: an item needs" name row))
+                (append acc (list (symbol->string name) (%chart-dag-id v)))))
+            '()
+            lane-fields)
+          (%chart-dag-present row names))))
+
+    ;;@doc (chart:timeline lanes . props)
+    ;;@category Chart
+    ;;@module std.chart
+    ;; Lanes of time, one per row: spans on each lane, point marks, and
+    ;; arrows from one lane to another at an instant. Times are microseconds.
+    ;; `lanes` are ids, or maps / alists with 'id and optional 'label and
+    ;; 'note (shown on hover). Props: 'spans, maps with 'lane 'start 'end and
+    ;; optional 'tone ("busy", "waiting", "error", "muted") and 'label;
+    ;; 'marks, maps with 'lane 'at and optional 'kind ("start", "end",
+    ;; "error", "link", "point") and 'label; 'arrows, maps with 'from 'to
+    ;; 'at and optional 'label. 'window shows only the last `window`
+    ;; microseconds up to the latest time (or 'now), so a live timeline
+    ;; scrolls. Also 'title, 'subtitle, 'height (scrolls when the lanes are
+    ;; taller), 'selected (a lane id) and 'on-select (called with the lane id).
+    ;;@example
+    ;; (chart:timeline '("a" "b") 'spans (list (hash-map 'lane "a" 'start 0 'end 120)))
+    (defun chart:timeline (lanes . opts)
+      (let* ((ls (map
+                   (lambda (l)
+                     (if (or (string? l) (symbol? l) (number? l))
+                       (let ((id (%chart-dag-id l))) (hash-map "id" id "label" id))
+                       (let ((id (%chart-dag-field l 'id)))
+                         (unless id (error "chart:timeline: lane without an 'id" l))
+                         (apply hash-map "id" (%chart-dag-id id) (%chart-dag-present l '(label note))))))
+                   lanes))
+             (ids (map (lambda (l) (hash-map-ref l "id")) ls))
+             (spans
+               (map
+                 (lambda (r) (%chart-timeline-item r '(lane) '(start end tone label)))
+                 (%chart-opt opts 'spans '())))
+             (marks
+               (map (lambda (r) (%chart-timeline-item r '(lane) '(at kind label))) (%chart-opt opts 'marks '())))
+             (arrows
+               (map (lambda (r) (%chart-timeline-item r '(from to) '(at label))) (%chart-opt opts 'arrows '())))
+             (selected (%chart-opt opts 'selected #f))
+             (on-select (%chart-opt opts 'on-select #f)))
+        (apply
+          ui:node
+          'timeline
+          'lanes
+          ls
+          'spans
+          spans
+          'marks
+          marks
+          'arrows
+          arrows
+          'selected
+          (and selected (%chart-dag-id selected))
+          'on-select
+          (and
+            on-select
+            (lambda (ev)
+              (let ((id (ui:event-ref ev "id" #f)))
+                (when (and (string? id) (member id ids)) (on-select id)))))
+          (%chart-without opts '(spans marks arrows selected on-select)))))))

@@ -53,6 +53,8 @@ public:
             DownSignal,
             NodeUp,
             NodeDown,
+            /// An actor failed: `pid` and its `reason`, for an actor that asked with crash_reports_to.
+            CrashReport,
         };
 
         Kind kind{Kind::Payload};
@@ -78,6 +80,7 @@ public:
             std::uint64_t reference,
             std::string node_name,
             ExitReason exit_reason);
+        [[nodiscard]] static Message make_crash_report(types::Pid failed_pid, ExitReason exit_reason);
     };
 
     using MatchDecision = std::expected<bool, error::RuntimeError>;

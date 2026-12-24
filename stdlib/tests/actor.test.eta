@@ -95,6 +95,91 @@
                   (assert-true (pair? msg))
                   (assert-equal 'noproc (car (cdr (cdr (cdr (cdr msg))))))))))
           (make-test
+            "actor-list shows every live actor with its name and mailbox"
+            (lambda ()
+              (letrec ((row-of
+                         (lambda (pid rows)
+                           (cond
+                             ((null? rows) #f)
+                             ((equal? pid (cdr (assq 'pid (car rows)))) (car rows))
+                             (else (row-of pid (cdr rows)))))))
+                (let* ((me (self))
+                       (child
+                         (spawn
+                           (lambda ()
+                             (receive-match (lambda (m) (eq? m 'stop-listed)) 10000)
+                             (send me 'listed-stopped)))))
+                  (assert-true (register 'listed-child child))
+                  ;; Not what the child waits for: both stay in its mailbox.
+                  (send child 'first)
+                  (send child 'second)
+                  (let ((row (row-of child (actor-list))))
+                    (assert-true (pair? row))
+                    (assert-equal 'listed-child (cdr (assq 'registered-name row)))
+                    (assert-equal 2 (cdr (assq 'message-queue-len row)))
+                    (assert-true (member (cdr (assq 'state row)) '(runnable running waiting)))
+                    (assert-true (>= (cdr (assq 'reductions row)) 0)))
+                  (assert-true (pair? (row-of me (actor-list))))
+                  (send child 'stop-listed)
+                  (assert-equal
+                    'listed-stopped
+                    (receive-match (lambda (m) (eq? m 'listed-stopped)) 2000))
+                  (let
+                    loop
+                    ((tries 40))
+                    (when (and (alive? child) (> tries 0))
+                      (receive-match (lambda (m) #f) 50)
+                      (loop (- tries 1))))
+                  (assert-equal #f (row-of child (actor-list)))))))
+          (make-test
+            "scheduler-stats gives the mode and the scheduler's counters"
+            (lambda ()
+              (let* ((stats (scheduler-stats)) (mode (cdr (assq 'mode stats))))
+                (assert-true (member mode '(pool pool-shadow thread-per-actor)))
+                (assert-true (>= (cdr (assq 'actors stats)) 1))
+                (when (eq? mode 'pool) (assert-true (>= (cdr (assq 'schedulers stats)) 1)))
+                (for-each
+                  (lambda (key)
+                    (let ((entry (assq key stats)))
+                      (assert-true (pair? entry))
+                      (assert-true (integer? (cdr entry)))
+                      (assert-true (>= (cdr entry) 0))))
+                  '(schedulers actors runnable global-queue enqueued dequeued steals wakeups
+                    stall-handoffs stalled-threads)))))
+          (make-test
+            "crash-reports-to sends a crash report for each failure, until stopped"
+            (lambda ()
+              (letrec ((report-for?
+                         (lambda (pid)
+                           (lambda (m)
+                             (and (pair? m) (eq? (car m) 'crash-report) (equal? (car (cdr m)) pid)))))
+                       (await-down
+                         (lambda (started)
+                           (receive-match
+                             (lambda (m)
+                               (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) (cdr started))))
+                             5000))))
+                (assert-true (crash-reports-to (self)))
+                (let* ((started (spawn-monitor (lambda () (error "crash report boom"))))
+                       (child (car started))
+                       (report (receive-match (report-for? child) 5000)))
+                  (assert-true (pair? report))
+                  (let ((reason (car (cdr (cdr report)))))
+                    (assert-equal 'error (car reason))
+                    (assert-equal "crash report boom" (car (cdr reason))))
+                  (assert-true (pair? (await-down started))))
+                ;; A killed actor is not reported.
+                (let* ((started (spawn-monitor (lambda () (receive-after 10000))))
+                       (child (car started)))
+                  (kill child)
+                  (assert-true (pair? (await-down started)))
+                  (assert-equal #f (receive-match (report-for? child) 300)))
+                (assert-true (crash-reports-to (self) #f))
+                (let* ((started (spawn-monitor (lambda () (error "not reported"))))
+                       (child (car started)))
+                  (assert-true (pair? (await-down started)))
+                  (assert-equal #f (receive-match (report-for? child) 300))))))
+          (make-test
             "a failed actor says why: (error message place) in DOWN and EXIT"
             (lambda ()
               (trap-exit! #t)

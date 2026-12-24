@@ -458,6 +458,42 @@
             (assert-equal '("c" "a") (vector-ref got 2)))
           (assert-true (raises? (lambda () (chart:dag '("a") '((a -> zz)))))))))
 
+    (define test-chart-timeline
+      (make-test
+        "chart:timeline: lanes, spans, marks, arrows and the lane handler"
+        (lambda ()
+          (let* ((got (vector #f))
+                 (t (chart:timeline
+                      (list 'a (list (cons 'id "b") (cons 'label "Bee") (cons 'note "the b actor")))
+                      'spans
+                      (list (hash-map 'lane 'a 'start 0 'end 120 'tone "busy"))
+                      'marks
+                      (list (list (cons 'lane "b") (cons 'at 130) (cons 'kind "error") (cons 'label "boom")))
+                      'arrows
+                      (list (hash-map 'from 'a 'to 'b 'at 60 'label "12 bytes"))
+                      'window
+                      1000
+                      'selected
+                      'b
+                      'on-select
+                      (lambda (id) (vector-set! got 0 id))))
+                 (p (wire-props t))
+                 (lanes (hash-map-ref p "lanes")))
+            (assert-equal '("a" "b") (map (lambda (l) (hash-map-ref l "id")) lanes))
+            (assert-equal "Bee" (hash-map-ref (cadr lanes) "label"))
+            (assert-equal "the b actor" (hash-map-ref (cadr lanes) "note"))
+            (assert-equal "a" (hash-map-ref (car (hash-map-ref p "spans")) "lane"))
+            (assert-equal 120 (hash-map-ref (car (hash-map-ref p "spans")) "end"))
+            (assert-equal "error" (hash-map-ref (car (hash-map-ref p "marks")) "kind"))
+            (assert-equal "b" (hash-map-ref (car (hash-map-ref p "arrows")) "to"))
+            (assert-equal 1000 (hash-map-ref p "window"))
+            (assert-equal "b" (hash-map-ref p "selected"))
+            ((handler-of t "on-select") (hash-map "id" "b"))
+            ;; unknown lanes never reach the app
+            ((handler-of t "on-select") (hash-map "id" "zz"))
+            (assert-equal "b" (vector-ref got 0)))
+          (assert-true (raises? (lambda () (chart:timeline '("a") 'spans (list (hash-map 'start 0 'end 1)))))))))
+
     (defun cadddr (xs) (car (cdr (cdr (cdr xs)))))
 
     (define test-markdown
@@ -787,6 +823,7 @@
           test-chart-area-and-band
           test-chart-bars
           test-chart-dag
+          test-chart-timeline
           test-markdown
           test-progress
           test-chart-heatmap

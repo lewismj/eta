@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -737,6 +738,81 @@ BOOST_AUTO_TEST_CASE(pool_lock_contention_profile_opt_in) {
                     << std::setw(13) << per_msg(stats.scheduler_wakeups) << "\n";
     }
     std::cout << lock_report.str();
+}
+
+/**
+ * What tracing costs (actor plan step 5). Spawn (spawn an actor that sends
+ * one message and ends) and round trip (a message to an echo actor and
+ * back) on the pool, with tracing off, on but keeping nothing (the filter
+ * turns every event away), and on keeping every event. Opt-in:
+ * ETA_ACTOR_TRACE_PROFILE=1 (counts: ETA_ACTOR_TRACE_SPAWNS,
+ * ETA_ACTOR_TRACE_ROUNDS). Reports the median of 5 runs; asserts nothing.
+ */
+BOOST_AUTO_TEST_CASE(trace_cost_profile_opt_in) {
+    if (!parse_bool_env_flag("ETA_ACTOR_TRACE_PROFILE")) {
+        BOOST_TEST_MESSAGE("ETA_ACTOR_TRACE_PROFILE not set; skipping trace cost profile");
+        return;
+    }
+    const auto spawns = parse_size_t_env("ETA_ACTOR_TRACE_SPAWNS", 5000u);
+    const auto rounds = parse_size_t_env("ETA_ACTOR_TRACE_ROUNDS", 50000u);
+    constexpr int kRuns = 5;
+
+    struct Mode {
+        const char* label;
+        const char* setup;
+    };
+    const Mode modes[] = {
+        {"off", ""},
+        {"on, keeps none", "(trace-start 'actors (list echo-pid) 'kinds '(link))"},
+        {"on, keeps all", "(trace-start 'buffer-size 65536)"},
+    };
+
+    std::cout << "actor trace cost: " << spawns << " spawns, " << rounds
+              << " round trips, median of " << kRuns << " runs\n";
+    std::cout << "  mode              spawn us   round trip us\n";
+    ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+    for (const auto& mode : modes) {
+        std::vector<double> spawn_us;
+        std::vector<double> round_trip_us;
+        for (int run = 0; run < kRuns; ++run) {
+            DriverHarness harness;
+            std::ostringstream src;
+            src << "(module actor.trace_cost_" << run << "\n"
+                << "  (import std.actor std.actor.trace std.time)\n"
+                << "  (export result)\n"
+                << "  (define me (self))\n"
+                << "  (defun echo ()\n"
+                << "    (let ((m (receive-after 'wait)))\n"
+                << "      (if (eq? m 'stop) 'ok (begin (send me m) (echo)))))\n"
+                << "  (define echo-pid (spawn (lambda () (echo))))\n"
+                << "  (defun spawn-many (k)\n"
+                << "    (when (> k 0) (spawn (lambda () (send me 'up))) (spawn-many (- k 1))))\n"
+                << "  (defun await-up (k)\n"
+                << "    (when (> k 0) (receive-match (lambda (m) (eq? m 'up)) 60000) (await-up (- k 1))))\n"
+                << "  (defun ping (k)\n"
+                << "    (when (> k 0) (send echo-pid k) (receive-after 'wait) (ping (- k 1))))\n"
+                << "  " << mode.setup << "\n"
+                << "  (define t0 (time:monotonic-ms))\n"
+                << "  (spawn-many " << spawns << ")\n"
+                << "  (await-up " << spawns << ")\n"
+                << "  (define t1 (time:monotonic-ms))\n"
+                << "  (ping " << rounds << ")\n"
+                << "  (define t2 (time:monotonic-ms))\n"
+                << "  (trace-stop)\n"
+                << "  (send echo-pid 'stop)\n"
+                << "  (define result (+ (* (- t1 t0) 1000000) (- t2 t1))))\n";
+            const auto packed = harness.as_int(harness.run_module(src.str()));
+            spawn_us.push_back(static_cast<double>(packed / 1000000) * 1000.0 / static_cast<double>(spawns));
+            round_trip_us.push_back(static_cast<double>(packed % 1000000) * 1000.0 / static_cast<double>(rounds));
+        }
+        const auto median = [](std::vector<double> values) {
+            std::sort(values.begin(), values.end());
+            return values[values.size() / 2];
+        };
+        std::cout << "  " << std::left << std::setw(16) << mode.label << std::right << std::fixed
+                  << std::setprecision(2) << std::setw(10) << median(spawn_us)
+                  << std::setw(16) << median(round_trip_us) << "\n";
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

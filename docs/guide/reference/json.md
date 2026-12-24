@@ -81,10 +81,11 @@ argument list. Both symbol (`'keep-integers-exact?`) and keyword
 The same mapping is used in reverse by `json:write` / `json:write-string`,
 with these additional conventions:
 
-- Hash-map keys are coerced to strings via `display`. Use string keys
-  (or symbols whose printed form is the desired key) for stable
-  serialisation.
-- Pairs / proper lists serialise as JSON arrays, mirroring vectors.
+- Hash-map keys must be strings or symbols (a symbol writes as its name);
+  any other key is an error.
+- Symbols write as strings, so they do not read back as symbols.
+- NaN and infinities are refused.
+- Lists other than `'()` are refused: write arrays as vectors (`list->vector`).
 - `'()` (the empty list) serialises as `null`.
 
 ---

@@ -488,6 +488,19 @@ std::expected<LispVal, RuntimeError> decode_actor_message(
             return make_list(heap, values);
         }
 
+        case MessageKind::CrashReport: {
+            auto sym_report = memory::factory::make_symbol(intern_table, "crash-report");
+            if (!sym_report.has_value()) return std::unexpected(sym_report.error());
+            auto failed_pid = memory::factory::make_pid(heap, message.pid);
+            if (!failed_pid.has_value()) return std::unexpected(failed_pid.error());
+            auto roots = heap.make_external_root_frame();
+            roots.push(*failed_pid);
+            auto reason = decode_exit_reason(message.reason, heap, intern_table);
+            if (!reason.has_value()) return std::unexpected(reason.error());
+            std::array<LispVal, 3> values{*sym_report, *failed_pid, *reason};
+            return make_list(heap, values);
+        }
+
         case MessageKind::NodeDown: {
             auto sym_nodedown = memory::factory::make_symbol(intern_table, "nodedown");
             if (!sym_nodedown.has_value()) return std::unexpected(sym_nodedown.error());
@@ -725,6 +738,136 @@ std::expected<LispVal, RuntimeError> encode_process_info_alist(
     }
 
     return make_list(heap, std::span<const LispVal>(entries));
+}
+
+constexpr std::array<std::string_view, actor::kTraceEventKindCount> kTraceKindNames{
+    "spawn", "exit", "link", "unlink", "send", "receive", "in", "out", "crash"};
+
+/// Builds an alist, keeping each new value rooted until the list is made.
+class AlistBuilder {
+public:
+    AlistBuilder(Heap& heap, InternTable& intern_table)
+        : heap_(heap), intern_table_(intern_table), roots_(heap.make_external_root_frame()) {}
+
+    std::expected<void, RuntimeError> add(
+        std::string_view key,
+        std::expected<LispVal, RuntimeError> value) {
+        if (!value.has_value()) return std::unexpected(value.error());
+        roots_.push(*value);
+        auto key_symbol = memory::factory::make_symbol(intern_table_, std::string(key));
+        if (!key_symbol.has_value()) return std::unexpected(key_symbol.error());
+        roots_.push(*key_symbol);
+        auto pair = memory::factory::make_cons(heap_, *key_symbol, *value);
+        if (!pair.has_value()) return std::unexpected(pair.error());
+        roots_.push(*pair);
+        entries_.push_back(*pair);
+        return {};
+    }
+
+    std::expected<LispVal, RuntimeError> finish() {
+        return make_list(heap_, std::span<const LispVal>(entries_));
+    }
+
+private:
+    Heap& heap_;
+    InternTable& intern_table_;
+    Heap::ExternalRootFrame roots_;
+    std::vector<LispVal> entries_{};
+};
+
+std::expected<LispVal, RuntimeError> encode_optional_pid(const types::Pid& pid, Heap& heap) {
+    if (pid.actor_id == 0 && pid.node_id == 0) return nanbox::False;
+    return memory::factory::make_pid(heap, pid);
+}
+
+/**
+ * One event as an alist: kind, time (microseconds since the trace started),
+ * pid, peer (#f when none) and size (message bytes; 0 for other kinds), then
+ * reason for exit (the exit reason) and out (the yield reason), and message
+ * for send and receive when the trace keeps contents (#f if it cannot be read).
+ */
+std::expected<LispVal, RuntimeError> encode_trace_event(
+    const actor::TraceEvent& event,
+    Heap& heap,
+    InternTable& intern_table) {
+    AlistBuilder alist(heap, intern_table);
+    const auto kind_index = static_cast<std::size_t>(event.kind);
+    if (auto r = alist.add(
+            "kind",
+            memory::factory::make_symbol(intern_table, std::string(kTraceKindNames[kind_index])));
+        !r) return std::unexpected(r.error());
+    if (auto r = alist.add("time", memory::factory::make_fixnum(heap, event.time_ns / 1000)); !r) {
+        return std::unexpected(r.error());
+    }
+    if (auto r = alist.add("pid", encode_optional_pid(event.pid, heap)); !r) {
+        return std::unexpected(r.error());
+    }
+    if (auto r = alist.add("peer", encode_optional_pid(event.peer, heap)); !r) {
+        return std::unexpected(r.error());
+    }
+    if (auto r = alist.add("size", make_fixnum_u64(heap, event.size)); !r) {
+        return std::unexpected(r.error());
+    }
+    if ((event.kind == actor::TraceEventKind::Exit || event.kind == actor::TraceEventKind::Crash)
+        && event.reason) {
+        if (auto r = alist.add("reason", decode_exit_reason(*event.reason, heap, intern_table)); !r) {
+            return std::unexpected(r.error());
+        }
+    }
+    if (event.kind == actor::TraceEventKind::Out) {
+        if (auto r = alist.add(
+                "reason",
+                encode_yield_reason(
+                    static_cast<actor::ActorSystem::YieldReason>(event.detail),
+                    intern_table));
+            !r) return std::unexpected(r.error());
+    }
+    if (event.contents) {
+        /// A message that cannot be read back here (it is the sender's bytes) shows as #f.
+        auto decoded = decode_binary_payload(*event.contents, heap, intern_table);
+        if (auto r = alist.add("message", decoded.has_value() ? *decoded : nanbox::False); !r) {
+            return std::unexpected(r.error());
+        }
+    }
+    return alist.finish();
+}
+
+std::expected<LispVal, RuntimeError> encode_trace_events(
+    const std::vector<actor::TraceEvent>& events,
+    Heap& heap,
+    InternTable& intern_table) {
+    auto roots = heap.make_external_root_frame();
+    std::vector<LispVal> rows;
+    rows.reserve(events.size());
+    for (const auto& event : events) {
+        auto row = encode_trace_event(event, heap, intern_table);
+        if (!row.has_value()) return std::unexpected(row.error());
+        roots.push(*row);
+        rows.push_back(*row);
+    }
+    return make_list(heap, std::span<const LispVal>(rows));
+}
+
+/// The elements of a proper list, or an error naming `what`.
+std::expected<std::vector<LispVal>, RuntimeError> list_elements(
+    Heap& heap,
+    LispVal list,
+    std::string_view op_name,
+    std::string_view what) {
+    std::vector<LispVal> items;
+    while (list != nanbox::Nil) {
+        auto* cell = (ops::is_boxed(list) && ops::tag(list) == Tag::HeapObject)
+            ? heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(list))
+            : nullptr;
+        if (!cell) {
+            return std::unexpected(RuntimeError{VMError{
+                RuntimeErrorCode::TypeError,
+                std::string(op_name) + ": " + std::string(what) + " must be #t or a list"}});
+        }
+        items.push_back(cell->car);
+        list = cell->cdr;
+    }
+    return items;
 }
 
 } // namespace
@@ -1090,6 +1233,237 @@ void PrimReg::register_actor_bridge() {
             auto value = encode_process_info_value(*info, *key, heap, intern_table);
             if (!value.has_value()) return std::unexpected(value.error());
             return *value;
+        });
+
+    /// (%actor-list): the process-info of every live actor, in pid order.
+    env.register_builtin("%actor-list", 0, false,
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-list: actor system is not available"}});
+            }
+
+            auto roots = heap.make_external_root_frame();
+            std::vector<LispVal> rows;
+            for (const auto& info : vm->actor_system()->list_processes()) {
+                /// An exited actor is gone, even while its record is cleared away.
+                if (!info.alive) continue;
+                auto row = encode_process_info_alist(info, heap, intern_table);
+                if (!row.has_value()) return std::unexpected(row.error());
+                roots.push(*row);
+                rows.push_back(*row);
+            }
+            return make_list(heap, std::span<const LispVal>(rows));
+        });
+
+    /// (%actor-scheduler-stats): an alist of the scheduler's counters.
+    env.register_builtin("%actor-scheduler-stats", 0, false,
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-scheduler-stats: actor system is not available"}});
+            }
+
+            using Mode = actor::ActorSystem::SchedulerMode;
+            const auto stats = vm->actor_system()->scheduler_stats();
+            const char* mode = "pool";
+            if (stats.mode == Mode::ThreadPerActor) mode = "thread-per-actor";
+            if (stats.mode == Mode::PoolShadow) mode = "pool-shadow";
+
+            auto roots = heap.make_external_root_frame();
+            std::vector<LispVal> entries;
+            auto add = [&](std::string_view key, std::expected<LispVal, RuntimeError> value)
+                -> std::expected<void, RuntimeError> {
+                if (!value.has_value()) return std::unexpected(value.error());
+                roots.push(*value);
+                auto key_symbol = memory::factory::make_symbol(intern_table, std::string(key));
+                if (!key_symbol.has_value()) return std::unexpected(key_symbol.error());
+                roots.push(*key_symbol);
+                auto pair = memory::factory::make_cons(heap, *key_symbol, *value);
+                if (!pair.has_value()) return std::unexpected(pair.error());
+                roots.push(*pair);
+                entries.push_back(*pair);
+                return {};
+            };
+
+            const std::array<std::pair<std::string_view, std::uint64_t>, 10> counters{{
+                {"schedulers", stats.worker_count},
+                {"actors", stats.live_actors},
+                {"runnable", stats.runnable_queue_depth},
+                {"global-queue", stats.global_queue_depth},
+                {"enqueued", stats.enqueued},
+                {"dequeued", stats.dequeued},
+                {"steals", stats.steals},
+                {"wakeups", stats.scheduler_wakeups},
+                {"stall-handoffs", stats.stall_handoffs},
+                {"stalled-threads", stats.stalled_threads},
+            }};
+            if (auto added = add("mode", memory::factory::make_symbol(intern_table, mode)); !added) {
+                return std::unexpected(added.error());
+            }
+            for (const auto& [key, value] : counters) {
+                if (auto added = add(key, make_fixnum_u64(heap, value)); !added) {
+                    return std::unexpected(added.error());
+                }
+            }
+            return make_list(heap, std::span<const LispVal>(entries));
+        });
+
+    /**
+     * (%actor-trace-start actors kinds contents? buffer-size): start a trace.
+     * actors: #t for every actor, or a list of pids and registered names
+     * (looked up now). kinds: #t for every kind, or a list of the symbols
+     * spawn exit link unlink send receive in out crash. Replaces a running trace.
+     */
+    env.register_builtin("%actor-trace-start", 4, false,
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-trace-start: actor system is not available"}});
+            }
+            constexpr std::string_view op = "%actor-trace-start";
+            actor::TraceOptions options;
+
+            if (args[0] != nanbox::True) {
+                auto actors = list_elements(heap, args[0], op, "actors");
+                if (!actors.has_value()) return std::unexpected(actors.error());
+                for (const auto item : *actors) {
+                    if (auto pid = try_decode_pid(heap, item)) {
+                        options.pids.push_back(*pid);
+                        continue;
+                    }
+                    auto name = decode_registry_name(intern_table, item, op);
+                    if (!name.has_value()) {
+                        return std::unexpected(RuntimeError{VMError{
+                            RuntimeErrorCode::TypeError,
+                            std::string(op) + ": actors must be pids or registered names"}});
+                    }
+                    auto pid = vm->actor_system()->whereis(*name);
+                    if (!pid.has_value()) {
+                        return std::unexpected(RuntimeError{VMError{
+                            RuntimeErrorCode::TypeError,
+                            std::string(op) + ": no actor is registered as " + *name}});
+                    }
+                    options.pids.push_back(*pid);
+                }
+                /// An empty list would mean every actor: say none instead.
+                if (options.pids.empty()) {
+                    return std::unexpected(RuntimeError{VMError{
+                        RuntimeErrorCode::TypeError,
+                        std::string(op) + ": actors is empty (use #t for every actor)"}});
+                }
+            }
+
+            if (args[1] != nanbox::True) {
+                auto kinds = list_elements(heap, args[1], op, "kinds");
+                if (!kinds.has_value()) return std::unexpected(kinds.error());
+                options.kinds = 0;
+                for (const auto item : *kinds) {
+                    bool known = false;
+                    for (std::size_t i = 0; i < kTraceKindNames.size(); ++i) {
+                        if (symbol_eq(item, intern_table, kTraceKindNames[i])) {
+                            options.kinds |= 1u << i;
+                            known = true;
+                        }
+                    }
+                    if (!known) {
+                        return std::unexpected(RuntimeError{VMError{
+                            RuntimeErrorCode::TypeError,
+                            std::string(op)
+                                + ": kinds are spawn, exit, link, unlink, send, receive, in, out and crash"}});
+                    }
+                }
+            }
+
+            auto contents = decode_bool_option(args[2], op, "contents");
+            if (!contents.has_value()) return std::unexpected(contents.error());
+            options.contents = *contents;
+
+            auto buffer_size = decode_positive_int_option(heap, args[3], op, "buffer-size");
+            if (!buffer_size.has_value()) return std::unexpected(buffer_size.error());
+            options.buffer_size = static_cast<std::size_t>(*buffer_size);
+
+            vm->actor_system()->tracer().start(std::move(options));
+            return nanbox::True;
+        });
+
+    /// (%actor-trace-stop): stop the trace; the events not yet collected.
+    env.register_builtin("%actor-trace-stop", 0, false,
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-trace-stop: actor system is not available"}});
+            }
+            return encode_trace_events(vm->actor_system()->tracer().stop(), heap, intern_table);
+        });
+
+    /// (%actor-trace-events): the events since the last call; the trace runs on.
+    env.register_builtin("%actor-trace-events", 0, false,
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-trace-events: actor system is not available"}});
+            }
+            return encode_trace_events(vm->actor_system()->tracer().collect(), heap, intern_table);
+        });
+
+    /// (%actor-trace-dropped): events the running (or last) trace dropped.
+    env.register_builtin("%actor-trace-dropped", 0, false,
+        [rt](Args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-trace-dropped: actor system is not available"}});
+            }
+            return make_fixnum_u64(heap, vm->actor_system()->tracer().dropped());
+        });
+
+    /// (%actor-crash-reports-to pid [enabled?]): send pid (crash-report failed-pid reason) for each failure.
+    env.register_builtin("%actor-crash-reports-to", 1, true,
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto* vm = rt.vm();
+            if (!vm || !vm->actor_system()) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InternalError,
+                    "%actor-crash-reports-to: actor system is not available"}});
+            }
+            if (args.size() > 2) {
+                return std::unexpected(RuntimeError{VMError{
+                    RuntimeErrorCode::InvalidArity,
+                    "%actor-crash-reports-to: expected 1 or 2 arguments"}});
+            }
+            auto pid = expect_pid(heap, args[0], "%actor-crash-reports-to");
+            if (!pid.has_value()) return std::unexpected(pid.error());
+            bool enabled = true;
+            if (args.size() == 2) {
+                auto flag = decode_bool_option(args[1], "%actor-crash-reports-to", "enabled");
+                if (!flag.has_value()) return std::unexpected(flag.error());
+                enabled = *flag;
+            }
+            return vm->actor_system()->crash_reports_to(*pid, enabled) ? nanbox::True : nanbox::False;
         });
 
     env.register_builtin("%actor-trap-exit!", 1, false,

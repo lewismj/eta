@@ -238,9 +238,11 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(
         directory_.insert(process);
 
         /// Before the actor can run: under this lock, nothing can end it yet.
+        if (tracer_.enabled()) trace(TraceEventKind::Spawn, current_pid().value_or(types::Pid{}), process->pid);
         if (linker) {
             linker->links.insert(process->pid);
             process->links.insert(linker->pid);
+            trace(TraceEventKind::Link, linker->pid, process->pid);
         }
         if (watcher) {
             MonitorRef ref = next_monitor_ref_.fetch_add(1, std::memory_order_relaxed);
@@ -272,6 +274,7 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(
                 if (!bind_current_thread_pid(pid)) {
                     reason.kind = ExitReason::Kind::Error;
                 } else {
+                    trace(TraceEventKind::In, pid);
                     try {
                         process->entry(pid);
                         /// The entry returns normally from a failure it recorded.
@@ -284,6 +287,12 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(
                     }
                 }
 
+                if (tracer_.enabled()) trace(
+                    TraceEventKind::Out,
+                    pid,
+                    {},
+                    0,
+                    static_cast<std::uint8_t>(process->last_yield_reason.load(std::memory_order_relaxed)));
                 report_crash(pid, reason);
                 complete_actor(pid, reason);
                 unbind_current_thread_pid();
@@ -417,6 +426,13 @@ bool ActorSystem::current_actor_exited() const {
 ActorSystem::SendStatus ActorSystem::send_checked(const types::Pid& pid, BinaryMessage message) {
     // A send from an exited actor is dropped; as for any send, the sender is not told.
     if (current_actor_exited()) return SendStatus::Delivered;
+    if (tracer_.enabled()) trace(
+        TraceEventKind::Send,
+        current_pid().value_or(types::Pid{}),
+        pid,
+        message.size(),
+        0,
+        &message);
 
     if (pid.node_id == local_node_id_) {
         /// The common case, on the pool: no mutex_ at all.
@@ -646,6 +662,7 @@ bool ActorSystem::link(const types::Pid& lhs, const types::Pid& rhs) {
 
     left->links.insert(rhs);
     right->links.insert(lhs);
+    trace(TraceEventKind::Link, lhs, rhs);
     return true;
 }
 
@@ -658,6 +675,7 @@ bool ActorSystem::unlink(const types::Pid& lhs, const types::Pid& rhs) {
     bool changed = false;
     if (left) changed = left->links.erase(rhs) > 0 || changed;
     if (right) changed = right->links.erase(lhs) > 0 || changed;
+    if (changed) trace(TraceEventKind::Unlink, lhs, rhs);
     return changed;
 }
 
@@ -958,6 +976,7 @@ std::optional<ActorSystem::Message> ActorSystem::receive(
     if (auto* own = bound_process_for_non_blocking_receive(pid, timeout)) {
         auto message = own->mailbox->pop(timeout);
         mark_own_process_after_receive(*own);
+        trace_receive(pid, message);
         return message;
     }
 
@@ -984,6 +1003,7 @@ std::optional<ActorSystem::Message> ActorSystem::receive(
         }
     }
 
+    trace_receive(pid, message);
     return message;
 }
 
@@ -995,6 +1015,7 @@ ActorSystem::receive_matching(
     if (auto* own = bound_process_for_non_blocking_receive(pid, timeout)) {
         auto matched = own->mailbox->pop_matching(timeout, matcher);
         mark_own_process_after_receive(*own);
+        if (matched.has_value()) trace_receive(pid, *matched);
         return matched;
     }
 
@@ -1022,6 +1043,7 @@ ActorSystem::receive_matching(
         }
     }
 
+    if (matched.has_value()) trace_receive(pid, *matched);
     return matched;
 }
 
@@ -1172,8 +1194,12 @@ ActorSystem::SchedulerStats ActorSystem::scheduler_stats() const {
     SchedulerStats stats;
     stats.mode = scheduler_mode_;
     stats.system_lock = mutex_.stats();
+    for (const auto& [_, process] : processes_) {
+        if (process && process->alive.load(std::memory_order_acquire)) ++stats.live_actors;
+    }
     if (!scheduler_) return stats;
 
+    stats.worker_count = scheduler_->worker_count();
     const auto snapshot = scheduler_->stats_snapshot();
     stats.runnable_queue_depth = snapshot.runnable_queue_depth;
     stats.scheduler_wakeups = snapshot.scheduler_wakeups;
@@ -1315,11 +1341,18 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
     ExitReason reason;
     reason.kind = ExitReason::Kind::Normal;
 
+    trace(TraceEventKind::In, pid);
     try {
         process->entry(pid);
     } catch (...) {
         reason = error_reason_for(pid, describe_current_exception());
     }
+    if (tracer_.enabled()) trace(
+        TraceEventKind::Out,
+        pid,
+        {},
+        0,
+        static_cast<std::uint8_t>(process->last_yield_reason.load(std::memory_order_relaxed)));
 
     /**
      * The actor's state lock ends the slice: it clears in_dispatch and, for
@@ -2022,6 +2055,7 @@ void ActorSystem::terminate_actor_chain_unsafe(
             std::lock_guard state(process->state_mutex);
             if (!process->alive.load(std::memory_order_acquire)) continue;
             process->alive.store(false, std::memory_order_release);
+            trace(TraceEventKind::Exit, pid, {}, 0, 0, nullptr, &current_reason);
             process->run_state.store(RunState::Exited, std::memory_order_relaxed);
             retire_now = process->managed_by_scheduler
                 && !process->in_dispatch.load(std::memory_order_acquire);
@@ -2180,14 +2214,49 @@ void ActorSystem::set_crash_reporter(CrashReporter reporter) {
     crash_reporter_ = std::move(reporter);
 }
 
+bool ActorSystem::crash_reports_to(const types::Pid& watcher, bool enabled) {
+    if (enabled && (watcher.node_id != local_node_id_ || !pid_exists(watcher))) return false;
+    std::lock_guard lock(crash_reporter_mutex_);
+    auto found = std::find(crash_watchers_.begin(), crash_watchers_.end(), watcher);
+    if (enabled) {
+        if (found == crash_watchers_.end()) crash_watchers_.push_back(watcher);
+    } else if (found != crash_watchers_.end()) {
+        crash_watchers_.erase(found);
+    }
+    return true;
+}
+
 void ActorSystem::report_crash(const types::Pid& pid, const ExitReason& reason) {
     if (reason.kind != ExitReason::Kind::Error) return;
     if (!pid_exists(pid)) return;
+    trace(TraceEventKind::Crash, pid, {}, 0, 0, nullptr, &reason);
     CrashReport report{.pid = pid, .message = reason.message, .location = reason.location};
     CrashReporter reporter;
+    std::vector<types::Pid> watchers;
     {
         std::lock_guard lock(crash_reporter_mutex_);
         reporter = crash_reporter_;
+        watchers = crash_watchers_;
+    }
+    if (!watchers.empty()) {
+        /// As a message, like DOWN: it always gets in, whatever the mailbox limit.
+        std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
+        std::vector<types::Pid> gone;
+        {
+            std::lock_guard lock(mutex_);
+            for (const auto& watcher : watchers) {
+                if (!enqueue_message_unsafe(watcher, Message::make_crash_report(pid, reason), outbox)) {
+                    gone.push_back(watcher);
+                }
+            }
+        }
+        apply_outbox_messages(outbox);
+        if (!gone.empty()) {
+            std::lock_guard lock(crash_reporter_mutex_);
+            std::erase_if(crash_watchers_, [&gone](const types::Pid& watcher) {
+                return std::find(gone.begin(), gone.end(), watcher) != gone.end();
+            });
+        }
     }
     if (reporter) {
         reporter(report);

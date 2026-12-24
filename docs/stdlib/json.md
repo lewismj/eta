@@ -13,6 +13,7 @@ JSON read/write wrappers over the `%json-*` runtime primitives.
 | `(json:write value port)` | Serialise `value` to `port`. |
 | `(json:write-string value)` | Serialise `value` to a string. |
 
-JSON objects map to hash maps, arrays to lists, `null` to `'null`, and
-booleans to `#t` / `#f`.
+JSON objects map to hash maps (string keys), arrays to vectors, `null` to
+`'()`, and booleans to `#t` / `#f`. Writing takes the same values back:
+lists other than `'()` are refused, so pass arrays as vectors.
 

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <optional>
 #include <sstream>
 #include <span>
@@ -1639,6 +1640,65 @@ BOOST_AUTO_TEST_CASE(actor_distribution_remote_monitor_down_error_exit_exactly_o
     run_remote_monitor_exit_case(
         /*crash=*/true,
         eta::runtime::actor::ActorSystem::ExitReason::Kind::Error);
+}
+
+/// An actor stopped by a full mailbox ('stop) is reported as mailbox-full on another node.
+BOOST_AUTO_TEST_CASE(actor_distribution_remote_monitor_down_mailbox_full) {
+    using eta::runtime::actor::ActorSystem;
+    using eta::runtime::actor::MailboxFullAction;
+    using eta::runtime::actor::SpawnOptions;
+
+    ActorSystem server;
+    ActorSystem client;
+
+    auto server_pid = server.register_current_thread_actor();
+    auto client_pid = client.register_current_thread_actor();
+    BOOST_REQUIRE(server_pid.has_value());
+    BOOST_REQUIRE(client_pid.has_value());
+
+    establish_distribution_link(
+        server,
+        client,
+        "eta@server",
+        "eta@client",
+        "cookie-remote-mailbox-full",
+        loopback_endpoint());
+
+    std::promise<void> gate;
+    auto opened = gate.get_future().share();
+    /// Opens the gate on every way out, so a failed check cannot leave the worker blocked.
+    struct OpenGate {
+        std::promise<void>& gate;
+        ~OpenGate() {
+            try { gate.set_value(); } catch (const std::future_error&) {}
+        }
+    } open_gate{gate};
+    SpawnOptions options;
+    options.mailbox_limit = 2;
+    options.on_full = MailboxFullAction::Stop;
+    /// Never reads its mailbox.
+    auto worker = server.spawn(
+        [opened](const eta::runtime::types::Pid&) { opened.wait(); },
+        options);
+    BOOST_REQUIRE(worker.has_value());
+
+    auto monitor_ref = client.monitor(*client_pid, *worker);
+    BOOST_REQUIRE(monitor_ref.has_value());
+
+    /// Over the same link as the monitor request, so ordered after it.
+    for (std::uint8_t i = 1; i <= 3; ++i) {
+        BOOST_TEST(client.send(*worker, ActorSystem::BinaryMessage{i}));
+    }
+
+    auto down = client.receive(*client_pid, std::chrono::milliseconds(5000));
+    BOOST_REQUIRE(down.has_value());
+    BOOST_TEST(
+        static_cast<int>(down->kind)
+        == static_cast<int>(ActorSystem::Message::Kind::DownSignal));
+    BOOST_TEST(down->monitor_ref == *monitor_ref);
+    BOOST_TEST(
+        static_cast<int>(down->reason.kind)
+        == static_cast<int>(ActorSystem::ExitReason::Kind::MailboxFull));
 }
 
 /// A remote monitor on a process that has already gone gets DOWN noproc.

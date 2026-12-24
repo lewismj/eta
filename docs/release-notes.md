@@ -33,6 +33,28 @@
   mailbox is dropped; with `'refuse` the sender's `send/checked` gives
   `'mailbox-full`, with `'stop` the actor exits with reason `'mailbox-full`
   (also across nodes). EXIT and DOWN always get in. No limit is the default.
+- `actor-list` gives the `process-info` of every live actor on the node,
+  supervised or not, and `scheduler-stats` the scheduler's mode, threads,
+  live actors, queue depths and counters.
+- `std.actor.trace`: `trace-start` records what actors do (spawn, exit, link,
+  unlink, send, receive, and being scheduled in and out), for chosen actors and
+  kinds; `trace-stop` and `trace-events` give the events, oldest first, with
+  time, pid, peer and message size, and the messages too with `'contents #t`.
+  Each scheduler thread keeps its own buffer, dropping (and counting) the
+  oldest when full. Off by default, at one check per event; tracing never
+  makes an actor wait.
+- `(crash-reports-to pid)`: `pid` gets a message `(crash-report failed-pid
+  reason)` for each actor that fails with an error, as DOWN does for one it
+  monitors; `(crash-reports-to pid #f)` stops. Failures are also a `crash`
+  event in a trace.
+- Seeing a trace: `actor:timeline` (a lane per actor: its time on a scheduler
+  thread, spawns, exits, crashes and links, and messages as arrows between
+  lanes) and `actor:message-graph` (who messages whom, with counts) in
+  `std.actor.view`, for any std.ui app. They are built on new plain-data
+  functions, `trace-timeline` and `trace-message-graph`, and a new general
+  chart, `chart:timeline`, with a `'window` that scrolls as a live trace grows.
+- `trace->chrome` and `trace-write-chrome` write a trace as Chrome trace JSON,
+  for Perfetto (ui.perfetto.dev, in any browser) or the Firefox Profiler.
 
 ### Changed
 

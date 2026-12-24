@@ -37,6 +37,9 @@ and `std.net` for transport-level NNG sockets.
 | `(whereis name)` | Resolve local registered `name` to PID or `#f`. |
 | `(registered)` | Return all registered local names. |
 | `(process-info pid [key])` | Return process info alist or one keyed value (`'pid`, `'state`, `'last-yield-reason`, `'message-queue-len`, `'registered-name`, `'links`, `'monitors`, `'reductions`). `state` is one of `'runnable`, `'running`, `'waiting`. `#f` once `pid` has exited. `last-yield-reason` is one of `'none`, `'budget-exhausted`, `'blocked-on-receive`, `'finished`, `'error`. |
+| `(actor-list)` | The `process-info` alist of every live actor on this node, supervised or not, in pid order. |
+| `(scheduler-stats)` | The scheduler as an alist: `'mode` (`'pool`, `'pool-shadow` or `'thread-per-actor`), `'schedulers` (threads), `'actors` (alive now), `'runnable` and `'global-queue` (actors waiting to run), and the counters `'enqueued`, `'dequeued`, `'steals`, `'wakeups`, `'stall-handoffs`, `'stalled-threads`. |
+| `(crash-reports-to pid [enabled?])` | From now on send `pid` a message `(crash-report failed-pid reason)` for each actor on this node that fails with an error (`reason` as in DOWN: `(error "message" "file:line:col")`); `#f` stops. Killed actors are not reported. Like DOWN, it gets into a full mailbox; the stderr report goes on as well. `#f` when `pid` is not a live local actor. |
 | `(match-case matcher handler)` | Build one receive clause for `receive-match`. |
 | `(match-list head [arity])` | Match list messages by head value and optional tail arity. |
 | `(match-symbol sym)` | Match one symbol message by `eq?`. |

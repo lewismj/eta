@@ -848,6 +848,9 @@ Import modules explicitly.
 | `trap-exit!` | `(trap-exit! enabled?)` | Toggle trapped linked exits as mailbox messages |
 | `register` / `whereis` | `(register name pid)` / `(whereis name)` | Local name registry |
 | `process-info` | `(process-info pid [key])` | Process metadata/introspection |
+| `actor-list` | `(actor-list)` | `process-info` of every live actor |
+| `scheduler-stats` | `(scheduler-stats)` | Scheduler mode and counters |
+| `crash-reports-to` | `(crash-reports-to pid [enabled?])` | Crash reports as `(crash-report pid reason)` messages |
 
 Related modules: `std.actor.supervisor`, `std.actor.gen_server`,
 and `std.actor.node`.

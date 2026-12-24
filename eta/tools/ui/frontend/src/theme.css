@@ -719,6 +719,109 @@ body {
 
 /* -------------------------------------------------------------- heatmap */
 
+/* ------------------------------------------------------------- timeline */
+
+.timeline {
+  min-height: 0;
+}
+.timeline-area {
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: auto;
+  min-width: 0;
+}
+.timeline-svg {
+  display: block;
+}
+.tl-lane-bg {
+  fill: transparent;
+}
+.tl-lane-bg.odd {
+  fill: var(--accent-soft);
+  fill-opacity: 0.35;
+}
+.tl-lane-label {
+  font-size: var(--fs-s);
+  fill: var(--text-secondary);
+  dominant-baseline: middle;
+  cursor: pointer;
+}
+.tl-lane-label:focus-visible {
+  outline: none;
+  fill: var(--text-primary);
+}
+.tl-lane.selected .tl-lane-label {
+  fill: var(--text-primary);
+  font-weight: 600;
+}
+.tl-grid {
+  stroke: var(--grid);
+  stroke-width: 1;
+}
+.tl-tick-label {
+  font-size: var(--fs-xs);
+  fill: var(--text-muted);
+  text-anchor: middle;
+  font-variant-numeric: tabular-nums;
+}
+.tl-span {
+  fill: var(--series-1);
+}
+.tl-span.tone-busy {
+  fill: var(--series-4);
+}
+.tl-span.tone-waiting {
+  fill: var(--text-muted);
+  fill-opacity: 0.5;
+}
+.tl-span.tone-error {
+  fill: var(--critical);
+}
+.tl-span.tone-muted {
+  fill: var(--border-strong);
+}
+.tl-span:hover {
+  stroke: var(--text-primary);
+  stroke-width: 1.5;
+}
+.tl-arrow {
+  stroke: var(--text-muted);
+  stroke-width: 1;
+  stroke-opacity: 0.8;
+}
+.tl-arrow:hover {
+  stroke: var(--text-primary);
+  stroke-width: 2;
+}
+.tl-arrowhead {
+  fill: var(--text-muted);
+}
+.tl-mark {
+  fill: var(--accent);
+  stroke: var(--surface-chart);
+  stroke-width: 1;
+}
+.tl-mark.kind-start {
+  fill: var(--good);
+}
+.tl-mark.kind-end {
+  fill: var(--text-secondary);
+  stroke: none;
+}
+.tl-mark.kind-error {
+  fill: var(--critical);
+}
+.tl-mark.kind-link {
+  fill: var(--series-7);
+}
+.tl-mark:hover {
+  stroke: var(--text-primary);
+  stroke-width: 1.5;
+}
+.timeline-tip {
+  pointer-events: none;
+}
+
 .heatmap {
   min-height: 0;
   gap: 12px;

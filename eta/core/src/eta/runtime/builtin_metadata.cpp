@@ -152,6 +152,13 @@ namespace {
     if (name == "%actor-receive") return "(%actor-receive matcher timeout)";
     if (name == "%actor-mailbox-len") return "(%actor-mailbox-len)";
     if (name == "%actor-process-info") return "(%actor-process-info pid [key])";
+    if (name == "%actor-list") return "(%actor-list)";
+    if (name == "%actor-scheduler-stats") return "(%actor-scheduler-stats)";
+    if (name == "%actor-trace-start") return "(%actor-trace-start actors kinds contents? buffer-size)";
+    if (name == "%actor-trace-stop") return "(%actor-trace-stop)";
+    if (name == "%actor-trace-events") return "(%actor-trace-events)";
+    if (name == "%actor-trace-dropped") return "(%actor-trace-dropped)";
+    if (name == "%actor-crash-reports-to") return "(%actor-crash-reports-to pid [enabled?])";
     if (name == "%actor-trap-exit!") return "(%actor-trap-exit! enabled?)";
     if (name == "%actor-set-mailbox-limit!") return "(%actor-set-mailbox-limit! limit [on-full])";
     if (name == "%actor-link") return "(%actor-link pid)";
@@ -195,6 +202,13 @@ namespace {
     if (name == "%actor-receive") return "Receive one mailbox message using matcher and timeout.";
     if (name == "%actor-mailbox-len") return "Return queued message count for current actor.";
     if (name == "%actor-process-info") return "Return actor process metadata or one keyed field.";
+    if (name == "%actor-list") return "Return the process-info of every live actor, in pid order.";
+    if (name == "%actor-scheduler-stats") return "Return the actor scheduler's mode and counters as an alist.";
+    if (name == "%actor-trace-start") return "Start tracing actor events: actors and kinds are #t or lists.";
+    if (name == "%actor-trace-stop") return "Stop tracing; return the events not yet collected.";
+    if (name == "%actor-trace-events") return "Return the trace events since the last call; tracing goes on.";
+    if (name == "%actor-trace-dropped") return "Return how many trace events were dropped.";
+    if (name == "%actor-crash-reports-to") return "Send pid a (crash-report pid reason) message for each actor that fails.";
     if (name == "%actor-trap-exit!") return "Enable or disable trapped linked exits for current actor.";
     if (name == "%actor-set-mailbox-limit!") return "Limit the current actor's mailbox (#f or 0: none); on full 'refuse (default) or 'stop.";
     if (name == "%actor-link") return "Create a bidirectional link with another actor PID.";

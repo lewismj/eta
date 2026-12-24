@@ -7,6 +7,7 @@ import { Plot } from './chart/Plot';
 import { Heatmap } from './chart/Heatmap';
 import { Surface } from './chart/Surface';
 import { Dag } from './chart/Dag';
+import { Timeline } from './chart/Timeline';
 import { FileButton, Slider, Select, TextInput, Toggle } from './inputs';
 import { Dial } from './dial';
 import { FilePicker } from './filePicker';
@@ -303,6 +304,7 @@ const registry: Record<string, Component<NodeProps>> = {
   heatmap: Heatmap,
   surface: Surface,
   dag: Dag,
+  timeline: Timeline,
   table: Table,
   slider: Slider,
   dial: Dial,

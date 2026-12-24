@@ -201,6 +201,38 @@
               (assert-true (alive? (self)))
               (assert-equal '(error invalid-callbacks) (gen-server-start/checked '() 0 '()))))
           (make-test
+            "the 'mailbox-limit and 'on-full options limit the server's mailbox"
+            (lambda ()
+              (let* ((me (self))
+                     (server
+                       (gen-server-start
+                         (list
+                           (cons 'init (lambda (arg) (list 'ok arg)))
+                           (cons 'handle-call (lambda (request from state) (list 'reply state state)))
+                           (cons
+                             'handle-cast
+                             (lambda (message state)
+                               ;; Holds the server: everything else stays queued.
+                               (send me 'gs-holding)
+                               (receive-match (lambda (m) (eq? m 'gs-never)) 10000)
+                               (list 'noreply state))))
+                         0
+                         '(mailbox-limit 2 on-full refuse)))
+                     (ref (monitor server)))
+                (assert-true (pid? server))
+                (assert-equal 'ok (gen-server-cast server 'hold))
+                (assert-equal 'gs-holding (receive-match (lambda (m) (eq? m 'gs-holding)) 2000))
+                (assert-equal 'ok (send/checked server 'a))
+                (assert-equal 'ok (send/checked server 'b))
+                (assert-equal 'mailbox-full (send/checked server 'c))
+                ;; Exit signals always get in.
+                (kill server)
+                (let ((down
+                        (receive-match
+                          (lambda (m) (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
+                          2000)))
+                  (assert-true (pair? down))))))
+          (make-test
             "call/checked tells a reply, a timeout and a dead server apart"
             (lambda ()
               (let ((server (gen-server-start (make-deferred-module (self)) 0 '())))

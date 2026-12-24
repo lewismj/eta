@@ -21,6 +21,7 @@
 #include "eta/runtime/actor/mailbox.h"
 #include "eta/runtime/actor/node_transport.h"
 #include "eta/runtime/actor/timed_mutex.h"
+#include "eta/runtime/actor/trace.h"
 #include "eta/runtime/types/pid.h"
 
 namespace eta::runtime::actor {
@@ -117,6 +118,9 @@ public:
 
     struct SchedulerStats {
         SchedulerMode mode{SchedulerMode::ThreadPerActor};
+        /// Scheduler threads (0 in thread-per-actor mode), and actors alive now.
+        std::uint64_t worker_count{0};
+        std::uint64_t live_actors{0};
         std::uint64_t runnable_queue_depth{0};
         std::uint64_t scheduler_wakeups{0};
         std::uint64_t enqueued{0};
@@ -402,11 +406,53 @@ public:
     void set_crash_reporter(CrashReporter reporter);
 
     /**
+     * @brief Send `watcher` a CrashReport message for each actor that fails
+     * from now on (or stop, with enabled false). The stderr report, or the
+     * crash reporter, goes on as well. A watcher that exits is dropped.
+     *
+     * @return false when `watcher` is not a live actor on this node.
+     */
+    bool crash_reports_to(const types::Pid& watcher, bool enabled);
+
+    /**
+     * @brief Actor events for tracing: spawn, exit, link, unlink, send,
+     * receive, and being scheduled in and out. Off until started; see Tracer.
+     */
+    [[nodiscard]] Tracer& tracer() noexcept { return tracer_; }
+
+    /**
      * @brief Stop all mailboxes and join spawned worker threads.
      */
     void shutdown();
 
 private:
+    /// Records an event when a trace is running; otherwise one flag check.
+    void trace(
+        TraceEventKind kind,
+        const types::Pid& pid,
+        const types::Pid& peer = {},
+        std::uint64_t size = 0,
+        std::uint8_t detail = 0,
+        const BinaryMessage* contents = nullptr,
+        const ExitReason* reason = nullptr) {
+        if (!tracer_.enabled()) [[likely]] return;
+        tracer_.record(kind, pid, peer, size, detail, contents, reason);
+    }
+
+    /// A message taken from `pid`'s mailbox: payloads only, not EXIT or DOWN.
+    void trace_receive(const types::Pid& pid, const std::optional<Message>& message) {
+        if (!tracer_.enabled()) [[likely]] return;
+        if (!message.has_value() || message->kind != Message::Kind::Payload) return;
+        tracer_.record(
+            TraceEventKind::Receive,
+            pid,
+            message->from,
+            message->payload.size(),
+            0,
+            &message->payload,
+            nullptr);
+    }
+
     struct PidHasher {
         [[nodiscard]] std::size_t operator()(const types::Pid& pid) const noexcept;
     };
@@ -639,6 +685,8 @@ private:
         bool to_global_queue = false);
     [[nodiscard]] static std::size_t default_scheduler_worker_count() noexcept;
 
+    /// First, so it outlives everything that records into it.
+    Tracer tracer_{};
     mutable TimedMutex mutex_{};
     /// Actors that can still run. An actor leaves when it has exited and its code has stopped.
     std::unordered_map<types::Pid, std::shared_ptr<ActorProcess>, PidHasher> processes_{};
@@ -648,6 +696,8 @@ private:
     std::vector<std::thread> finished_threads_{};
     std::mutex crash_reporter_mutex_{};
     CrashReporter crash_reporter_{};
+    /// Actors sent a CrashReport for each failure, under crash_reporter_mutex_.
+    std::vector<types::Pid> crash_watchers_{};
     std::unordered_map<MonitorRef, MonitorSubscription> monitor_refs_{};
     /// Local process monitors by their target, so an exit finds its
     /// watchers without scanning every monitor. Kept by add_monitor_unsafe

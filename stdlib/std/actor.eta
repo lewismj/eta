@@ -23,6 +23,9 @@
     whereis
     registered
     process-info
+    actor-list
+    scheduler-stats
+    crash-reports-to
     match-case
     match-list
     match-symbol
@@ -98,6 +101,43 @@
 
     (defun process-info (pid . rest)
       (if (null? rest) (%actor-process-info pid) (%actor-process-info pid (car rest))))
+
+    ;;@doc (actor-list)
+    ;;@category Actor
+    ;;@module std.actor
+    ;; Every live actor on this node, supervised or not, in pid order: for each
+    ;; one the alist `process-info` gives (pid, state, mailbox length,
+    ;; registered name, links, monitors, reductions).
+    ;;@example
+    ;; (map (lambda (info) (cdr (assq 'pid info))) (actor-list))
+    (define actor-list %actor-list)
+
+    ;;@doc (scheduler-stats)
+    ;;@category Actor
+    ;;@module std.actor
+    ;; The actor scheduler as an alist: `mode` (pool, pool-shadow or
+    ;; thread-per-actor), `schedulers` (threads), `actors` (alive now),
+    ;; `runnable` and `global-queue` (actors waiting to run), and the counters
+    ;; `enqueued`, `dequeued`, `steals`, `wakeups`, `stall-handoffs` and
+    ;; `stalled-threads`.
+    ;;@example
+    ;; (cdr (assq 'actors (scheduler-stats)))
+    (define scheduler-stats %actor-scheduler-stats)
+
+    ;;@doc (crash-reports-to pid [enabled?])
+    ;;@category Actor
+    ;;@module std.actor
+    ;; From now on, send `pid` a message `(crash-report failed-pid reason)` for
+    ;; each actor on this node that fails with an error; `reason` is
+    ;; `(error "message" "file:line:col")`, as in DOWN. With #f, stop. A
+    ;; killed actor is not reported. Like DOWN, a crash report gets into a
+    ;; full mailbox. The report on stderr goes on as well. Returns #f when
+    ;; `pid` is not a live actor on this node.
+    ;;@example
+    ;; (crash-reports-to (self))
+    ;; (receive-match (lambda (m) (and (pair? m) (eq? (car m) 'crash-report))) 5000)
+    (defun crash-reports-to (pid . rest)
+      (if (null? rest) (%actor-crash-reports-to pid) (%actor-crash-reports-to pid (car rest))))
 
     (defun match-case (matcher handler) (cons matcher handler))
 
