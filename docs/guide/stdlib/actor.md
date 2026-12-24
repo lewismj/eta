@@ -66,6 +66,11 @@ Trap-exit and monitor message shapes:
 '(DOWN ref process pid reason)
 ```
 
+`reason` is `'normal`, `'shutdown`, `'killed`, `'noproc` (the pid had already
+exited when monitored), `'noconnection`, the value given to `exit`, or
+`(error "message" "file:line:col")` for an actor that died of an error it did
+not catch (the place only when known; plain `'error` when nothing is known).
+
 ```scheme
 (receive
   (list

@@ -94,6 +94,40 @@
                   (assert-true (pair? msg))
                   (assert-equal 'noproc (car (cdr (cdr (cdr (cdr msg))))))))))
           (make-test
+            "a failed actor says why: (error message place) in DOWN and EXIT"
+            (lambda ()
+              (trap-exit! #t)
+              (let* ((child
+                       (spawn
+                         (lambda ()
+                           (receive-match (lambda (m) (eq? m 'fail-now)) 5000)
+                           (error "boom" 42))))
+                     (ref (monitor child)))
+                (link child)
+                (send child 'fail-now)
+                (let ((down
+                        (receive-match
+                          (lambda (m) (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
+                          3000))
+                      (exit-msg
+                        (receive-match
+                          (lambda (m) (and (pair? m) (eq? (car m) 'EXIT) (equal? (car (cdr m)) child)))
+                          3000)))
+                  (trap-exit! #f)
+                  (assert-true (pair? down))
+                  (assert-true (pair? exit-msg))
+                  (let ((reason (car (cdr (cdr (cdr (cdr down)))))))
+                    (assert-true (pair? reason))
+                    (assert-equal 'error (car reason))
+                    (assert-equal "boom 42" (car (cdr reason)))
+                    ;; Where it failed: this file, line and column.
+                    (assert-equal 3 (length reason))
+                    (let ((place (car (cdr (cdr reason)))) (head "actor.test.eta:"))
+                      (assert-true (string? place))
+                      (assert-true (> (string-length place) (string-length head)))
+                      (assert-equal head (substring place 0 (string-length head))))
+                    (assert-equal reason (car (cdr (cdr exit-msg)))))))))
+          (make-test
             "send and receive preserve fifo order"
             (lambda ()
               (let ((me (self)))

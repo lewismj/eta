@@ -359,8 +359,25 @@ std::expected<LispVal, RuntimeError> decode_exit_reason(
             return memory::factory::make_symbol(intern_table, "shutdown");
         case ExitKind::Killed:
             return memory::factory::make_symbol(intern_table, "killed");
-        case ExitKind::Error:
-            return memory::factory::make_symbol(intern_table, "error");
+        case ExitKind::Error: {
+            auto sym_error = memory::factory::make_symbol(intern_table, "error");
+            if (!sym_error.has_value()) return std::unexpected(sym_error.error());
+            /// Nothing known about the failure: the bare symbol, as before.
+            if (reason.message.empty() && reason.location.empty()) return *sym_error;
+            /// (error "message"), or (error "message" "file:line:col").
+            auto roots = heap.make_external_root_frame();
+            auto message = memory::factory::make_string(heap, intern_table, reason.message);
+            if (!message.has_value()) return std::unexpected(message.error());
+            roots.push(*message);
+            if (reason.location.empty()) {
+                std::array<LispVal, 2> values{*sym_error, *message};
+                return make_list(heap, values);
+            }
+            auto location = memory::factory::make_string(heap, intern_table, reason.location);
+            if (!location.has_value()) return std::unexpected(location.error());
+            std::array<LispVal, 3> values{*sym_error, *message, *location};
+            return make_list(heap, values);
+        }
         case ExitKind::NoConnection:
             return memory::factory::make_symbol(intern_table, "noconnection");
         case ExitKind::BadCookie:

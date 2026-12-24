@@ -4,6 +4,8 @@
 #include <cerrno>
 #include <cstdlib>
 #include <deque>
+#include <exception>
+#include <iostream>
 #include <limits>
 #include <random>
 #include <sstream>
@@ -26,6 +28,17 @@ struct ThreadActorBinding {
 
 thread_local ThreadActorBinding g_thread_actor_binding{};
 std::atomic<std::uint64_t> g_next_node_id{1};
+
+/// What an exception escaping an actor's entry says about itself. Call only inside a catch.
+[[nodiscard]] std::string describe_current_exception() {
+    try {
+        throw;
+    } catch (const std::exception& e) {
+        return e.what();
+    } catch (...) {
+        return "unknown exception";
+    }
+}
 
 [[nodiscard]] std::size_t hash_combine(std::size_t seed, std::size_t value) noexcept {
     seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
@@ -221,11 +234,17 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(ActorEntry entry) {
                 } else {
                     try {
                         process->entry(pid);
+                        /// The entry returns normally from a failure it recorded.
+                        if (process->last_yield_reason.load(std::memory_order_relaxed)
+                            == YieldReason::Error) {
+                            reason = error_reason_for(pid, "actor failed");
+                        }
                     } catch (...) {
-                        reason.kind = ExitReason::Kind::Error;
+                        reason = error_reason_for(pid, describe_current_exception());
                     }
                 }
 
+                report_crash(pid, reason);
                 complete_actor(pid, reason);
                 unbind_current_thread_pid();
 
@@ -1179,7 +1198,7 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
         try {
             process->entry(pid);
         } catch (...) {
-            reason.kind = ExitReason::Kind::Error;
+            reason = error_reason_for(pid, describe_current_exception());
         }
     }
 
@@ -1205,6 +1224,7 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
     free_retired_actors(retired);
 
     if (reason.kind == ExitReason::Kind::Error) {
+        report_crash(pid, reason);
         complete_actor(pid, reason);
         return;
     }
@@ -1249,7 +1269,8 @@ void ActorSystem::dispatch_pool_runnable(const types::Pid& pid, std::size_t work
     }
 
     if (yield_reason == YieldReason::Error) {
-        reason.kind = ExitReason::Kind::Error;
+        reason = error_reason_for(pid, "actor failed");
+        report_crash(pid, reason);
         complete_actor(pid, reason);
         return;
     }
@@ -1760,6 +1781,13 @@ void ActorSystem::terminate_actor_chain_unsafe(
                 signal.reason_kind = encode_remote_down_reason(down_reason);
                 if (down_reason.kind == ExitReason::Kind::Custom) {
                     signal.reason_payload = down_reason.payload;
+                } else if (down_reason.kind == ExitReason::Kind::Error
+                           && (!down_reason.message.empty() || !down_reason.location.empty())) {
+                    /// message NUL location: a peer before 0.4.8 ignores it and sees plain error.
+                    auto& out = signal.reason_payload;
+                    out.assign(down_reason.message.begin(), down_reason.message.end());
+                    out.push_back(0u);
+                    out.insert(out.end(), down_reason.location.begin(), down_reason.location.end());
                 }
                 remote_down_signals.push_back(std::move(signal));
             }
@@ -1792,6 +1820,60 @@ void ActorSystem::retire_actor_unsafe(
     retired.push_back(RetiredActor{
         .entry = std::exchange(process.entry, nullptr),
         .mailbox = process.mailbox});
+}
+
+void ActorSystem::fail_current_actor(std::string message, std::string location) {
+    const auto pid = current_pid();
+    if (!pid.has_value()) return;
+    {
+        std::lock_guard lock(mutex_);
+        if (auto process = lookup_process_unsafe(*pid)) {
+            process->error_message = std::move(message);
+            process->error_location = std::move(location);
+        }
+    }
+    set_current_thread_last_yield_reason(YieldReason::Error);
+}
+
+ActorSystem::ExitReason ActorSystem::error_reason_for(
+    const types::Pid& pid,
+    std::string fallback_message) {
+    ExitReason reason;
+    reason.kind = ExitReason::Kind::Error;
+    std::lock_guard lock(mutex_);
+    if (auto process = lookup_process_unsafe(pid); process && !process->error_message.empty()) {
+        reason.message = process->error_message;
+        reason.location = process->error_location;
+    } else {
+        reason.message = std::move(fallback_message);
+    }
+    return reason;
+}
+
+void ActorSystem::set_crash_reporter(CrashReporter reporter) {
+    std::lock_guard lock(crash_reporter_mutex_);
+    crash_reporter_ = std::move(reporter);
+}
+
+void ActorSystem::report_crash(const types::Pid& pid, const ExitReason& reason) {
+    if (reason.kind != ExitReason::Kind::Error) return;
+    if (!pid_exists(pid)) return;
+    CrashReport report{.pid = pid, .message = reason.message, .location = reason.location};
+    CrashReporter reporter;
+    {
+        std::lock_guard lock(crash_reporter_mutex_);
+        reporter = crash_reporter_;
+    }
+    if (reporter) {
+        reporter(report);
+        return;
+    }
+    std::ostringstream line;
+    line << "actor #<pid " << pid.node_id << "." << pid.actor_id << "." << pid.incarnation
+         << "> failed: " << report.message;
+    if (!report.location.empty()) line << " at " << report.location;
+    line << "\n";
+    std::cerr << line.str() << std::flush;
 }
 
 void ActorSystem::forget_actor_unsafe(const std::shared_ptr<ActorProcess>& process) {
@@ -1873,9 +1955,14 @@ ActorSystem::ExitReason ActorSystem::decode_remote_down_reason(
         case NodeTransport::RemoteDownReasonKind::Killed:
             reason.kind = ExitReason::Kind::Killed;
             break;
-        case NodeTransport::RemoteDownReasonKind::Error:
+        case NodeTransport::RemoteDownReasonKind::Error: {
             reason.kind = ExitReason::Kind::Error;
+            const auto& in = signal.reason_payload;
+            const auto nul = std::find(in.begin(), in.end(), std::uint8_t{0});
+            reason.message.assign(in.begin(), nul);
+            if (nul != in.end()) reason.location.assign(nul + 1, in.end());
             break;
+        }
         case NodeTransport::RemoteDownReasonKind::NoConnection:
             reason.kind = ExitReason::Kind::NoConnection;
             break;

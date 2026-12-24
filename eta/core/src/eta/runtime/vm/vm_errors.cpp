@@ -276,6 +276,7 @@ std::expected<void, RuntimeError> VM::do_runtime_error(const RuntimeError& err, 
         return begin_exception_transfer(cf, *payload, static_cast<std::size_t>(i));
     }
 
+    uncaught_error_span_ = span;
     if (debug_) debug_->notify_exception(runtime_error_message(err), span);
     return std::unexpected(err);
 }
@@ -303,6 +304,7 @@ std::expected<void, RuntimeError> VM::do_throw(LispVal tag, LispVal value,
     }
     std::string msg = "Unhandled raise: " + tag_str;
 
+    uncaught_error_span_ = span;
     if (debug_) debug_->notify_exception(msg, span);
 
     return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::UserThrow, msg}});
@@ -369,6 +371,8 @@ std::expected<void, RuntimeError> VM::resume_exception_transfer() {
 std::expected<void, RuntimeError> VM::begin_exception_transfer(const CatchFrame& cf,
                                                                LispVal payload,
                                                                std::size_t matched_catch_index) {
+    /// Caught after all: an earlier escape (in a nested run) is not where a later error came from.
+    uncaught_error_span_ = {};
     /// Pop all catch frames from this one upward.
     catch_stack_.resize(matched_catch_index);
 

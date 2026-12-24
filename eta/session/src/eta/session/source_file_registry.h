@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -57,6 +58,8 @@ public:
     uint32_t allocate_file_id(const std::string& raw_path);
 
 private:
+    /// Actor threads look up file names while the main thread may be adding files.
+    mutable std::mutex mutex_;
     uint32_t next_file_id_{1}; ///< 0 is reserved for REPL / anonymous input.
     std::unordered_map<uint32_t, std::filesystem::path> file_id_to_path_;
     std::unordered_map<std::string, uint32_t> path_to_file_id_;

@@ -280,6 +280,8 @@ void run_remote_monitor_exit_case(
     BOOST_TEST(
         static_cast<int>(down->reason.kind)
         == static_cast<int>(expected_reason));
+    /// A failure says why on the other node too.
+    if (crash) BOOST_TEST(down->reason.message == "remote monitor crash path");
 
     auto extra = client.receive(*client_pid, std::chrono::milliseconds(0));
     BOOST_TEST(!extra.has_value());

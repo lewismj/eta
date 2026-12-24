@@ -122,6 +122,18 @@ Actor failures follow BEAM-style conventions, expressed in Eta data:
 ;; => (EXIT #<pid ...> (error boom))
 ```
 
+An actor that dies of an error it did not catch exits with reason
+`(error "message" "file:line:col")`; the place is left out when it is not
+known. Linked and monitoring actors get that reason in `EXIT` and `DOWN`,
+on this node or another, and a crash report goes to stderr:
+
+```text
+actor #<pid 41977854729204.3.1> failed: car: not a pair at app.eta:12:7
+```
+
+A host can send crash reports elsewhere with
+`ActorSystem::set_crash_reporter`. An actor that was killed is not reported.
+
 Monitors are one-way and deliver exactly one `DOWN`-shaped notification for
 that monitor reference:
 

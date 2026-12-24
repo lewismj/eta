@@ -1,6 +1,6 @@
 # Plan: actor improvements
 
-Status: agreed 2026-12-23; step 1 written 2026-12-23. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
+Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
 Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 
 ## Rules
@@ -20,6 +20,8 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - An uncaught error exits with `(error "message")`, plus the location when known, in `DOWN`, `EXIT`, supervisor events and across nodes.
 - Check every `eq? reason 'error` in stdlib, Maui and the workbench before changing the shape.
 - Crash reports go through one replaceable handler; stderr is the default.
+- Checked 2026-12-23: stdlib, Maui and the workbench only show reasons or test `'normal`, `'shutdown` and `'noconnection`; nothing tests `'error`.
+- Written 2026-12-23: the reason is `(error "message" "file:line:col")`, the place from the span of the error no handler caught, bare `'error` when nothing is known. It crosses nodes in the DOWN payload (message NUL place). The handler is `ActorSystem::set_crash_reporter` (C++, for hosts and the debugger); Eta code gets crash reports in step 5. Found and fixed on the way: thread-per-actor mode reported a failure as `normal`.
 
 ## 3. Gen-servers and supervisors fit together
 - `gen-server-run`: the server loop as a child's body, so `child-spec` can supervise it.
@@ -40,6 +42,7 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - Events carry time, pid and message size. Message contents only when asked for: they may be private or large.
 - Each scheduler thread writes to its own fixed-size buffer. When full it drops the oldest and counts the drops; tracing never blocks an actor.
 - Off by default, costing one flag check per event; that cost is measured against the spawn and round-trip baselines.
+- Crash reports are one more event kind, so Eta code can receive them. An actor asks for them (proposed: `(crash-reports-to pid)`) and gets `(crash-report pid reason)` messages, for example to show failures of unsupervised actors in an app's own log, which today only reach stderr. They come as messages, not a callback: the dying actor's thread cannot safely call a closure that lives in another actor's heap. Not a second mechanism beside tracing: it uses the same event path.
 - Shown in `std.actor.view` as a live timeline and a who-messages-whom graph, and exported as Chrome trace JSON for Perfetto.
 - Local node first; following a message across nodes comes after step 7.
 

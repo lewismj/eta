@@ -38,6 +38,9 @@ public:
 
         Kind kind{Kind::Normal};
         BinaryMessage payload{};
+        /// Error only: what went wrong and, when known, where ("file:line:col").
+        std::string message{};
+        std::string location{};
     };
 
     struct Message {

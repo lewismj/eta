@@ -385,6 +385,14 @@ public:
     }
 
     /**
+     * Where the latest error that no handler caught was raised, so an actor
+     * that dies of it can say where. file_id 0 or line 0 when unknown.
+     */
+    [[nodiscard]] reader::lexer::Span uncaught_error_span() const noexcept {
+        return uncaught_error_span_;
+    }
+
+    /**
      * Suspending receive. A receive that finds no message must not block
      * the thread of an actor run by the pool scheduler: that thread serves
      * every actor, so actors waiting for messages would starve the rest.
@@ -691,6 +699,7 @@ private:
     std::vector<WindFrame> winding_stack_;
     std::vector<LispVal> temp_roots_;
     std::vector<CatchFrame> catch_stack_;  ///< live exception handlers
+    reader::lexer::Span uncaught_error_span_{};  ///< see uncaught_error_span()
     std::optional<PendingExceptionTransfer> pending_exception_transfer_;
     std::vector<LispVal> pending_unwind_thunks_;
     std::size_t pending_unwind_index_{0};

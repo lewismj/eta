@@ -333,6 +333,28 @@ public:
     void set_current_thread_last_yield_reason(YieldReason reason) noexcept;
 
     /**
+     * @brief End the current slice of the actor bound to this thread as a
+     * failure: it exits with reason error, carrying @p message and, when
+     * known, @p location ("file:line:col").
+     */
+    void fail_current_actor(std::string message, std::string location);
+
+    /// One actor that died of an error: its own failure, not one passed on by a link.
+    struct CrashReport {
+        types::Pid pid{};
+        std::string message{};
+        std::string location{};
+    };
+    using CrashReporter = std::function<void(const CrashReport&)>;
+
+    /**
+     * @brief Send crash reports to @p reporter instead of stderr (a debugger
+     * or host can show them its own way). An empty reporter restores stderr.
+     * The reporter runs on the dying actor's thread, with no lock held.
+     */
+    void set_crash_reporter(CrashReporter reporter);
+
+    /**
      * @brief Stop all mailboxes and join spawned worker threads.
      */
     void shutdown();
@@ -384,6 +406,9 @@ private:
         std::atomic<std::size_t> receive_seen_size{0};
         /// Thread-per-actor: the thread finished before spawn stored it in `worker`.
         bool thread_finished{false};
+        /// Set by fail_current_actor; copied into the error exit reason.
+        std::string error_message{};
+        std::string error_location{};
     };
 
     /// What an exited actor no longer needs: its entry, which owns the
@@ -447,6 +472,10 @@ private:
     void forget_actor_unsafe(const std::shared_ptr<ActorProcess>& process);
     /// Join the threads of actors that have finished (see forget_actor_unsafe).
     void join_finished_threads();
+    /// The error exit reason for an actor that failed, with what it recorded.
+    [[nodiscard]] ExitReason error_reason_for(const types::Pid& pid, std::string fallback_message);
+    /// Report an actor's own failure, unless it had already exited (killed, say).
+    void report_crash(const types::Pid& pid, const ExitReason& reason);
     static void free_retired_actors(std::vector<RetiredActor>& retired);
     static bool is_normal_exit(const ExitReason& reason);
     static ExitReason normalize_down_reason(const ExitReason& reason);
@@ -473,6 +502,8 @@ private:
     std::unordered_map<types::Pid, std::shared_ptr<ActorProcess>, PidHasher> processes_{};
     /// Threads of finished actors, joined by the next spawn or by shutdown.
     std::vector<std::thread> finished_threads_{};
+    std::mutex crash_reporter_mutex_{};
+    CrashReporter crash_reporter_{};
     std::unordered_map<MonitorRef, MonitorSubscription> monitor_refs_{};
     std::unordered_map<types::Pid, std::vector<RemoteMonitorSubscription>, PidHasher>
         remote_watchers_by_target_{};

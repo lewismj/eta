@@ -1041,34 +1041,37 @@ std::expected<void, std::string> Driver::bind_sidecars_for_child(SpawnedActorSta
 void Driver::run_spawned_actor(runtime::types::Pid pid,
                                const std::shared_ptr<SpawnedActorState>& state) {
     (void)pid;
-    if (!state) {
-        if (actor_system_) {
-            actor_system_->set_current_thread_last_yield_reason(
-                runtime::actor::ActorSystem::YieldReason::Error);
-        }
-        return;
-    }
 
-    const auto log_child_runtime_error = [](const runtime::error::RuntimeError& error) {
-        std::visit(
-            [](const auto& err) {
+    /**
+     * The actor exits with reason (error "message" ["file:line:col"]); the
+     * actor system reports it (see ActorSystem::set_crash_reporter).
+     */
+    const auto fail = [this](std::string message, std::string location = {}) {
+        if (actor_system_) {
+            actor_system_->fail_current_actor(std::move(message), std::move(location));
+        }
+    };
+    const auto error_text = [](const runtime::error::RuntimeError& error) -> std::string {
+        return std::visit(
+            [](const auto& err) -> std::string {
                 using Err = std::decay_t<decltype(err)>;
                 if constexpr (std::is_same_v<Err, runtime::error::VMError>) {
-                    std::cerr << "[actor-spawn] child runtime error: " << err.message << "\n";
+                    return err.message;
                 } else if constexpr (std::is_same_v<Err, runtime::nanbox::NaNBoxError>) {
-                    std::cerr << "[actor-spawn] child runtime error: "
-                              << runtime::nanbox::to_string(err) << "\n";
+                    return std::string(runtime::nanbox::to_string(err));
                 } else if constexpr (std::is_same_v<Err, runtime::memory::heap::HeapError>) {
-                    std::cerr << "[actor-spawn] child runtime error: "
-                              << runtime::memory::heap::to_string(err) << "\n";
-                } else if constexpr (
-                    std::is_same_v<Err, runtime::memory::intern::InternTableError>) {
-                    std::cerr << "[actor-spawn] child runtime error: "
-                              << runtime::memory::intern::to_string(err) << "\n";
+                    return std::string(runtime::memory::heap::to_string(err));
+                } else {
+                    return std::string(runtime::memory::intern::to_string(err));
                 }
             },
             error);
     };
+
+    if (!state) {
+        fail("actor could not start: no state");
+        return;
+    }
 
     if (!state->initialized) {
         const auto child_heap_bytes = Driver::parse_heap_env_var(
@@ -1093,11 +1096,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
         state->child_registry = std::make_unique<semantics::BytecodeFunctionRegistry>();
 
         if (auto bound = bind_sidecars_for_child(*state); !bound) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
-            }
-            std::cerr << "[actor-spawn] " << bound.error() << "\n";
+            fail("actor could not start: " + bound.error());
             return;
         }
         state->child_primitive_installer = std::make_unique<RuntimePrimitiveInstaller>(
@@ -1116,11 +1115,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
             child_globals,
             primitive_slots);
         if (!primitive_install) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
-            }
-            std::cerr << "[actor-spawn] primitive_install failed\n";
+            fail("actor could not start: primitive_install failed");
             return;
         }
 
@@ -1164,11 +1159,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
             std::ios::binary);
         auto etac_payload = serializer.deserialize(bytecode_stream, /*expected_builtins=*/0);
         if (!etac_payload) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
-            }
-            std::cerr << "[actor-spawn] bytecode deserialize failed\n";
+            fail("actor could not start: bytecode deserialize failed");
             return;
         }
 
@@ -1188,11 +1179,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
                 *state->child_registry, base_idx,
                 static_cast<std::uint32_t>(state->child_registry->size()), std::nullopt);
             !verified) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
-            }
-            std::cerr << "[actor-spawn] " << verified.error() << "\n";
+            fail("actor could not start: " + verified.error());
             return;
         }
 
@@ -1243,29 +1230,8 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
                 return *value;
             });
         if (!capture_payload) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
-            }
-            std::visit(
-                [](const auto& err) {
-                    using Err = std::decay_t<decltype(err)>;
-                    if constexpr (std::is_same_v<Err, runtime::error::VMError>) {
-                        std::cerr << "[actor-spawn] capture deserialize failed: "
-                                  << err.message << "\n";
-                    } else if constexpr (std::is_same_v<Err, runtime::nanbox::NaNBoxError>) {
-                        std::cerr << "[actor-spawn] capture deserialize failed: "
-                                  << runtime::nanbox::to_string(err) << "\n";
-                    } else if constexpr (std::is_same_v<Err, runtime::memory::heap::HeapError>) {
-                        std::cerr << "[actor-spawn] capture deserialize failed: "
-                                  << runtime::memory::heap::to_string(err) << "\n";
-                    } else if constexpr (
-                        std::is_same_v<Err, runtime::memory::intern::InternTableError>) {
-                        std::cerr << "[actor-spawn] capture deserialize failed: "
-                                  << runtime::memory::intern::to_string(err) << "\n";
-                    }
-                },
-                capture_payload.error());
+            fail("actor could not start: capture deserialize failed: "
+                 + error_text(capture_payload.error()));
             return;
         }
 
@@ -1286,11 +1252,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
 
         const auto* entry_function = child_registry->get(base_idx);
         if (!entry_function) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
-            }
-            std::cerr << "[actor-spawn] missing entry function\n";
+            fail("actor could not start: missing entry function");
             return;
         }
 
@@ -1299,11 +1261,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
             entry_function,
             std::move(capture_payload->upvals));
         if (!closure) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
-            }
-            std::cerr << "[actor-spawn] make_closure failed\n";
+            fail("actor could not start: make_closure failed");
             return;
         }
 
@@ -1319,11 +1277,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
         state->actor_entry.code.push_back({runtime::vm::OpCode::Return, 0u});
         if (auto verified = runtime::vm::verify_standalone(state->actor_entry, std::nullopt);
             !verified) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
-            }
-            std::cerr << "[actor-spawn] " << verified.error() << "\n";
+            fail("actor could not start: " + verified.error());
             return;
         }
 
@@ -1338,11 +1292,16 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
         auto child_result =
             state->child_vm->execute_with_status(state->actor_entry, state->execute_options);
         if (!child_result) {
-            if (actor_system_) {
-                actor_system_->set_current_thread_last_yield_reason(
-                    runtime::actor::ActorSystem::YieldReason::Error);
+            std::string location;
+            const auto span = state->child_vm->uncaught_error_span();
+            if (span.file_id != 0 && span.start.line != 0) {
+                /// The registry locks: the main thread may be adding files meanwhile.
+                auto file = source_files_.file_resolver()(span.file_id);
+                if (file.empty()) file = "file " + std::to_string(span.file_id);
+                location = file + ":" + std::to_string(span.start.line) + ":"
+                    + std::to_string(span.start.column);
             }
-            log_child_runtime_error(child_result.error());
+            fail(error_text(child_result.error()), std::move(location));
             return;
         }
 

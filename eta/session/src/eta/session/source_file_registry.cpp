@@ -14,6 +14,7 @@ namespace fs = std::filesystem;
 
 diagnostic::FileResolver SourceFileRegistry::file_resolver() const {
     return [this](uint32_t id) -> std::string {
+        std::lock_guard lock(mutex_);
         auto it = file_id_to_path_.find(id);
         if (it != file_id_to_path_.end()) {
             return it->second.filename().string();
@@ -23,12 +24,14 @@ diagnostic::FileResolver SourceFileRegistry::file_resolver() const {
 }
 
 const std::filesystem::path* SourceFileRegistry::path_for_file_id(const uint32_t id) const noexcept {
+    std::lock_guard lock(mutex_);
     auto it = file_id_to_path_.find(id);
     return it != file_id_to_path_.end() ? &it->second : nullptr;
 }
 
 uint32_t SourceFileRegistry::ensure_file_id(const std::filesystem::path& path) {
     auto canon = util::canonical_path_key(path);
+    std::lock_guard lock(mutex_);
     auto it = path_to_file_id_.find(canon);
     if (it != path_to_file_id_.end()) {
         return it->second;
@@ -42,6 +45,7 @@ uint32_t SourceFileRegistry::ensure_file_id(const std::filesystem::path& path) {
 
 uint32_t SourceFileRegistry::file_id_for_path(const std::string& path) const {
     auto canon = util::canonical_path_key(fs::path(path));
+    std::lock_guard lock(mutex_);
     auto it = path_to_file_id_.find(canon);
     return it != path_to_file_id_.end() ? it->second : 0u;
 }

@@ -25,12 +25,23 @@
   monitoring it gives `DOWN` at once with reason `'noproc` (was `'error`), on
   this node or another. A `'temporary` child leaves its supervisor's list when
   it exits.
+- An actor that dies of an error says why: its reason in `DOWN`, `EXIT` and
+  supervisor events is `(error "message" "file:line:col")`, not `'error`, on
+  this node or another. Code that tests `(eq? reason 'error)` should test
+  `(and (pair? reason) (eq? (car reason) 'error))` as well.
+- Crash reports go through one handler, `ActorSystem::set_crash_reporter`,
+  with stderr as the default, and read
+  `actor #<pid …> failed: message at file:line:col`. A killed actor is not
+  reported.
 
 ### Fixed
 
 - Every exited actor kept a small record until the program ended, and in
   thread-per-actor mode its thread as well, so a program that kept starting
   actors kept growing.
+- In thread-per-actor mode (`ETA_ACTOR_SCHEDULER=thread-per-actor`) an actor
+  that died of an error exited as `'normal`: monitors saw `normal`, linked
+  actors were not told, and supervisors did not restart a `'transient` child.
 
 - A `ui:tile` that starts with buttons, not a panel, had its grip over them, so a
   click on the one in the middle missed it. The grip is now in the corner.

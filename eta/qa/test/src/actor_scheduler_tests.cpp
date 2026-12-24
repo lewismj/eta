@@ -559,6 +559,102 @@ BOOST_AUTO_TEST_CASE(actor_killed_while_waiting_frees_what_its_entry_owns) {
     system.shutdown();
 }
 
+/**
+ * An actor that fails says why: DOWN and EXIT carry the message and place,
+ * in both modes (thread-per-actor used to report a failure as normal), and
+ * one crash report goes to the reporter.
+ */
+BOOST_AUTO_TEST_CASE(failed_actor_exits_with_its_message_and_location) {
+    using eta::runtime::actor::ActorSystem;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        auto main_pid = system.register_current_thread_actor();
+        BOOST_REQUIRE(main_pid.has_value());
+        system.set_scheduler_mode(mode);
+        BOOST_REQUIRE(system.set_trap_exit(*main_pid, true));
+
+        std::mutex reports_mutex;
+        std::vector<ActorSystem::CrashReport> reports;
+        system.set_crash_reporter([&](const ActorSystem::CrashReport& report) {
+            std::lock_guard lock(reports_mutex);
+            reports.push_back(report);
+        });
+
+        std::promise<void> gate;
+        auto opened = gate.get_future().share();
+        auto pid = system.spawn([&system, opened](const eta::runtime::types::Pid&) {
+            opened.wait();
+            system.fail_current_actor("boom 42", "probe.eta:4:52");
+        });
+        BOOST_REQUIRE(pid.has_value());
+        BOOST_REQUIRE(system.link(*main_pid, *pid));
+        auto ref = system.monitor(*main_pid, *pid);
+        BOOST_REQUIRE(ref.has_value());
+        gate.set_value();
+
+        bool saw_down = false;
+        bool saw_exit = false;
+        for (int i = 0; i < 2; ++i) {
+            auto message = system.receive(*main_pid, std::chrono::milliseconds(2000));
+            BOOST_REQUIRE(message.has_value());
+            BOOST_TEST(
+                static_cast<int>(message->reason.kind)
+                == static_cast<int>(ActorSystem::ExitReason::Kind::Error));
+            BOOST_TEST(message->reason.message == "boom 42");
+            BOOST_TEST(message->reason.location == "probe.eta:4:52");
+            if (message->kind == ActorSystem::Message::Kind::DownSignal) saw_down = true;
+            if (message->kind == ActorSystem::Message::Kind::ExitSignal) saw_exit = true;
+        }
+        BOOST_TEST(saw_down);
+        BOOST_TEST(saw_exit);
+
+        {
+            std::lock_guard lock(reports_mutex);
+            BOOST_REQUIRE(reports.size() == 1u);
+            BOOST_TEST((reports[0].pid == *pid));
+            BOOST_TEST(reports[0].message == "boom 42");
+            BOOST_TEST(reports[0].location == "probe.eta:4:52");
+        }
+        system.shutdown();
+    }
+}
+
+/// A killed actor is not reported as a crash, even if its code then fails.
+BOOST_AUTO_TEST_CASE(killed_actor_is_not_reported_as_a_crash) {
+    using eta::runtime::actor::ActorSystem;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        BOOST_REQUIRE(system.register_current_thread_actor().has_value());
+        system.set_scheduler_mode(mode);
+
+        std::atomic<int> reports{0};
+        system.set_crash_reporter([&](const ActorSystem::CrashReport&) { reports.fetch_add(1); });
+
+        std::atomic<bool> started{false};
+        std::promise<void> gate;
+        auto opened = gate.get_future().share();
+        auto pid = system.spawn([&system, &started, opened](const eta::runtime::types::Pid&) {
+            started.store(true, std::memory_order_release);
+            opened.wait();
+            system.fail_current_actor("failed after the kill", "");
+        });
+        BOOST_REQUIRE(pid.has_value());
+        BOOST_REQUIRE(wait_until([&] { return started.load(std::memory_order_acquire); }));
+
+        ActorSystem::ExitReason killed;
+        killed.kind = ActorSystem::ExitReason::Kind::Killed;
+        BOOST_REQUIRE(system.signal_exit(std::nullopt, *pid, killed, /*untrappable=*/true));
+        gate.set_value();
+        BOOST_TEST(wait_until([&] { return system.list_processes().size() == 1u; }));
+        BOOST_TEST(reports.load() == 0);
+        system.shutdown();
+    }
+}
+
 /// A kill must not free a runtime its actor is still using on another thread.
 BOOST_AUTO_TEST_CASE(actor_killed_while_running_frees_its_entry_only_when_it_stops) {
     using eta::runtime::actor::ActorSystem;
