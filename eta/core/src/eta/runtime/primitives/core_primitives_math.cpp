@@ -7,6 +7,7 @@
 #include "eta/runtime/aad_unary_helpers.h"
 #include "eta/runtime/factory.h"
 #include "eta/runtime/numeric_value.h"
+#include "eta/runtime/special_functions.h"
 #include "eta/runtime/string_view.h"
 #include "eta/runtime/types/tape.h"
 #include "eta/runtime/types/tape_ref.h"
@@ -317,6 +318,81 @@ void PrimReg::register_math() {
             }
             return make_flonum(std::pow(a.as_double(), b.as_double()));
         });
+
+    /**
+     * Special functions with a tape rule: builtins, like exp, so code can
+     * differentiate through them without importing std.math.
+     * @p in_domain is checked on the tape only, as log does: off the tape a
+     * value outside it gives NaN or an infinity.
+     */
+    const auto def_tape_unary = [&env, rt](const char* name, types::TapeOp op, double (*f)(double),
+                                           bool (*in_domain)(double), const char* domain) {
+        env.register_builtin(name, 1, false,
+            [rt, name, op, f, in_domain, domain](Args args) -> std::expected<LispVal, RuntimeError> {
+                auto& heap = rt.heap();
+                auto* vm = rt.vm();
+                if (vm && types::tape_ref::is_tape_ref(args[0])) {
+                    auto tape = PrimReg::get_active_tape_for_op(heap, vm, name);
+                    if (!tape) return std::unexpected(tape.error());
+                    auto idx = PrimReg::validate_ref_for_tape(*tape, args[0], name, "arg");
+                    if (!idx) return std::unexpected(idx.error());
+                    const double x = (*tape)->entries[*idx].primal;
+                    if (in_domain && !in_domain(x))
+                        return std::unexpected(PrimReg::make_unary_domain_error(name, x, domain));
+                    return detail::aad_unary::push_unary_tape_entry(*tape, op, *idx, f(x), name);
+                }
+                return detail::aad_unary::dispatch_numeric_fallback(
+                    heap, args[0], name,
+                    [f](NumericValue n) -> std::expected<LispVal, RuntimeError> {
+                        return make_flonum(f(n.as_double()));
+                    });
+            });
+    };
+
+    def_tape_unary("tanh", types::TapeOp::Tanh, special::tanh, nullptr, nullptr);
+    def_tape_unary("log1p", types::TapeOp::Log1p, special::log1p,
+                   [](double x) { return x > -1.0; }, "requires x > -1");
+    def_tape_unary("expm1", types::TapeOp::Expm1, special::expm1, nullptr, nullptr);
+    def_tape_unary("erf", types::TapeOp::Erf, special::erf, nullptr, nullptr);
+    def_tape_unary("erfc", types::TapeOp::Erfc, special::erfc, nullptr, nullptr);
+    def_tape_unary("norm-cdf", types::TapeOp::NormCdf, special::norm_cdf, nullptr, nullptr);
+    def_tape_unary("lgamma", types::TapeOp::Lgamma, special::lgamma,
+                   [](double x) { return x > 0.0 || x != std::floor(x); }, "requires x not a non-positive integer");
+
+    /**
+     * Special functions without a tape rule, exported by std.math under the
+     * name after %math-. A value on a tape is an error, not a silent zero
+     * derivative.
+     */
+    const auto def_plain = [&env, rt](const char* name, const char* public_name, uint32_t arity,
+                                      double (*f)(const double*)) {
+        env.register_builtin(name, arity, false,
+            [rt, public_name, arity, f](Args args) -> std::expected<LispVal, RuntimeError> {
+                double x[3]{};
+                for (uint32_t i = 0; i < arity; ++i) {
+                    if (types::tape_ref::is_tape_ref(args[i])) {
+                        return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
+                            std::string(public_name) + ": has no derivative rule, so it cannot take a value being differentiated"}});
+                    }
+                    const auto n = classify_numeric(args[i], rt.heap());
+                    if (!n.is_valid()) {
+                        return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
+                            std::string(public_name) + ": arguments must be numbers"}});
+                    }
+                    x[i] = n.as_double();
+                }
+                return make_flonum(f(x));
+            });
+    };
+
+    def_plain("%math-erf-inv",  "erf-inv",  1, [](const double* x) { return special::erf_inv(x[0]); });
+    def_plain("%math-norm-inv", "norm-inv", 1, [](const double* x) { return special::norm_inv(x[0]); });
+    def_plain("%math-gamma",    "gamma-fn", 1, [](const double* x) { return special::tgamma(x[0]); });
+    def_plain("%math-digamma",  "digamma",  1, [](const double* x) { return special::digamma(x[0]); });
+    def_plain("%math-beta",     "beta-fn",  2, [](const double* x) { return special::beta(x[0], x[1]); });
+    def_plain("%math-gamma-p",  "gamma-p",  2, [](const double* x) { return special::gamma_p(x[0], x[1]); });
+    def_plain("%math-gamma-q",  "gamma-q",  2, [](const double* x) { return special::gamma_q(x[0], x[1]); });
+    def_plain("%math-beta-inc", "beta-inc", 3, [](const double* x) { return special::beta_inc(x[0], x[1], x[2]); });
 
     env.register_builtin("set-aad-nondiff-policy!", 1, false,
         [rt](Args args) -> std::expected<LispVal, RuntimeError> {

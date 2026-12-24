@@ -100,6 +100,25 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("sqrt", 1, false);
     r("pow",  2, false);
 
+    /// Special functions with a tape rule
+    r("tanh",     1, false);
+    r("log1p",    1, false);
+    r("expm1",    1, false);
+    r("erf",      1, false);
+    r("erfc",     1, false);
+    r("norm-cdf", 1, false);
+    r("lgamma",   1, false);
+
+    /// Special functions without one (std.math exports them)
+    r("%math-erf-inv",  1, false);
+    r("%math-norm-inv", 1, false);
+    r("%math-gamma",    1, false);
+    r("%math-digamma",  1, false);
+    r("%math-beta",     2, false);
+    r("%math-gamma-p",  2, false);
+    r("%math-gamma-q",  2, false);
+    r("%math-beta-inc", 3, false);
+
     /// AAD non-differentiability policy controls
     r("set-aad-nondiff-policy!", 1, false);
     r("aad-nondiff-policy",      0, false);
@@ -523,13 +542,19 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
 
     /// Tensor creation
     r("torch/tensor",    1, true);
-    r("torch/ones",      1, false);
-    r("torch/zeros",     1, false);
-    r("torch/randn",     1, false);
+    r("torch/ones",      1, true);
+    r("torch/zeros",     1, true);
+    r("torch/randn",     1, true);
     r("torch/manual-seed", 1, false);
-    r("torch/arange",    3, false);
+    r("torch/arange",    3, true);
     r("torch/linspace",  3, false);
-    r("torch/from-list", 1, false);
+    r("torch/from-list", 1, true);
+
+    /// Dtypes
+    r("torch/dtype",             1, false);
+    r("torch/to-dtype",          2, false);
+    r("torch/default-dtype",     0, false);
+    r("torch/set-default-dtype!", 1, false);
 
     /// Predicates
     r("torch/tensor?",   1, false);

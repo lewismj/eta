@@ -54,6 +54,8 @@ Steps are ordered so that each comes after what it needs:
 
 ## 1. Torch: errors, dtypes, scalars
 
+Done 2026-12-24, all tests pass. Beyond the plan: `default-dtype` (the getter), dtypes `float16`, `bfloat16` and `int8` as well, `fact-table->tensor` and `linspace` follow the default dtype, and `from-list` / `tensor` reject non-numbers instead of skipping them. Integers outside the fixnum range in `to-list` / `item` are an error (Eta has no bignums).
+
 - One wrapper for every primitive that turns `c10::Error` (and `std::exception`) into a `RuntimeError` naming the primitive. Registration goes through it, so no primitive can be added without it.
 - Dtypes as symbols: `float32`, `float64`, `int64`, `int32`, `int16`, `uint8`, `bool`. `(dtype t)`, `(to-dtype t dtype)`, and an optional dtype argument on `tensor`, `zeros`, `ones`, `randn`, `arange`, `from-list`.
 - `(set-default-dtype! dtype)` for floating constructors and new modules (`torch::set_default_dtype`). The default stays float64, so existing code and the workbench do not change. Training code sets float32 once.
@@ -61,6 +63,8 @@ Steps are ordered so that each comes after what it needs:
 - Every binary operator accepts a number for either argument (broadcast scalar).
 
 ## 2. Special functions in std.math, with tape ops
+
+Written 2026-12-24, awaiting build and tests. The seven tape-aware functions are builtins; the others are `%math-*` builtins that `std.math` exports under their names, with no derivative rule (a value on a tape is an error). `norm-pdf`, `sinh` and `cosh` are written in Eta over the builtins, so they differentiate. Boost.Math is used only in `special_functions.cpp`, so the SDK headers (which include the tape) do not need it; CI and release builds install `boost-math`. Not done: derivative rules for `norm-inv`, `erf-inv`, `gamma-fn` and `digamma` (each would be one more tape op); `cookbook/numerics/european.eta` still uses its own Abramowitz–Stegun `norm-cdf`, to change with the cookbook work in step 15.
 
 - Add `erf`, `erfc`, `erf-inv`, `norm-cdf`, `norm-pdf`, `norm-inv`, `log1p`, `expm1`, `tanh`, `sinh`, `cosh`, `lgamma`, `gamma-fn`, `digamma`, `beta-fn`, and the regularised incomplete gamma and beta functions.
 - `gamma-fn` and `beta-fn` rather than `gamma` and `beta`, so the distribution names stay free and common user names are not taken.

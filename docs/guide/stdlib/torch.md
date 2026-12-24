@@ -13,19 +13,39 @@ device management.
 
 ## Tensor construction
 
+`dtype` is one of `float32`, `float64`, `float16`, `bfloat16`, `int64`,
+`int32`, `int16`, `int8`, `uint8`, `bool`. Without one, a tensor gets the
+default dtype, `float64` unless `set-default-dtype!` changed it.
+
 | Symbol | Description |
 | --- | --- |
-| `(tensor data shape)` | Build a tensor from nested data. |
-| `(ones shape)` | Tensor of ones. |
-| `(zeros shape)` | Tensor of zeros. |
-| `(randn shape)` | Standard-normal samples. |
-| `(arange start end [step])` | 1-D range tensor. |
+| `(tensor x option ...)` | Tensor from a number (0-d) or a flat list. Each option is a dtype or `#t` (requires grad). |
+| `(ones shape [dtype])` | Tensor of ones. |
+| `(zeros shape [dtype])` | Tensor of zeros. |
+| `(randn shape [dtype])` | Standard-normal samples; `dtype` floating. |
+| `(arange start end step [dtype])` | 1-D range tensor. |
 | `(linspace start end n)` | Linearly spaced 1-D tensor. |
-| `(from-list xs)` | Build a tensor from a flat list. |
+| `(from-list xs [dtype])` | 1-D tensor from a flat list of numbers or booleans (`#t` is 1). |
 | `(manual-seed n)` | Set the global RNG seed. |
 | `(tensor? x)` | True when `x` is a tensor. |
 
+## Dtypes
+
+| Symbol | Description |
+| --- | --- |
+| `(dtype t)` | The dtype of `t`, as a symbol. |
+| `(to-dtype t dtype)` | `t` converted to `dtype`. |
+| `(default-dtype)` | The dtype of new floating tensors and modules. |
+| `(set-default-dtype! dtype)` | Set it to `float32` or `float64`. It applies to the whole process, every actor included. |
+
+Errors from libtorch, such as a shape mismatch, are runtime errors whose
+message starts with the primitive's name, e.g. `torch/add: The size of
+tensor a (2) must match ...`.
 ## Element-wise arithmetic
+
+Either argument of `t+`, `t-`, `t*` and `t/` may be a number, as in
+`(t* x 2.0)` or `(t- 1 x)`. A number does not change the tensor's dtype,
+except that a flonum with an integer tensor gives the default dtype.
 
 | Symbol | Description |
 | --- | --- |
@@ -75,14 +95,14 @@ device management.
 
 | Symbol | Description |
 | --- | --- |
-| `(tsum t [dim])` | Sum (full or per dim). |
-| `(mean t [dim])` | Mean. |
-| `(tmax t [dim])` | Max. |
-| `(tmin t [dim])` | Min. |
-| `(argmax t [dim])` | Index of maximum. |
-| `(argmin t [dim])` | Index of minimum. |
-| `(item t)` | Scalar value of a 0-d tensor. |
-| `(to-list t)` | Convert tensor to nested lists. |
+| `(tsum t)` | Sum of all elements. |
+| `(mean t)` | Mean of all elements. |
+| `(tmax t)` | Maximum. |
+| `(tmin t)` | Minimum. |
+| `(argmax t)` | Index of the maximum (flattened). |
+| `(argmin t)` | Index of the minimum (flattened). |
+| `(item t)` | The value of a one-element tensor: a fixnum for integer dtypes, a boolean for `bool`, otherwise a flonum. |
+| `(to-list t)` | All elements as a flat list, converted as by `item`. |
 | `(numel t)` | Number of elements. |
 
 ## Autograd
@@ -152,7 +172,7 @@ device management.
 | `(nn-to-gpu m)` | Move a module to GPU 0. |
 | `(nn-to-cpu m)` | Move a module to CPU. |
 
+
 ---
 
 **Source:** [`stdlib/std/torch.eta`](../../../stdlib/std/torch.eta)
-

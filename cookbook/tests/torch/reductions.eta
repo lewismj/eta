@@ -32,12 +32,12 @@
               "argmax"
               (lambda ()
                 ;; index of 5.0 is 1
-                (assert-equal 1.0 (item (argmax t)))))
+                (assert-equal 1 (item (argmax t)))))
             (make-test
               "argmin"
               (lambda ()
                 ;; index of 1.0 is 0
-                (assert-equal 0.0 (item (argmin t)))))
+                (assert-equal 0 (item (argmin t)))))
 
             ;; Multi-dimensional reduction
             (make-test

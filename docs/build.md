@@ -11,7 +11,7 @@
 |-----------------|--------------------------------------------|
 | CMake           | ≥ 3.28                                     |
 | C++ compiler    | C++23 (Clang 17+, GCC 13+, or MSVC 17.8+) |
-| Boost           | ≥ 1.88 (`unit_test_framework`, `concurrent_flat_map`) |
+| Boost           | ≥ 1.88 (`unit_test_framework`, `concurrent_flat_map`, Boost.Math) |
 | Node.js / npm   | ≥ 20.18.1 *(required: std.ui front end, VS Code extension)* |
 | vsce (optional) | `npm install -g @vscode/vsce`              |
 

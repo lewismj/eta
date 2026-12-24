@@ -9,11 +9,15 @@
 
 #include "eta/runtime/primitive_runtime.h"
 #include <cmath>
+#include <mutex>
+#include <optional>
+#include <utility>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include <torch/torch.h>
+#include <ATen/ScalarOps.h>
 
 #include <eta/runtime/builtin_env.h>
 #include <eta/runtime/memory/heap.h>
@@ -76,6 +80,14 @@ inline std::optional<int64_t> to_int64(LispVal v, Heap& heap) {
     return std::nullopt;
 }
 
+/// A number as a libtorch Scalar: a fixnum stays an integer, a flonum a double.
+inline std::optional<::torch::Scalar> to_scalar(LispVal v, Heap& heap) {
+    auto n = classify_numeric(v, heap);
+    if (n.is_fixnum()) return ::torch::Scalar(static_cast<int64_t>(n.int_val));
+    if (n.is_flonum()) return ::torch::Scalar(n.float_val);
+    return std::nullopt;
+}
+
 /// Build a shape vector from an Eta list of fixnums.
 inline std::vector<int64_t> list_to_shape(LispVal v, Heap& heap) {
     std::vector<int64_t> shape;
@@ -90,42 +102,171 @@ inline std::vector<int64_t> list_to_shape(LispVal v, Heap& heap) {
     return shape;
 }
 
-/// Convert a flat Eta list of numbers to a 1-D tensor.
-inline ::torch::Tensor list_to_tensor(LispVal v, Heap& heap) {
+inline RuntimeError torch_error(const std::string& msg) {
+    return RuntimeError{VMError{RuntimeErrorCode::TypeError, msg}};
+}
+
+/// Dtypes
+
+/// Eta's name for each dtype, as a symbol: (zeros '(2 2) 'int64).
+struct DtypeName {
+    const char* name;
+    ::torch::ScalarType type;
+};
+
+inline constexpr DtypeName dtype_names[] = {
+    {"float32",  ::torch::kFloat},
+    {"float64",  ::torch::kDouble},
+    {"float16",  ::torch::kHalf},
+    {"bfloat16", ::torch::kBFloat16},
+    {"int64",    ::torch::kLong},
+    {"int32",    ::torch::kInt},
+    {"int16",    ::torch::kShort},
+    {"int8",     ::torch::kChar},
+    {"uint8",    ::torch::kByte},
+    {"bool",     ::torch::kBool},
+};
+
+inline std::string dtype_list() {
+    std::string out;
+    for (const auto& d : dtype_names) {
+        if (!out.empty()) out += ", ";
+        out += d.name;
+    }
+    return out;
+}
+
+inline std::optional<::torch::ScalarType> dtype_from_symbol(LispVal v, InternTable& intern) {
+    if (!ops::is_boxed(v) || ops::tag(v) != Tag::Symbol) return std::nullopt;
+    auto sv = intern.get_string(ops::payload(v));
+    if (!sv) return std::nullopt;
+    for (const auto& d : dtype_names)
+        if (*sv == d.name) return d.type;
+    return std::nullopt;
+}
+
+inline std::expected<LispVal, RuntimeError> dtype_symbol(::torch::ScalarType type, InternTable& intern) {
+    for (const auto& d : dtype_names)
+        if (d.type == type) return memory::factory::make_symbol(intern, d.name);
+    return memory::factory::make_symbol(intern, std::string(c10::toString(type)));
+}
+
+/// The dtype argument at @p index, or the default floating dtype when it is absent.
+inline std::expected<::torch::ScalarType, RuntimeError>
+optional_dtype(const std::string& who, Args args, std::size_t index, InternTable& intern) {
+    if (args.size() > index + 1)
+        return std::unexpected(torch_error(who + ": too many arguments"));
+    if (args.size() <= index) return c10::get_default_dtype_as_scalartype();
+    auto dtype = dtype_from_symbol(args[index], intern);
+    if (!dtype) return std::unexpected(torch_error(who + ": unknown dtype; expected one of " + dtype_list()));
+    return *dtype;
+}
+
+/**
+ * Tensors start in float64, Eta's number type, not libtorch's float32.
+ * The default is process-wide: set-default-dtype! changes it for every actor.
+ */
+inline void use_float64_by_default() {
+    static std::once_flag once;
+    std::call_once(once, [] { c10::set_default_dtype(c10::scalarTypeToTypeMeta(::torch::kDouble)); });
+}
+
+/// Conversions
+
+/**
+ * A flat Eta list of numbers (or booleans, as 1 and 0) as a 1-D tensor of
+ * @p dtype, or of the default dtype.
+ */
+inline std::expected<::torch::Tensor, RuntimeError>
+list_to_tensor(LispVal v, Heap& heap, std::optional<::torch::ScalarType> dtype = std::nullopt) {
     std::vector<double> vals;
     while (v != Nil) {
-        if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) break;
+        if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject)
+            return std::unexpected(torch_error("expected a proper list of numbers"));
         auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(v));
-        if (!cons) break;
-        auto d = to_double(cons->car, heap);
-        if (d) vals.push_back(*d);
+        if (!cons) return std::unexpected(torch_error("expected a proper list of numbers"));
+        if (cons->car == True || cons->car == False) {
+            vals.push_back(cons->car == True ? 1.0 : 0.0);
+        } else {
+            auto d = to_double(cons->car, heap);
+            if (!d) return std::unexpected(torch_error("expected a list of numbers or booleans"));
+            vals.push_back(*d);
+        }
         v = cons->cdr;
     }
-    return ::torch::tensor(vals, ::torch::kFloat64);
+    return ::torch::tensor(vals, ::torch::kFloat64)
+        .to(dtype.value_or(c10::get_default_dtype_as_scalartype()));
+}
+
+/**
+ * Every element of @p t, in order, as Eta values: fixnums for integer
+ * tensors, booleans for bool tensors, flonums for floating tensors.
+ */
+inline std::expected<std::vector<LispVal>, RuntimeError> tensor_values(const ::torch::Tensor& t) {
+    auto flat = t.detach().flatten().cpu().contiguous();
+    const auto n = flat.numel();
+    std::vector<LispVal> out;
+    out.reserve(static_cast<std::size_t>(n));
+    const auto type = flat.scalar_type();
+    if (type == ::torch::kBool) {
+        const auto* p = flat.data_ptr<bool>();
+        for (int64_t i = 0; i < n; ++i) out.push_back(p[i] ? True : False);
+    } else if (c10::isIntegralType(type, /*includeBool=*/false)) {
+        auto longs = flat.to(::torch::kLong);
+        const auto* p = longs.data_ptr<int64_t>();
+        for (int64_t i = 0; i < n; ++i) {
+            auto enc = ops::encode(p[i]);
+            if (!enc) return std::unexpected(torch_error("integer element outside the fixnum range"));
+            out.push_back(*enc);
+        }
+    } else if (c10::isFloatingType(type)) {
+        auto doubles = flat.to(::torch::kDouble);
+        const auto* p = doubles.data_ptr<double>();
+        for (int64_t i = 0; i < n; ++i) out.push_back(*ops::encode(p[i]));
+    } else {
+        return std::unexpected(torch_error(std::string("tensors of dtype ") + c10::toString(type) + " are not supported"));
+    }
+    return out;
 }
 
 /// Flat tensor to Eta list.
-inline LispVal tensor_to_list(const ::torch::Tensor& t, Heap& heap) {
-    auto flat = t.flatten().to(::torch::kFloat64).contiguous();
-    auto* data = flat.data_ptr<double>();
-    int64_t n = flat.numel();
+inline std::expected<LispVal, RuntimeError> tensor_to_list(const ::torch::Tensor& t, Heap& heap) {
+    auto values = tensor_values(t);
+    if (!values) return std::unexpected(values.error());
     /// The list built so far is held only in `result` while the next cell allocates.
     auto roots = heap.make_external_root_frame();
     LispVal result = Nil;
-    /// Build list in reverse
-    for (int64_t i = n - 1; i >= 0; --i) {
-        auto enc = ops::encode(data[i]);
-        if (!enc) continue;
-        auto cell = memory::factory::make_cons(heap, *enc, result);
-        if (!cell) break;
+    for (auto it = values->rbegin(); it != values->rend(); ++it) {
+        auto cell = memory::factory::make_cons(heap, *it, result);
+        if (!cell) return std::unexpected(cell.error());
         result = *cell;
         roots.push(result);
     }
     return result;
 }
 
-inline RuntimeError torch_error(const std::string& msg) {
-    return RuntimeError{VMError{RuntimeErrorCode::TypeError, msg}};
+/**
+ * The two operands of an element-wise operator. Either may be a number,
+ * which takes part as a wrapped scalar (as a Python number does in PyTorch):
+ * it does not change the tensor's dtype, except that an integer tensor with
+ * a flonum gives the default floating dtype.
+ */
+inline std::optional<std::pair<::torch::Tensor, ::torch::Tensor>>
+tensor_operands(Heap& heap, LispVal a, LispVal b) {
+    auto* ta = get_tensor(heap, a);
+    auto* tb = get_tensor(heap, b);
+    if (ta && tb) return std::pair{ta->tensor, tb->tensor};
+    if (ta) {
+        auto s = to_scalar(b, heap);
+        if (!s) return std::nullopt;
+        return std::pair{ta->tensor, at::native::wrapped_scalar_tensor(*s)};
+    }
+    if (tb) {
+        auto s = to_scalar(a, heap);
+        if (!s) return std::nullopt;
+        return std::pair{at::native::wrapped_scalar_tensor(*s), tb->tensor};
+    }
+    return std::nullopt;
 }
 
 /// Registration
@@ -135,55 +276,87 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
                                        [[maybe_unused]] vm::VM* vm = nullptr) {
     const auto rt = eta::runtime::PrimitiveRuntime::for_registration(heap, intern_table, vm);
 
+    use_float64_by_default();
+
+    /**
+     * Every primitive is registered through `def`, which turns an exception
+     * from libtorch (a shape mismatch, a dtype it does not support, a failed
+     * file read) into a runtime error naming the primitive.
+     */
+    auto def = [&env](std::string name, uint32_t arity, bool has_rest, auto fn) {
+        env.register_builtin(name, arity, has_rest,
+            [name, fn = std::move(fn)](Args args) -> std::expected<LispVal, RuntimeError> {
+                try {
+                    return fn(args);
+                } catch (const c10::Error& e) {
+                    return std::unexpected(torch_error(name + ": " + e.what_without_backtrace()));
+                } catch (const std::exception& e) {
+                    return std::unexpected(torch_error(name + ": " + e.what()));
+                }
+            });
+    };
+
     /// Tensor creation
 
-    env.register_builtin("torch/tensor", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        if (args.empty()) return std::unexpected(torch_error("torch/tensor: requires at least one argument"));
-        auto d = to_double(args[0], heap);
-        if (d) {
-            auto opts = ::torch::TensorOptions().dtype(::torch::kFloat64);
-            bool requires_grad = false;
-            /// Check for :requires-grad keyword (passed as extra args by convention)
-            if (args.size() >= 2) {
-                /// If second arg is True, enable requires_grad
-                if (args[1] == True) requires_grad = true;
-            }
-            auto t = ::torch::tensor(*d, opts);
-            if (requires_grad) t.set_requires_grad(true);
-            return factory::make_tensor(heap, std::move(t));
+    /**
+     * (torch/tensor number-or-list option ...)
+     *   Each option is a dtype symbol or #t (requires grad).
+     */
+    def("torch/tensor", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto dtype = c10::get_default_dtype_as_scalartype();
+        bool requires_grad = false;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (args[i] == True) { requires_grad = true; continue; }
+            auto d = dtype_from_symbol(args[i], rt.intern_table());
+            if (!d) return std::unexpected(torch_error("torch/tensor: options are a dtype (" + dtype_list() + ") or #t"));
+            dtype = *d;
         }
-        auto t = list_to_tensor(args[0], heap);
-        if (args.size() >= 2 && args[1] == True) t.set_requires_grad(true);
+        ::torch::Tensor t;
+        if (auto s = to_scalar(args[0], heap)) {
+            t = ::torch::scalar_tensor(*s, ::torch::TensorOptions().dtype(dtype));
+        } else {
+            auto list = list_to_tensor(args[0], heap, dtype);
+            if (!list) return std::unexpected(torch_error("torch/tensor: a number or a list of numbers required"));
+            t = std::move(*list);
+        }
+        if (requires_grad) t.set_requires_grad(true);
         return factory::make_tensor(heap, std::move(t));
     });
 
-    env.register_builtin("torch/ones", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
+    /// (torch/ones shape-list [dtype])
+    def("torch/ones", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
         auto shape = list_to_shape(args[0], heap);
         if (shape.empty()) return std::unexpected(torch_error("torch/ones: invalid shape"));
-        return factory::make_tensor(heap, ::torch::ones(shape, ::torch::kFloat64));
+        auto dtype = optional_dtype("torch/ones", args, 1, rt.intern_table());
+        if (!dtype) return std::unexpected(dtype.error());
+        return factory::make_tensor(heap, ::torch::ones(shape, *dtype));
     });
 
-    /// (torch/zeros shape-list)
-    env.register_builtin("torch/zeros", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
+    /// (torch/zeros shape-list [dtype])
+    def("torch/zeros", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
         auto shape = list_to_shape(args[0], heap);
         if (shape.empty()) return std::unexpected(torch_error("torch/zeros: invalid shape"));
-        return factory::make_tensor(heap, ::torch::zeros(shape, ::torch::kFloat64));
+        auto dtype = optional_dtype("torch/zeros", args, 1, rt.intern_table());
+        if (!dtype) return std::unexpected(dtype.error());
+        return factory::make_tensor(heap, ::torch::zeros(shape, *dtype));
     });
 
-    /// (torch/randn shape-list)
-    env.register_builtin("torch/randn", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
+    /// (torch/randn shape-list [dtype]), dtype floating
+    def("torch/randn", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
         auto shape = list_to_shape(args[0], heap);
         if (shape.empty()) return std::unexpected(torch_error("torch/randn: invalid shape"));
-        return factory::make_tensor(heap, ::torch::randn(shape, ::torch::kFloat64));
+        auto dtype = optional_dtype("torch/randn", args, 1, rt.intern_table());
+        if (!dtype) return std::unexpected(dtype.error());
+        return factory::make_tensor(heap, ::torch::randn(shape, *dtype));
     });
 
     /// (torch/manual-seed seed)
-    env.register_builtin("torch/manual-seed", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
+    def("torch/manual-seed", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
         auto seed = to_int64(args[0], heap);
         if (!seed || *seed < 0)
             return std::unexpected(torch_error("torch/manual-seed: non-negative integer seed required"));
@@ -191,76 +364,95 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return args[0];
     });
 
-    /// (torch/arange start end step)
-    env.register_builtin("torch/arange", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto s = to_double(args[0], heap), e = to_double(args[1], heap), st = to_double(args[2], heap);
+    /// (torch/arange start end step [dtype])
+    def("torch/arange", 3, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto s = to_scalar(args[0], heap), e = to_scalar(args[1], heap), st = to_scalar(args[2], heap);
         if (!s || !e || !st) return std::unexpected(torch_error("torch/arange: numeric args required"));
-        return factory::make_tensor(heap, ::torch::arange(*s, *e, *st, ::torch::kFloat64));
+        auto dtype = optional_dtype("torch/arange", args, 3, rt.intern_table());
+        if (!dtype) return std::unexpected(dtype.error());
+        return factory::make_tensor(heap, ::torch::arange(*s, *e, *st, *dtype));
     });
 
     /// (torch/linspace start end steps)
-    env.register_builtin("torch/linspace", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
+    def("torch/linspace", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
         auto s = to_double(args[0], heap), e = to_double(args[1], heap);
         auto n = to_int64(args[2], heap);
         if (!s || !e || !n) return std::unexpected(torch_error("torch/linspace: numeric args required"));
-        return factory::make_tensor(heap, ::torch::linspace(*s, *e, *n, ::torch::kFloat64));
+        return factory::make_tensor(heap, ::torch::linspace(*s, *e, *n, c10::get_default_dtype_as_scalartype()));
     });
 
-    env.register_builtin("torch/from-list", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        return factory::make_tensor(heap, list_to_tensor(args[0], heap));
+    /// (torch/from-list list [dtype])
+    def("torch/from-list", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto dtype = optional_dtype("torch/from-list", args, 1, rt.intern_table());
+        if (!dtype) return std::unexpected(dtype.error());
+        auto t = list_to_tensor(args[0], heap, *dtype);
+        if (!t) return std::unexpected(torch_error("torch/from-list: " + std::get<VMError>(t.error()).message));
+        return factory::make_tensor(heap, std::move(*t));
+    });
+
+    /// Dtypes
+
+    /// (torch/dtype t) -> symbol, e.g. float64
+    def("torch/dtype", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto* t = get_tensor(rt.heap(), args[0]);
+        if (!t) return std::unexpected(torch_error("torch/dtype: tensor required"));
+        return dtype_symbol(t->tensor.scalar_type(), rt.intern_table());
+    });
+
+    /// (torch/to-dtype t dtype) -> a copy in dtype (t itself if it is already)
+    def("torch/to-dtype", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto* t = get_tensor(heap, args[0]);
+        if (!t) return std::unexpected(torch_error("torch/to-dtype: tensor required"));
+        auto dtype = dtype_from_symbol(args[1], rt.intern_table());
+        if (!dtype) return std::unexpected(torch_error("torch/to-dtype: unknown dtype; expected one of " + dtype_list()));
+        return factory::make_tensor(heap, t->tensor.to(*dtype));
+    });
+
+    /// (torch/default-dtype) -> the dtype of new floating tensors and modules
+    def("torch/default-dtype", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        return dtype_symbol(c10::get_default_dtype_as_scalartype(), rt.intern_table());
+    });
+
+    /// (torch/set-default-dtype! dtype), dtype float32 or float64; process-wide
+    def("torch/set-default-dtype!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto dtype = dtype_from_symbol(args[0], rt.intern_table());
+        if (!dtype || (*dtype != ::torch::kFloat && *dtype != ::torch::kDouble))
+            return std::unexpected(torch_error("torch/set-default-dtype!: float32 or float64 required"));
+        c10::set_default_dtype(c10::scalarTypeToTypeMeta(*dtype));
+        return args[0];
     });
 
     /// Tensor predicates
 
     /// (torch/tensor? x)
-    env.register_builtin("torch/tensor?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/tensor?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         return get_tensor(heap, args[0]) ? True : False;
     });
 
-    /// Arithmetic
+    /// Arithmetic: either argument may be a number
 
-    /// (torch/add a b)
-    env.register_builtin("torch/add", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* a = get_tensor(heap, args[0]);
-        auto* b = get_tensor(heap, args[1]);
-        if (!a || !b) return std::unexpected(torch_error("torch/add: tensor arguments required"));
-        return factory::make_tensor(heap, a->tensor + b->tensor);
-    });
-
-    /// (torch/sub a b)
-    env.register_builtin("torch/sub", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* a = get_tensor(heap, args[0]);
-        auto* b = get_tensor(heap, args[1]);
-        if (!a || !b) return std::unexpected(torch_error("torch/sub: tensor arguments required"));
-        return factory::make_tensor(heap, a->tensor - b->tensor);
-    });
-
-    /// (torch/mul a b)
-    env.register_builtin("torch/mul", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* a = get_tensor(heap, args[0]);
-        auto* b = get_tensor(heap, args[1]);
-        if (!a || !b) return std::unexpected(torch_error("torch/mul: tensor arguments required"));
-        return factory::make_tensor(heap, a->tensor * b->tensor);
-    });
-
-    /// (torch/div a b)
-    env.register_builtin("torch/div", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* a = get_tensor(heap, args[0]);
-        auto* b = get_tensor(heap, args[1]);
-        if (!a || !b) return std::unexpected(torch_error("torch/div: tensor arguments required"));
-        return factory::make_tensor(heap, a->tensor / b->tensor);
-    });
+    auto def_elementwise = [&def, rt](std::string name, auto op) {
+        def(name, 2, false, [rt, name, op](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto operands = tensor_operands(heap, args[0], args[1]);
+            if (!operands)
+                return std::unexpected(torch_error(name + ": tensors or numbers required, at least one a tensor"));
+            return factory::make_tensor(heap, op(operands->first, operands->second));
+        });
+    };
+    using ::torch::Tensor;
+    def_elementwise("torch/add", [](const Tensor& a, const Tensor& b) { return a + b; });
+    def_elementwise("torch/sub", [](const Tensor& a, const Tensor& b) { return a - b; });
+    def_elementwise("torch/mul", [](const Tensor& a, const Tensor& b) { return a * b; });
+    def_elementwise("torch/div", [](const Tensor& a, const Tensor& b) { return a / b; });
 
     /// (torch/matmul a b)
-    env.register_builtin("torch/matmul", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/matmul", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* a = get_tensor(heap, args[0]);
         auto* b = get_tensor(heap, args[1]);
@@ -269,7 +461,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/dot a b)
-    env.register_builtin("torch/dot", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/dot", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* a = get_tensor(heap, args[0]);
         auto* b = get_tensor(heap, args[1]);
@@ -280,7 +472,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     /// Linear algebra / distributions
 
     /// (torch/cholesky cov)
-    env.register_builtin("torch/cholesky", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/cholesky", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* cov = get_tensor(heap, args[0]);
         if (!cov) return std::unexpected(torch_error("torch/cholesky: tensor required"));
@@ -292,24 +484,16 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         if (n != m)
             return std::unexpected(torch_error("torch/cholesky: covariance matrix must be square"));
 
-        try {
-            return factory::make_tensor(heap, ::torch::linalg_cholesky(cov->tensor));
-        } catch (const c10::Error& e) {
-            return std::unexpected(torch_error(std::string("torch/cholesky: ") + e.what()));
-        }
+        return factory::make_tensor(heap, ::torch::linalg_cholesky(cov->tensor));
     });
 
     /// (torch/matrix-exp t)
-    env.register_builtin("torch/matrix-exp", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/matrix-exp", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/matrix-exp: tensor required"));
 
-        try {
-            return factory::make_tensor(heap, ::torch::linalg_matrix_exp(t->tensor));
-        } catch (const c10::Error& e) {
-            return std::unexpected(torch_error(std::string("torch/matrix-exp: ") + e.what()));
-        }
+        return factory::make_tensor(heap, ::torch::linalg_matrix_exp(t->tensor));
     });
 
     /**
@@ -317,7 +501,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
      *   Draw one sample from N(mean, cov), where cov is SPD.
      *   Supports vector/batched-vector means and matrix/batched-matrix covariances.
      */
-    env.register_builtin("torch/mvnormal", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/mvnormal", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* mean = get_tensor(heap, args[0]);
         auto* cov  = get_tensor(heap, args[1]);
@@ -347,20 +531,16 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         if (!mean->tensor.is_floating_point() || !cov->tensor.is_floating_point())
             return std::unexpected(torch_error("torch/mvnormal: mean and covariance must be floating-point tensors"));
 
-        try {
-            auto chol = ::torch::linalg_cholesky(cov->tensor);
-            auto eps = ::torch::randn(mean->tensor.sizes(), mean->tensor.options());
-            auto sample = mean->tensor + ::torch::matmul(chol, eps.unsqueeze(-1)).squeeze(-1);
-            return factory::make_tensor(heap, std::move(sample));
-        } catch (const c10::Error& e) {
-            return std::unexpected(torch_error(std::string("torch/mvnormal: ") + e.what()));
-        }
+        auto chol = ::torch::linalg_cholesky(cov->tensor);
+        auto eps = ::torch::randn(mean->tensor.sizes(), mean->tensor.options());
+        auto sample = mean->tensor + ::torch::matmul(chol, eps.unsqueeze(-1)).squeeze(-1);
+        return factory::make_tensor(heap, std::move(sample));
     });
 
     /// Unary ops
 
     /// (torch/neg t)
-    env.register_builtin("torch/neg", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/neg", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/neg: tensor required"));
@@ -368,7 +548,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/abs t)
-    env.register_builtin("torch/abs", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/abs", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/abs: tensor required"));
@@ -376,7 +556,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/exp t)
-    env.register_builtin("torch/exp", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/exp", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/exp: tensor required"));
@@ -384,7 +564,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/log t)
-    env.register_builtin("torch/log", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/log", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/log: tensor required"));
@@ -392,7 +572,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/sqrt t)
-    env.register_builtin("torch/sqrt", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/sqrt", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/sqrt: tensor required"));
@@ -400,7 +580,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/relu t)
-    env.register_builtin("torch/relu", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/relu", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/relu: tensor required"));
@@ -408,7 +588,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/sigmoid t)
-    env.register_builtin("torch/sigmoid", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/sigmoid", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/sigmoid: tensor required"));
@@ -416,7 +596,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/tanh t)
-    env.register_builtin("torch/tanh", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/tanh", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/tanh: tensor required"));
@@ -424,7 +604,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/softmax t dim)
-    env.register_builtin("torch/softmax", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/softmax", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         auto dim = to_int64(args[1], heap);
@@ -434,7 +614,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// Shape ops
 
-    env.register_builtin("torch/shape", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/shape", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/shape: tensor required"));
@@ -454,7 +634,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/reshape t shape-list)
-    env.register_builtin("torch/reshape", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/reshape", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/reshape: tensor required"));
@@ -463,7 +643,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/transpose t dim0 dim1)
-    env.register_builtin("torch/transpose", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/transpose", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         auto d0 = to_int64(args[1], heap), d1 = to_int64(args[2], heap);
@@ -472,7 +652,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/squeeze t)
-    env.register_builtin("torch/squeeze", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/squeeze", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/squeeze: tensor required"));
@@ -480,7 +660,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/unsqueeze t dim)
-    env.register_builtin("torch/unsqueeze", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/unsqueeze", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         auto d = to_int64(args[1], heap);
@@ -489,7 +669,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/cat tensor-list dim)
-    env.register_builtin("torch/cat", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/cat", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         std::vector<::torch::Tensor> tensors;
         LispVal lst = args[0];
@@ -508,7 +688,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/fact-table->tensor ft col-idxs)
-    env.register_builtin("torch/fact-table->tensor", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/fact-table->tensor", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* ft = get_fact_table(heap, args[0]);
         if (!ft) return std::unexpected(torch_error("torch/fact-table->tensor: fact-table required"));
@@ -536,27 +716,23 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         const int64_t row_count = static_cast<int64_t>(live_rows.size());
         const int64_t col_count = static_cast<int64_t>(col_indices.size());
 
-        try {
-            auto tensor = ::torch::zeros({row_count, col_count}, ::torch::kFloat64);
-            auto* data = tensor.data_ptr<double>();
-            for (int64_t r = 0; r < row_count; ++r) {
-                const std::size_t row_id = live_rows[static_cast<std::size_t>(r)];
-                for (int64_t c = 0; c < col_count; ++c) {
-                    const std::size_t col_id = static_cast<std::size_t>(col_indices[static_cast<std::size_t>(c)]);
-                    auto n = classify_numeric(ft->columns[col_id][row_id], heap);
-                    if (!n.is_valid())
-                        return std::unexpected(torch_error("torch/fact-table->tensor: non-numeric cell"));
-                    data[r * col_count + c] = n.as_double();
-                }
+        auto tensor = ::torch::zeros({row_count, col_count}, ::torch::kFloat64);
+        auto* data = tensor.data_ptr<double>();
+        for (int64_t r = 0; r < row_count; ++r) {
+            const std::size_t row_id = live_rows[static_cast<std::size_t>(r)];
+            for (int64_t c = 0; c < col_count; ++c) {
+                const std::size_t col_id = static_cast<std::size_t>(col_indices[static_cast<std::size_t>(c)]);
+                auto n = classify_numeric(ft->columns[col_id][row_id], heap);
+                if (!n.is_valid())
+                    return std::unexpected(torch_error("torch/fact-table->tensor: non-numeric cell"));
+                data[r * col_count + c] = n.as_double();
             }
-            return factory::make_tensor(heap, std::move(tensor));
-        } catch (const c10::Error& e) {
-            return std::unexpected(torch_error(std::string("torch/fact-table->tensor: ") + e.what()));
         }
+        return factory::make_tensor(heap, tensor.to(c10::get_default_dtype_as_scalartype()));
     });
 
     /// (torch/column-l2-norm t axis)
-    env.register_builtin("torch/column-l2-norm", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/column-l2-norm", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/column-l2-norm: tensor required"));
@@ -564,19 +740,15 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         auto axis = to_int64(args[1], heap);
         if (!axis) return std::unexpected(torch_error("torch/column-l2-norm: integer axis required"));
 
-        try {
-            auto squared = t->tensor * t->tensor;
-            auto summed = squared.sum(*axis);
-            return factory::make_tensor(heap, ::torch::sqrt(summed));
-        } catch (const c10::Error& e) {
-            return std::unexpected(torch_error(std::string("torch/column-l2-norm: ") + e.what()));
-        }
+        auto squared = t->tensor * t->tensor;
+        auto summed = squared.sum(*axis);
+        return factory::make_tensor(heap, ::torch::sqrt(summed));
     });
 
     /// Reductions
 
     /// (torch/sum t)
-    env.register_builtin("torch/sum", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/sum", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/sum: tensor required"));
@@ -584,7 +756,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/mean t)
-    env.register_builtin("torch/mean", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/mean", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/mean: tensor required"));
@@ -592,7 +764,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/max t)
-    env.register_builtin("torch/max", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/max", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/max: tensor required"));
@@ -600,7 +772,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/min t)
-    env.register_builtin("torch/min", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/min", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/min: tensor required"));
@@ -608,7 +780,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/argmax t)
-    env.register_builtin("torch/argmax", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/argmax", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/argmax: tensor required"));
@@ -616,7 +788,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     /// (torch/argmin t)
-    env.register_builtin("torch/argmin", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/argmin", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/argmin: tensor required"));
@@ -625,23 +797,25 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// Conversion
 
-    env.register_builtin("torch/item", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/item", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/item: tensor required"));
         if (t->tensor.numel() != 1)
             return std::unexpected(torch_error("torch/item: scalar tensor required"));
-        return ops::encode(t->tensor.item<double>());
+        auto values = tensor_values(t->tensor);
+        if (!values) return std::unexpected(values.error());
+        return values->front();
     });
 
-    env.register_builtin("torch/to-list", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/to-list", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/to-list: tensor required"));
         return tensor_to_list(t->tensor, heap);
     });
 
-    env.register_builtin("torch/numel", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/numel", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/numel: tensor required"));
@@ -650,7 +824,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// Autograd
 
-    env.register_builtin("torch/requires-grad!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/requires-grad!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/requires-grad!: tensor required"));
@@ -658,21 +832,21 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return args[0];
     });
 
-    env.register_builtin("torch/requires-grad?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/requires-grad?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/requires-grad?: tensor required"));
         return t->tensor.requires_grad() ? True : False;
     });
 
-    env.register_builtin("torch/detach", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/detach", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/detach: tensor required"));
         return factory::make_tensor(heap, t->tensor.detach());
     });
 
-    env.register_builtin("torch/backward", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/backward", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/backward: tensor required"));
@@ -680,7 +854,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return Nil;
     });
 
-    env.register_builtin("torch/grad", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/grad", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/grad: tensor required"));
@@ -689,7 +863,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_tensor(heap, g);
     });
 
-    env.register_builtin("torch/zero-grad!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/zero-grad!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/zero-grad!: tensor required"));
@@ -699,18 +873,16 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// NN Layer constructors
 
-    env.register_builtin("nn/linear", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/linear", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto in_f = to_int64(args[0], heap), out_f = to_int64(args[1], heap);
         if (!in_f || !out_f) return std::unexpected(torch_error("nn/linear: (in, out) required"));
         auto mod = ::torch::nn::Linear(::torch::nn::LinearOptions(*in_f, *out_f));
-        /// Force to float64 to match Eta's default
-        mod->to(::torch::kFloat64);
         auto name = "Linear(" + std::to_string(*in_f) + ", " + std::to_string(*out_f) + ")";
         return factory::make_nn_module(heap, mod.ptr(), std::move(name));
     });
 
-    env.register_builtin("nn/sequential", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/sequential", 0, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto seq = ::torch::nn::Sequential();
         for (size_t i = 0; i < args.size(); ++i) {
@@ -733,25 +905,24 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
                 seq->register_module("params" + std::to_string(i), m->module);
             }
         }
-        seq->to(::torch::kFloat64);
         return factory::make_nn_module(heap, seq.ptr(), "Sequential");
     });
 
-    env.register_builtin("nn/relu-layer", 0, false, [rt]([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/relu-layer", 0, false, [rt]([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto mod = ::torch::nn::Functional(::torch::relu);
         return factory::make_nn_module(heap, mod.ptr(), "ReLU");
     });
 
     /// (nn/sigmoid-layer)
-    env.register_builtin("nn/sigmoid-layer", 0, false, [rt]([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/sigmoid-layer", 0, false, [rt]([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto mod = ::torch::nn::Sigmoid();
         return factory::make_nn_module(heap, mod.ptr(), "Sigmoid");
     });
 
     /// (nn/dropout rate)
-    env.register_builtin("nn/dropout", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/dropout", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto rate = to_double(args[0], heap);
         if (!rate) return std::unexpected(torch_error("nn/dropout: rate required"));
@@ -761,7 +932,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// NN forward / parameters
 
-    env.register_builtin("nn/forward", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/forward", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* m = get_nn_module(heap, args[0]);
         auto* t = get_tensor(heap, args[1]);
@@ -771,7 +942,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_tensor(heap, output);
     });
 
-    env.register_builtin("nn/parameters", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/parameters", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* m = get_nn_module(heap, args[0]);
         if (!m) return std::unexpected(torch_error("nn/parameters: nn-module required"));
@@ -791,7 +962,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return result;
     });
 
-    env.register_builtin("nn/train!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/train!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* m = get_nn_module(heap, args[0]);
         if (!m) return std::unexpected(torch_error("nn/train!: nn-module required"));
@@ -799,7 +970,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return args[0];
     });
 
-    env.register_builtin("nn/eval!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/eval!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* m = get_nn_module(heap, args[0]);
         if (!m) return std::unexpected(torch_error("nn/eval!: nn-module required"));
@@ -807,14 +978,14 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return args[0];
     });
 
-    env.register_builtin("nn/module?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/module?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         return get_nn_module(heap, args[0]) ? True : False;
     });
 
     /// Loss functions
 
-    env.register_builtin("nn/mse-loss", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/mse-loss", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* p = get_tensor(heap, args[0]);
         auto* t = get_tensor(heap, args[1]);
@@ -822,7 +993,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_tensor(heap, ::torch::mse_loss(p->tensor, t->tensor));
     });
 
-    env.register_builtin("nn/l1-loss", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/l1-loss", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* p = get_tensor(heap, args[0]);
         auto* t = get_tensor(heap, args[1]);
@@ -830,7 +1001,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_tensor(heap, ::torch::l1_loss(p->tensor, t->tensor));
     });
 
-    env.register_builtin("nn/cross-entropy-loss", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/cross-entropy-loss", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* p = get_tensor(heap, args[0]);
         auto* t = get_tensor(heap, args[1]);
@@ -840,7 +1011,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// Optimizers
 
-    env.register_builtin("optim/sgd", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("optim/sgd", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* m = get_nn_module(heap, args[0]);
         auto lr = to_double(args[1], heap);
@@ -850,7 +1021,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_optimizer(heap, std::move(opt), "SGD(lr=" + std::to_string(*lr) + ")");
     });
 
-    env.register_builtin("optim/adam", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("optim/adam", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* m = get_nn_module(heap, args[0]);
         auto lr = to_double(args[1], heap);
@@ -860,7 +1031,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_optimizer(heap, std::move(opt), "Adam(lr=" + std::to_string(*lr) + ")");
     });
 
-    env.register_builtin("optim/step!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("optim/step!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* o = get_optimizer(heap, args[0]);
         if (!o) return std::unexpected(torch_error("optim/step!: optimizer required"));
@@ -868,7 +1039,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return Nil;
     });
 
-    env.register_builtin("optim/zero-grad!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("optim/zero-grad!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* o = get_optimizer(heap, args[0]);
         if (!o) return std::unexpected(torch_error("optim/zero-grad!: optimizer required"));
@@ -876,7 +1047,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return Nil;
     });
 
-    env.register_builtin("optim/optimizer?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("optim/optimizer?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         return get_optimizer(heap, args[0]) ? True : False;
     });
@@ -884,7 +1055,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     /// Serialization
 
     /// (torch/save t path)
-    env.register_builtin("torch/save", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/save", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto* t = get_tensor(heap, args[0]);
@@ -897,7 +1068,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return Nil;
     });
 
-    env.register_builtin("torch/load", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/load", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         [[maybe_unused]] auto& intern_table = rt.intern_table();
         if (!ops::is_boxed(args[0]) || ops::tag(args[0]) != Tag::String)
@@ -909,7 +1080,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_tensor(heap, std::move(t));
     });
 
-    env.register_builtin("torch/print", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/print", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         auto* t = get_tensor(heap, args[0]);
         if (!t) return std::unexpected(torch_error("torch/print: tensor required"));
@@ -919,15 +1090,15 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// Device management
 
-    env.register_builtin("torch/cuda-available?", 0, false, []([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/cuda-available?", 0, false, []([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
         return ::torch::cuda::is_available() ? True : False;
     });
 
-    env.register_builtin("torch/cuda-device-count", 0, false, []([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/cuda-device-count", 0, false, []([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
         return ops::encode(static_cast<int64_t>(::torch::cuda::device_count()));
     });
 
-    env.register_builtin("torch/device", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/device", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto* t = get_tensor(heap, args[0]);
@@ -940,7 +1111,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     });
 
     ///   device-string is e.g. "cpu", "cuda", "cuda:0", "cuda:1"
-    env.register_builtin("torch/to-device", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("torch/to-device", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto* t = get_tensor(heap, args[0]);
@@ -949,15 +1120,11 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
             return std::unexpected(torch_error("torch/to-device: device string required as second arg"));
         auto sv = intern_table.get_string(ops::payload(args[1]));
         if (!sv) return std::unexpected(torch_error("torch/to-device: invalid device string"));
-        try {
-            auto device = ::torch::Device(std::string(*sv));
-            return factory::make_tensor(heap, t->tensor.to(device));
-        } catch (const c10::Error& e) {
-            return std::unexpected(torch_error(std::string("torch/to-device: ") + e.what()));
-        }
+        auto device = ::torch::Device(std::string(*sv));
+        return factory::make_tensor(heap, t->tensor.to(device));
     });
 
-    env.register_builtin("nn/to-device", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    def("nn/to-device", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto* m = get_nn_module(heap, args[0]);
@@ -966,13 +1133,9 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
             return std::unexpected(torch_error("nn/to-device: device string required as second arg"));
         auto sv = intern_table.get_string(ops::payload(args[1]));
         if (!sv) return std::unexpected(torch_error("nn/to-device: invalid device string"));
-        try {
-            auto device = ::torch::Device(std::string(*sv));
-            m->module->to(device);
-            return args[0];
-        } catch (const c10::Error& e) {
-            return std::unexpected(torch_error(std::string("nn/to-device: ") + e.what()));
-        }
+        auto device = ::torch::Device(std::string(*sv));
+        m->module->to(device);
+        return args[0];
     });
 }
 

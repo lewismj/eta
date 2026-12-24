@@ -2,11 +2,14 @@
 ;;;
 ;;; Builtins already available: + - * / abs min max modulo remainder
 ;;;                             floor ceiling truncate round
+;;;                             exp log sqrt pow sin cos tan asin acos atan
+;;;                             tanh log1p expm1 erf erfc norm-cdf lgamma
 ;;;                             zero? positive? negative?
 ;;; This module adds constants and common helpers not provided as builtins.
 
 (module std.math
-  (export pi e square cube even? odd? sign clamp quotient gcd lcm expt sum product)
+  (export pi e square cube even? odd? sign clamp quotient gcd lcm expt sum product
+    norm-pdf norm-inv erf-inv sinh cosh gamma-fn digamma beta-fn gamma-p gamma-q beta-inc)
   (begin
 
     ;;  Constants 
@@ -126,4 +129,100 @@
     ;; (product '())
     ;; Product of a list of numbers.
     (defun product (xs)
-      (let loop ((rest xs) (acc 1)) (if (null? rest) acc (loop (cdr rest) (* acc (car rest))))))))
+      (let loop ((rest xs) (acc 1)) (if (null? rest) acc (loop (cdr rest) (* acc (car rest))))))
+
+    ;;  Special functions
+    ;;
+    ;; Builtins, which grad differentiates: erf erfc norm-cdf log1p expm1 tanh
+    ;; lgamma. The functions below without a derivative rule raise an error
+    ;; when given a value being differentiated; norm-pdf, sinh and cosh are
+    ;; built from builtins, so they differentiate.
+
+    ;;@doc (norm-pdf x)
+    ;;@category Math
+    ;;@module std.math
+    ;; Standard normal density.
+    ;;@example
+    ;; (norm-pdf 0.0)
+    (defun norm-pdf (x) (* 0.3989422804014327 (exp (* -0.5 (* x x)))))
+
+    ;;@doc (norm-inv p)
+    ;;@category Math
+    ;;@module std.math
+    ;; Inverse standard normal CDF: (norm-cdf (norm-inv p)) is p. Gives -inf at 0, +inf at 1.
+    ;;@example
+    ;; (norm-inv 0.975)
+    (define norm-inv %math-norm-inv)
+
+    ;;@doc (erf-inv x)
+    ;;@category Math
+    ;;@module std.math
+    ;; Inverse error function, for x in (-1, 1).
+    ;;@example
+    ;; (erf-inv 0.5)
+    (define erf-inv %math-erf-inv)
+
+    ;;@doc (sinh x)
+    ;;@category Math
+    ;;@module std.math
+    ;; Hyperbolic sine, accurate near zero (through expm1).
+    ;;@example
+    ;; (sinh 1.0)
+    (defun sinh (x) (/ (- (expm1 x) (expm1 (- 0 x))) 2))
+
+    ;;@doc (cosh x)
+    ;;@category Math
+    ;;@module std.math
+    ;; Hyperbolic cosine.
+    ;;@example
+    ;; (cosh 1.0)
+    (defun cosh (x) (/ (+ (exp x) (exp (- 0 x))) 2))
+
+    ;;@doc (gamma-fn x)
+    ;;@category Math
+    ;;@module std.math
+    ;; The gamma function; (gamma-fn n) is (n-1)! for positive integers. Infinite at 0, NaN at the negative integers.
+    ;;@example
+    ;; (gamma-fn 5)
+    (define gamma-fn %math-gamma)
+
+    ;;@doc (digamma x)
+    ;;@category Math
+    ;;@module std.math
+    ;; Derivative of lgamma.
+    ;;@example
+    ;; (digamma 1.0)
+    (define digamma %math-digamma)
+
+    ;;@doc (beta-fn a b)
+    ;;@category Math
+    ;;@module std.math
+    ;; The beta function B(a, b) = gamma(a) gamma(b) / gamma(a + b).
+    ;;@example
+    ;; (beta-fn 2 3)
+    (define beta-fn %math-beta)
+
+    ;;@doc (gamma-p a x)
+    ;;@category Math
+    ;;@module std.math
+    ;; Regularised lower incomplete gamma P(a, x), for a > 0 and x >= 0.
+    ;;@example
+    ;; (gamma-p 2.0 1.0)
+    (define gamma-p %math-gamma-p)
+
+    ;;@doc (gamma-q a x)
+    ;;@category Math
+    ;;@module std.math
+    ;; Regularised upper incomplete gamma Q(a, x) = 1 - P(a, x), accurate where P is near 1.
+    ;;@example
+    ;; (gamma-q 2.0 1.0)
+    (define gamma-q %math-gamma-q)
+
+    ;;@doc (beta-inc a b x)
+    ;;@category Math
+    ;;@module std.math
+    ;; Regularised incomplete beta I_x(a, b), for a, b > 0 and x in [0, 1].
+    ;;@example
+    ;; (beta-inc 2.0 3.0 0.5)
+    (define beta-inc %math-beta-inc)))
+

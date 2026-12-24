@@ -2,9 +2,11 @@
 
 #include <cstdint>
 #include <cmath>
+#include <numbers>
 #include <vector>
 
 #include "tape_ref.h"
+#include "eta/runtime/special_functions.h"
 
 namespace eta::runtime::types {
 
@@ -30,6 +32,13 @@ namespace eta::runtime::types {
         Acos,
         Atan,
         Pow,
+        Erf,
+        Erfc,
+        NormCdf,
+        Log1p,
+        Expm1,
+        Tanh,
+        Lgamma,
     };
 
     /// One node in the Wengert list.  ~32 bytes per entry.
@@ -249,6 +258,54 @@ namespace eta::runtime::types {
                             entries[e.left].adjoint += adj * d_base;
                             entries[e.right].adjoint += adj * d_exp;
                         }
+                        break;
+
+                    case TapeOp::Erf:
+                        /// z = erf(a); dz/da = 2/sqrt(pi) exp(-a^2)
+                        if (!in_range(e.left)) break;
+                        {
+                            const double x = entries[e.left].primal;
+                            entries[e.left].adjoint += adj * 2.0 * std::numbers::inv_sqrtpi * std::exp(-x * x);
+                        }
+                        break;
+
+                    case TapeOp::Erfc:
+                        /// z = erfc(a); dz/da = -2/sqrt(pi) exp(-a^2)
+                        if (!in_range(e.left)) break;
+                        {
+                            const double x = entries[e.left].primal;
+                            entries[e.left].adjoint -= adj * 2.0 * std::numbers::inv_sqrtpi * std::exp(-x * x);
+                        }
+                        break;
+
+                    case TapeOp::NormCdf:
+                        /// z = N(a); dz/da = standard normal density at a
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj * special::norm_pdf(entries[e.left].primal);
+                        break;
+
+                    case TapeOp::Log1p:
+                        /// z = log(1 + a); dz/da = 1/(1 + a)
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj / (1.0 + entries[e.left].primal);
+                        break;
+
+                    case TapeOp::Expm1:
+                        /// z = exp(a) - 1; dz/da = exp(a) = z + 1
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj * (e.primal + 1.0);
+                        break;
+
+                    case TapeOp::Tanh:
+                        /// z = tanh(a); dz/da = 1 - z^2
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj * (1.0 - e.primal * e.primal);
+                        break;
+
+                    case TapeOp::Lgamma:
+                        /// z = log|gamma(a)|; dz/da = digamma(a)
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj * special::digamma(entries[e.left].primal);
                         break;
                 }
             }

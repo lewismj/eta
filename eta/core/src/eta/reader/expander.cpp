@@ -56,6 +56,7 @@ namespace eta::reader::expander {
             "zero?","positive?","negative?","abs","min","max","modulo","remainder",
             "floor","ceiling","truncate","round",
             "sin","cos","tan","asin","acos","atan","exp","log","sqrt","pow",
+            "tanh","log1p","expm1","erf","erfc","norm-cdf","lgamma",
             "+","-","*","/","=","<",">","<=",">=",
             "set-aad-nondiff-policy!","aad-nondiff-policy",
             "tape-ref-value-of",

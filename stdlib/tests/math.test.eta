@@ -2,7 +2,7 @@
 
 ;; eta-lint:disable-file=ETA501
 (module math.tests
-  (import std.test std.math)
+  (import std.test std.math std.aad)
   (begin
 
     ;;@doc (suite)
@@ -112,6 +112,113 @@
               (make-test "sum" (lambda () (assert-equal 15 (sum '(1 2 3 4 5)))))
               (make-test "sum empty" (lambda () (assert-equal 0 (sum '()))))
               (make-test "product" (lambda () (assert-equal 120 (product '(1 2 3 4 5)))))
-              (make-test "product empty" (lambda () (assert-equal 1 (product '())))))))))
+              (make-test "product empty" (lambda () (assert-equal 1 (product '()))))))
+
+          ;; ── Special functions ────────────────────────────────────
+          (make-group
+            "special functions"
+            (list
+              (make-test
+                "error functions"
+                (lambda ()
+                  (assert-approx-equal 0.5204998778130465 (erf 0.5) 1e-15)
+                  (assert-approx-equal 0.004677734981047266 (erfc 2.0) 1e-17)
+                  (assert-approx-equal 0.4769362762044699 (erf-inv 0.5) 1e-15)))
+              (make-test
+                "normal distribution"
+                (lambda ()
+                  (assert-approx-equal 0.3989422804014327 (norm-pdf 0.0) 1e-15)
+                  (assert-approx-equal 0.9750021048517795 (norm-cdf 1.96) 1e-15)
+                  (assert-approx-equal 1.959963984540054 (norm-inv 0.975) 1e-13)
+                  (assert-approx-equal 0.5 (norm-cdf 0.0) 1e-16)))
+              (make-test
+                "normal tails keep their precision"
+                (lambda ()
+                  (assert-approx-equal 1.0 (/ (norm-cdf -8.0) 6.22096057427178e-16) 1e-9)
+                  (assert-approx-equal 1.0 (/ (norm-inv 1e-10) -6.361340902404056) 1e-9)
+                  (assert-approx-equal 1e-300 (norm-cdf (norm-inv 1e-300)) 1e-310)))
+              (make-test
+                "norm-inv inverts norm-cdf"
+                (lambda ()
+                  (for-each
+                    (lambda (p) (assert-approx-equal 1.0 (/ (norm-cdf (norm-inv p)) p) 1e-13))
+                    '(1e-12 0.001 0.3 0.5 0.9 0.999))))
+              (make-test
+                "norm-inv at the ends"
+                (lambda ()
+                  (assert-true (< (norm-inv 0.0) -1e308))
+                  (assert-true (> (norm-inv 1.0) 1e308))))
+              (make-test
+                "log1p and expm1 are exact near zero"
+                (lambda ()
+                  (assert-approx-equal 9.9999999995e-11 (log1p 1e-10) 1e-24)
+                  (assert-approx-equal 1.00000000005e-10 (expm1 1e-10) 1e-24)
+                  (assert-approx-equal (log 2.0) (log1p 1.0) 1e-15)))
+              (make-test
+                "hyperbolic functions"
+                (lambda ()
+                  (assert-approx-equal 0.46211715726000974 (tanh 0.5) 1e-15)
+                  (assert-approx-equal 1.1752011936438014 (sinh 1.0) 1e-15)
+                  (assert-approx-equal 1.5430806348152437 (cosh 1.0) 1e-15)
+                  (assert-approx-equal 1e-10 (sinh 1e-10) 1e-24)))
+              (make-test
+                "gamma family"
+                (lambda ()
+                  (assert-approx-equal 24.0 (gamma-fn 5) 1e-13)
+                  (assert-approx-equal 1.7724538509055159 (gamma-fn 0.5) 1e-15)
+                  (assert-approx-equal 12.801827480081469 (lgamma 10) 1e-13)
+                  (assert-approx-equal -0.5772156649015329 (digamma 1.0) 1e-15)
+                  (assert-approx-equal 0.08333333333333333 (beta-fn 2 3) 1e-16)))
+              (make-test
+                "regularised incomplete gamma and beta"
+                (lambda ()
+                  (assert-approx-equal 0.6321205588285577 (gamma-p 1.0 1.0) 1e-15)
+                  (assert-approx-equal 0.36787944117144233 (gamma-q 1.0 1.0) 1e-15)
+                  (assert-approx-equal 0.6875 (beta-inc 2.0 3.0 0.5) 1e-15)))
+              (make-test
+                "a pole is an infinity, not an error"
+                (lambda ()
+                  (assert-true (> (lgamma 0.0) 1e308))
+                  (assert-true (> (gamma-fn 0.0) 1e308))))))
+
+          ;; ── Derivatives ──────────────────────────────────────────
+          (make-group
+            "derivatives"
+            (list
+              (make-test
+                "the tape rules match finite differences"
+                (lambda ()
+                  (for-each
+                    (lambda (f) (assert-true (check-grad f '(0.3))))
+                    (list (lambda (x) (erf x))
+                          (lambda (x) (erfc x))
+                          (lambda (x) (norm-cdf x))
+                          (lambda (x) (log1p x))
+                          (lambda (x) (expm1 x))
+                          (lambda (x) (tanh x))
+                          (lambda (x) (lgamma (+ x 2.0)))
+                          (lambda (x) (norm-pdf x))
+                          (lambda (x) (sinh x))
+                          (lambda (x) (cosh x))))))
+              (make-test
+                "Black-Scholes delta and vega from grad match the closed forms"
+                (lambda ()
+                  (let* ((k 100.0) (r 0.05) (t 1.0) (s 105.0) (sigma 0.2)
+                         (price
+                           (lambda (s sigma)
+                             (let* ((sd (* sigma (sqrt t)))
+                                    (d1 (/ (+ (log (/ s k)) (* (+ r (* 0.5 (* sigma sigma))) t)) sd))
+                                    (d2 (- d1 sd)))
+                               (- (* s (norm-cdf d1)) (* (* k (exp (* -1.0 (* r t)))) (norm-cdf d2))))))
+                         (d1 (/ (+ (log (/ s k)) (* (+ r (* 0.5 (* sigma sigma))) t)) (* sigma (sqrt t))))
+                         (g (car (cdr (grad price (list s sigma))))))
+                    (assert-approx-equal (norm-cdf d1) (vector-ref g 0) 1e-12)
+                    (assert-approx-equal (* s (* (norm-pdf d1) (sqrt t))) (vector-ref g 1) 1e-10))))
+              (make-test
+                "a function without a tape rule says so"
+                (lambda ()
+                  (let ((p (catch 'runtime.error (grad (lambda (x) (norm-inv x)) '(0.3)))))
+                    (tape-stop!)
+                    (assert-equal 'runtime-error (car p))))))))))
 
     (print-tap (run suite))))

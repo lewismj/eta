@@ -379,6 +379,8 @@ Taped primitives include:
 
 - Arithmetic: `+`, `-`, `*`, `/`
 - Unary math: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`
+- Special functions: `erf`, `erfc`, `norm-cdf`, `log1p`, `expm1`, `tanh`, `lgamma`
+  (and, from `std.math`, `norm-pdf`, `sinh` and `cosh`, which are built from them)
 - Piecewise numerics: `abs`, `min`, `max`
 - Binary math: `pow`
 
@@ -387,6 +389,8 @@ Domain behavior for taped primitives:
 - `log(x)`: `x > 0`, else `:ad/domain`
 - `sqrt(x)`: `x ≥ 0`, else `:ad/domain`
 - `asin(x)`, `acos(x)`: `-1 ≤ x ≤ 1`, else `:ad/domain`
+- `log1p(x)`: `x > -1`, else `:ad/domain`
+- `lgamma(x)`: `x` not 0 or a negative integer, else `:ad/domain`
 - `pow(negative, non-integer exponent)`: `:ad/domain`
 - `pow(0, negative)`: `:ad/domain`
 - `pow(0, 0)`:

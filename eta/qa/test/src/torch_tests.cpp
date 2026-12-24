@@ -126,14 +126,14 @@ BOOST_AUTO_TEST_CASE(torch_from_list_roundtrip) {
     auto l2 = expect_ok(make_cons(heap, v2, l3));
     auto l1 = expect_ok(make_cons(heap, v1, l2));
 
-    auto t = list_to_tensor(l1, heap);
+    auto t = expect_ok(list_to_tensor(l1, heap));
     BOOST_TEST(t.numel() == 3);
     BOOST_TEST(t[0].item<double>() == 1.0);
     BOOST_TEST(t[1].item<double>() == 2.0);
     BOOST_TEST(t[2].item<double>() == 3.0);
 
     /// Convert back
-    auto back = tensor_to_list(t, heap);
+    auto back = expect_ok(tensor_to_list(t, heap));
     BOOST_TEST(back != Nil);
     auto* c1 = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(back));
     BOOST_REQUIRE(c1);
@@ -1612,6 +1612,130 @@ BOOST_AUTO_TEST_CASE(prim_error_paths) {
     /// torch/manual-seed with a negative seed
     auto r9 = env.specs()[*env.lookup("torch/manual-seed")].func({expect_ok(ops::encode(int64_t(-1)))});
     BOOST_TEST(!r9.has_value());
+}
+
+/// Errors, dtypes and number operands (numerics_torch_plan step 1)
+
+namespace {
+    struct TorchEnv {
+        Heap heap{1ull << 22};
+        InternTable intern;
+        BuiltinEnvironment env;
+        TorchEnv() { register_torch_primitives(env, heap, intern, nullptr); }
+
+        std::expected<LispVal, RuntimeError> call(const std::string& name, std::vector<LispVal> args) {
+            auto idx = env.lookup(name);
+            BOOST_REQUIRE_MESSAGE(idx.has_value(), name);
+            return env.specs()[*idx].func(args);
+        }
+        LispVal sym(const std::string& s) { return expect_ok(make_symbol(intern, s)); }
+        LispVal tensor(torch::Tensor t) { return expect_ok(tf::make_tensor(heap, std::move(t))); }
+        torch::Tensor& get(LispVal v) {
+            auto* tp = heap.try_get_as<ObjectKind::Tensor, TensorPtr>(ops::payload(v));
+            BOOST_REQUIRE(tp);
+            return tp->tensor;
+        }
+        std::string symbol_name(LispVal v) {
+            BOOST_REQUIRE(ops::tag(v) == Tag::Symbol);
+            return std::string(*intern.get_string(ops::payload(v)));
+        }
+    };
+
+    std::string error_message(const std::expected<LispVal, RuntimeError>& r) {
+        BOOST_REQUIRE(!r.has_value());
+        const auto* e = std::get_if<VMError>(&r.error());
+        BOOST_REQUIRE(e);
+        return e->message;
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_libtorch_exception_becomes_an_error_naming_the_primitive) {
+    TorchEnv e;
+    auto a = e.tensor(torch::zeros({2}, torch::kFloat64));
+    auto b = e.tensor(torch::zeros({3}, torch::kFloat64));
+    auto msg = error_message(e.call("torch/add", {a, b}));
+    BOOST_TEST(msg.rfind("torch/add: ", 0) == 0u, msg);
+    BOOST_TEST(msg.find("must match") != std::string::npos, msg);
+
+    auto m = e.tensor(torch::zeros({2, 3}, torch::kFloat64));
+    BOOST_TEST(error_message(e.call("torch/matmul", {m, m})).rfind("torch/matmul: ", 0) == 0u);
+    BOOST_TEST(error_message(e.call("torch/cat", {Nil, expect_ok(ops::encode(int64_t(0)))})).rfind("torch/cat: ", 0) == 0u);
+    BOOST_TEST(error_message(e.call("torch/reshape", {m, expect_ok(make_cons(e.heap, expect_ok(ops::encode(int64_t(7))), Nil))}))
+                   .rfind("torch/reshape: ", 0) == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(tensors_default_to_float64_and_take_a_dtype) {
+    TorchEnv e;
+    auto two = expect_ok(make_cons(e.heap, expect_ok(ops::encode(int64_t(2))), Nil));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/zeros", {two}))).scalar_type() == torch::kFloat64);
+    BOOST_TEST(e.get(expect_ok(e.call("torch/zeros", {two, e.sym("int32")}))).scalar_type() == torch::kInt32);
+    BOOST_TEST(e.get(expect_ok(e.call("torch/ones", {two, e.sym("uint8")}))).scalar_type() == torch::kUInt8);
+    BOOST_TEST(e.get(expect_ok(e.call("torch/randn", {two, e.sym("float32")}))).scalar_type() == torch::kFloat32);
+    BOOST_TEST(e.get(expect_ok(e.call("torch/from-list", {two, e.sym("bool")}))).scalar_type() == torch::kBool);
+    BOOST_TEST(e.symbol_name(expect_ok(e.call("torch/dtype", {expect_ok(e.call("torch/zeros", {two, e.sym("int16")}))}))) == "int16");
+    BOOST_TEST(!e.call("torch/zeros", {two, e.sym("complex")}).has_value());
+    BOOST_TEST(!e.call("torch/zeros", {two, e.sym("int64"), e.sym("int64")}).has_value());
+    BOOST_TEST(!e.call("torch/randn", {two, e.sym("int64")}).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(set_default_dtype_changes_new_tensors_and_modules) {
+    TorchEnv e;
+    auto two = expect_ok(make_cons(e.heap, expect_ok(ops::encode(int64_t(2))), Nil));
+    BOOST_TEST(e.symbol_name(expect_ok(e.call("torch/default-dtype", {}))) == "float64");
+    expect_ok(e.call("torch/set-default-dtype!", {e.sym("float32")}));
+    auto z = e.get(expect_ok(e.call("torch/zeros", {two}))).scalar_type();
+    auto lin = expect_ok(e.call("nn/linear", {expect_ok(ops::encode(int64_t(2))), expect_ok(ops::encode(int64_t(1)))}));
+    auto* mp = e.heap.try_get_as<ObjectKind::NNModule, NNModulePtr>(ops::payload(lin));
+    BOOST_REQUIRE(mp);
+    auto w = mp->module->parameters()[0].scalar_type();
+    expect_ok(e.call("torch/set-default-dtype!", {e.sym("float64")}));
+    BOOST_TEST(z == torch::kFloat32);
+    BOOST_TEST(w == torch::kFloat32);
+    BOOST_TEST(!e.call("torch/set-default-dtype!", {e.sym("int64")}).has_value());
+    BOOST_TEST(e.symbol_name(expect_ok(e.call("torch/default-dtype", {}))) == "float64");
+}
+
+BOOST_AUTO_TEST_CASE(to_list_and_item_follow_the_dtype) {
+    TorchEnv e;
+    auto ints = expect_ok(tensor_to_list(torch::arange(0, 3, torch::kInt64), e.heap));
+    auto* c = e.heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(ints));
+    BOOST_REQUIRE(c);
+    BOOST_TEST(c->car == expect_ok(ops::encode(int64_t(0))));
+
+    auto bools = expect_ok(e.call("torch/to-list", {e.tensor(torch::tensor({true, false}))}));
+    c = e.heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(bools));
+    BOOST_REQUIRE(c);
+    BOOST_TEST(c->car == True);
+
+    BOOST_TEST(expect_ok(e.call("torch/item", {e.tensor(torch::tensor(5, torch::kInt32))})) == expect_ok(ops::encode(int64_t(5))));
+    BOOST_TEST(expect_ok(e.call("torch/item", {e.tensor(torch::tensor(false))})) == False);
+    BOOST_TEST(std::bit_cast<double>(expect_ok(e.call("torch/item", {e.tensor(torch::tensor(0.5f))}))) == 0.5);
+    /// Outside the fixnum range: an error, not a wrong number.
+    BOOST_TEST(!e.call("torch/item", {e.tensor(torch::tensor(int64_t(1) << 60))}).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(arithmetic_takes_a_number_for_either_argument) {
+    TorchEnv e;
+    auto x = e.tensor(torch::tensor({1.0, 2.0, 4.0}, torch::kFloat64));
+    auto two = expect_ok(ops::encode(int64_t(2)));
+    auto half = expect_ok(ops::encode(0.5));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/sub", {two, x}))), torch::tensor({1.0, 0.0, -2.0}, torch::kFloat64)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/div", {two, x}))), torch::tensor({2.0, 1.0, 0.5}, torch::kFloat64)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/mul", {x, half}))), torch::tensor({0.5, 1.0, 2.0}, torch::kFloat64)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/add", {x, two}))), torch::tensor({3.0, 4.0, 6.0}, torch::kFloat64)));
+
+    /// A number keeps the tensor dtype, as a Python number does in PyTorch.
+    auto f = e.tensor(torch::ones({2}, torch::kFloat32));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/mul", {f, half}))).scalar_type() == torch::kFloat32);
+    auto i = e.tensor(torch::ones({2}, torch::kInt64));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/mul", {i, two}))).scalar_type() == torch::kInt64);
+    BOOST_TEST(e.get(expect_ok(e.call("torch/mul", {i, half}))).scalar_type() == torch::kFloat64);
+
+    /// Gradients flow through the tensor operand.
+    auto g = torch::tensor({3.0}, torch::TensorOptions().dtype(torch::kFloat64).requires_grad(true));
+    auto y = expect_ok(e.call("torch/sub", {two, e.tensor(g)}));
+    e.get(y).sum().backward();
+    BOOST_TEST(g.grad().item<double>() == -1.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

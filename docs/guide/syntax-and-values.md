@@ -59,7 +59,8 @@ and keep a decimal point when integral: `0.1`, `0.30000000000000004`,
 
 Useful operations: `+ - * / quotient remainder modulo expt abs min max
 floor ceiling round truncate exact inexact sqrt exp log sin cos tan asin
-acos atan`.
+acos atan tanh log1p expm1 erf erfc norm-cdf lgamma`; `std.math` adds more
+special functions.
 
 > [!NOTE]
 > The NaN-box layout is documented in [NaN-Boxing](./reference/nanboxing.md);

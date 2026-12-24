@@ -79,8 +79,28 @@
   certificate and checks the peer's against the CA, and a connecting node
   checks that the listener's certificate names the host it dialled. TLS is
   allowed beyond loopback without `'insecure`.
+- `std.torch` dtypes: `ones`, `zeros`, `randn`, `arange`, `from-list` and
+  `tensor` take a dtype (`'float32`, `'int64`, `'bool` and others);
+  `dtype`, `to-dtype`, `default-dtype` and `set-default-dtype!` (process-wide,
+  `float64` by default, as before). `to-list` and `item` give fixnums for
+  integer tensors (so `(item (argmax t))` is now `1`, not `1.0`) and booleans
+  for `bool` tensors.
+- `t+`, `t-`, `t*` and `t/` take a number for either argument: `(t* x 2.0)`.
+- Special functions. New builtins, which `grad` differentiates: `erf`,
+  `erfc`, `norm-cdf`, `log1p`, `expm1`, `tanh` and `lgamma`. New in
+  `std.math`: `norm-pdf`, `norm-inv`, `erf-inv`, `sinh`, `cosh`, `gamma-fn`,
+  `digamma`, `beta-fn`, and the regularised incomplete gamma and beta
+  functions `gamma-p`, `gamma-q` and `beta-inc`. They use Boost.Math, so
+  building Eta from source now needs Boost.Math (the vcpkg port
+  `boost-math`) as well.
 
 ### Changed
+
+- `std.torch`: an error inside libtorch, such as a shape mismatch in `t+` or
+  `matmul`, is now a runtime error naming the primitive
+  (`torch/add: The size of tensor a ...`); before, most primitives let the
+  C++ exception escape. `from-list` and `tensor` reject a list holding
+  anything but numbers and booleans, which they used to skip.
 
 - nng is 2.1 (was 1.11), built with Mbed TLS 4.1 (an LTS release, supported
   to March 2029). For `std.net` users:

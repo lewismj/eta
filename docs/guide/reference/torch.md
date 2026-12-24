@@ -330,21 +330,36 @@ Tensors and modules can be moved between CPU and GPU:
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `tensor` | `(val [requires-grad?])` | Scalar or list → tensor |
-| `ones` | `(shape)` | Tensor filled with 1.0 |
-| `zeros` | `(shape)` | Tensor filled with 0.0 |
-| `randn` | `(shape)` | Tensor from normal distribution |
+| `tensor` | `(val option ...)` | Scalar or list → tensor; each option is a dtype or `#t` (requires grad) |
+| `ones` | `(shape [dtype])` | Tensor filled with 1 |
+| `zeros` | `(shape [dtype])` | Tensor filled with 0 |
+| `randn` | `(shape [dtype])` | Tensor from normal distribution (floating dtype) |
 | `manual-seed` | `(seed)` | Set torch RNG seed for reproducible sampling |
-| `arange` | `(start end step)` | Range tensor |
+| `arange` | `(start end step [dtype])` | Range tensor |
 | `linspace` | `(start end n)` | Evenly spaced points |
-| `fact-table->tensor` | `(ft col-idxs)` | Convert live fact-table rows and selected columns to a `float64` tensor |
-| `from-list` | `(list)` | Flat list → 1-D tensor |
+| `fact-table->tensor` | `(ft col-idxs)` | Convert live fact-table rows and selected columns to a tensor of the default dtype |
+| `from-list` | `(list [dtype])` | Flat list of numbers or booleans → 1-D tensor |
+
+### Dtypes
+
+A dtype is a symbol: `float32`, `float64`, `float16`, `bfloat16`, `int64`, `int32`, `int16`, `int8`, `uint8` or `bool`. Floating constructors and new modules (`linear`) use the default dtype, which is `float64`, matching Eta's numbers. Training code that wants libtorch's usual `float32` sets it once with `(set-default-dtype! 'float32)`; the setting is process-wide, so it applies to every actor.
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `dtype` | `(t)` | Dtype of a tensor, as a symbol |
+| `to-dtype` | `(t dtype)` | Convert to another dtype |
+| `default-dtype` | `()` | The current default floating dtype |
+| `set-default-dtype!` | `(dtype)` | Set the default to `float32` or `float64` |
+
+### Errors
+
+An error raised inside libtorch (a shape mismatch, an operation a dtype does not support, a file that cannot be read) is a runtime error, caught with `(catch 'runtime.error ...)`. Its message starts with the primitive's name: `torch/matmul: mat1 and mat2 shapes cannot be multiplied (2x3 and 2x3)`.
 
 ### Arithmetic
 
 | Function | Description |
 |----------|-------------|
-| `t+`, `t-`, `t*`, `t/` | Element-wise arithmetic |
+| `t+`, `t-`, `t*`, `t/` | Element-wise arithmetic; either argument may be a number, e.g. `(t* x 2.0)`. A number keeps the tensor's dtype, except a flonum with an integer tensor, which gives the default dtype |
 | `matmul` | Matrix multiplication |
 | `dot` | Dot product (flattened) |
 
@@ -388,8 +403,8 @@ Tensors and modules can be moved between CPU and GPU:
 
 | Function | Description |
 |----------|-------------|
-| `item` | Scalar tensor → Eta number |
-| `to-list` | Flat tensor → Eta list |
+| `item` | One-element tensor → Eta value: fixnum for integer dtypes, boolean for `bool`, flonum otherwise |
+| `to-list` | Tensor → flat Eta list, elements converted as by `item` |
 | `numel` | Number of elements |
 
 ### Autograd

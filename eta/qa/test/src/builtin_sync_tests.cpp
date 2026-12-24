@@ -321,9 +321,12 @@ BOOST_AUTO_TEST_CASE(core_arithmetic_and_predicate_window_matches_seeded_slots) 
 
 BOOST_AUTO_TEST_CASE(core_math_and_aad_policy_window_matches_seeded_slots) {
     constexpr std::size_t kMathWindowStart = 42u;
-    constexpr std::array<std::string_view, 12> expected_window = {{
+    constexpr std::array<std::string_view, 27> expected_window = {{
         "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log", "sqrt",
-        "pow", "set-aad-nondiff-policy!", "aad-nondiff-policy"
+        "pow", "tanh", "log1p", "expm1", "erf", "erfc", "norm-cdf", "lgamma",
+        "%math-erf-inv", "%math-norm-inv", "%math-gamma", "%math-digamma",
+        "%math-beta", "%math-gamma-p", "%math-gamma-q", "%math-beta-inc",
+        "set-aad-nondiff-policy!", "aad-nondiff-policy"
     }};
 
     BuiltinEnvironment seeded_env;

@@ -19,7 +19,7 @@
 # Prerequisites:
 #   - CMake ≥ 3.28
 #   - C++23 compiler (Clang 17+ or GCC 13+)
-#   - Boost ≥ 1.88 (unit_test_framework)
+#   - Boost ≥ 1.88 (unit_test_framework, unordered, math)
 #   - Node.js ≥ 18, npm
 # ──────────────────────────────────────────────────────────────────────
 set -euo pipefail

@@ -122,6 +122,89 @@
                      (vals (to-list n)))
                 (assert-equal '(2) (shape n))
                 (assert-approx-equal 5.0 (list-ref vals 0) 1e-10)
-                (assert-approx-equal 13.0 (list-ref vals 1) 1e-10)))))))
+                (assert-approx-equal 13.0 (list-ref vals 1) 1e-10))))
+          (make-test
+            "tensors are float64 unless a dtype is given"
+            (lambda ()
+              (assert-equal 'float64 (default-dtype))
+              (assert-equal 'float64 (dtype (zeros '(2))))
+              (assert-equal 'float64 (dtype (from-list '(1 2))))
+              (assert-equal 'int64 (dtype (zeros '(2) 'int64)))
+              (assert-equal 'int32 (dtype (ones '(2) 'int32)))
+              (assert-equal 'float32 (dtype (randn '(2) 'float32)))
+              (assert-equal 'int64 (dtype (arange 0 4 1 'int64)))
+              (assert-equal 'uint8 (dtype (tensor 7 'uint8)))
+              (assert-equal 'float32 (dtype (to-dtype (zeros '(2)) 'float32)))))
+          (make-test
+            "to-list and item give fixnums for integer tensors and booleans for bool tensors"
+            (lambda ()
+              (assert-equal '(0 1 2 3) (to-list (arange 0 4 1 'int64)))
+              (assert-equal '(#t #f #t) (to-list (from-list '(#t #f #t) 'bool)))
+              (assert-equal 7 (item (tensor 7 'int16)))
+              (assert-equal #t (item (tensor 1 'bool)))
+              (assert-equal '(1.5 2.5) (to-list (from-list '(1.5 2.5) 'float32)))))
+          (make-test
+            "an unknown dtype is an error"
+            (lambda ()
+              (let ((p (catch 'runtime.error (zeros '(2) 'complex))))
+                (assert-equal 'runtime-error (car p)))))
+          (make-test
+            "set-default-dtype! changes floating constructors and new modules"
+            (lambda ()
+              (set-default-dtype! 'float32)
+              (let ((z (dtype (zeros '(2))))
+                    (w (dtype (car (parameters (linear 2 1))))))
+                (set-default-dtype! 'float64)
+                (assert-equal 'float32 z)
+                (assert-equal 'float32 w)
+                (assert-equal 'float64 (dtype (zeros '(2)))))))
+          (make-test
+            "set-default-dtype! accepts only floating dtypes"
+            (lambda ()
+              (let ((p (catch 'runtime.error (set-default-dtype! 'int64))))
+                (assert-equal 'runtime-error (car p))
+                (assert-equal 'float64 (default-dtype)))))
+          (make-test
+            "arithmetic takes a number for either argument"
+            (lambda ()
+              (let ((x (from-list '(1.0 2.0 4.0))))
+                (assert-equal '(3.0 4.0 6.0) (to-list (t+ x 2)))
+                (assert-equal '(3.0 4.0 6.0) (to-list (t+ 2 x)))
+                (assert-equal '(0.0 -1.0 -3.0) (to-list (t- 1 x)))
+                (assert-equal '(2.0 4.0 8.0) (to-list (t* x 2.0)))
+                (assert-equal '(1.0 0.5 0.25) (to-list (t/ 1 x)))
+                (assert-equal 'float64 (dtype (t* x 2))))))
+          (make-test
+            "a number does not change a tensor dtype, except a flonum with integers"
+            (lambda ()
+              (let ((i (arange 0 3 1 'int64))
+                    (f (zeros '(2) 'float32)))
+                (assert-equal 'int64 (dtype (t* i 2)))
+                (assert-equal '(0 2 4) (to-list (t* i 2)))
+                (assert-equal 'float64 (dtype (t* i 0.5)))
+                (assert-equal 'float32 (dtype (t+ f 1.5))))))
+          (make-test
+            "two numbers are not a tensor operation"
+            (lambda ()
+              (let ((p (catch 'runtime.error (t+ 1 2))))
+                (assert-equal 'runtime-error (car p)))))
+          (make-test
+            "a libtorch error is a runtime error naming the primitive"
+            (lambda ()
+              (let* ((p (catch 'runtime.error (t+ (zeros '(2)) (zeros '(3)))))
+                     (msg (car (cdr (cdr p)))))
+                (assert-equal 'runtime-error (car p))
+                (assert-equal "torch/add: " (substring msg 0 11)))))
+          (make-test
+            "matmul shape mismatch is caught"
+            (lambda ()
+              (let* ((p (catch 'runtime.error (matmul (zeros '(2 3)) (zeros '(2 3)))))
+                     (msg (car (cdr (cdr p)))))
+                (assert-equal "torch/matmul: " (substring msg 0 14)))))
+          (make-test
+            "a requires-grad tensor of an integer dtype is an error"
+            (lambda ()
+              (let ((p (catch 'runtime.error (tensor '(1 2) 'int64 #t))))
+                (assert-equal 'runtime-error (car p))))))))
 
     (print-tap (run suite))))

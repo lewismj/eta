@@ -1516,13 +1516,25 @@ BOOST_AUTO_TEST_CASE(aad_unary_domain_sensitive_ops_match_primal_op_type_and_bac
         double expected_gradient;
     };
 
-    const std::array<UnaryCase, 6> cases{{
+    constexpr double kInvSqrtPi = 0.5641895835477563;   ///< 1/sqrt(pi)
+    constexpr double kInvSqrt2Pi = 0.3989422804014327;  ///< 1/sqrt(2 pi)
+    constexpr double kDigamma2p5 = 0.7031566406452432;  ///< digamma(2.5)
+
+    const std::array<UnaryCase, 14> cases{{
         {"tan", 0.25, TapeOp::Tan, std::tan(0.25), 1.0 / (std::cos(0.25) * std::cos(0.25))},
         {"atan", 0.25, TapeOp::Atan, std::atan(0.25), 1.0 / (1.0 + 0.25 * 0.25)},
         {"log", 2.0, TapeOp::Log, std::log(2.0), 1.0 / 2.0},
         {"sqrt", 4.0, TapeOp::Sqrt, std::sqrt(4.0), 1.0 / (2.0 * std::sqrt(4.0))},
         {"asin", 0.5, TapeOp::Asin, std::asin(0.5), 1.0 / std::sqrt(1.0 - 0.5 * 0.5)},
         {"acos", 0.5, TapeOp::Acos, std::acos(0.5), -1.0 / std::sqrt(1.0 - 0.5 * 0.5)},
+        {"tanh", 0.25, TapeOp::Tanh, std::tanh(0.25), 1.0 - std::tanh(0.25) * std::tanh(0.25)},
+        {"log1p", 0.25, TapeOp::Log1p, std::log1p(0.25), 1.0 / 1.25},
+        {"expm1", 0.25, TapeOp::Expm1, std::expm1(0.25), std::exp(0.25)},
+        {"erf", 0.25, TapeOp::Erf, std::erf(0.25), 2.0 * kInvSqrtPi * std::exp(-0.0625)},
+        {"erfc", 0.25, TapeOp::Erfc, std::erfc(0.25), -2.0 * kInvSqrtPi * std::exp(-0.0625)},
+        {"norm-cdf", 0.25, TapeOp::NormCdf, 0.5 * std::erfc(-0.25 / std::sqrt(2.0)), kInvSqrt2Pi * std::exp(-0.03125)},
+        {"lgamma", 2.5, TapeOp::Lgamma, std::lgamma(2.5), kDigamma2p5},
+        {"lgamma", -0.5, TapeOp::Lgamma, std::lgamma(-0.5), 0.03648997397857652},  ///< digamma(-0.5)
     }};
 
     constexpr double kTol = 1e-12;
@@ -1589,7 +1601,10 @@ BOOST_AUTO_TEST_CASE(aad_unary_domain_sensitive_ops_report_domain_error_tag_and_
         const char* detail;
     };
 
-    const std::array<DomainCase, 4> cases{{
+    const std::array<DomainCase, 7> cases{{
+        {"log1p", -1.0, "requires x > -1"},
+        {"lgamma", 0.0, "requires x not a non-positive integer"},
+        {"lgamma", -2.0, "requires x not a non-positive integer"},
         {"log", 0.0, "requires x > 0"},
         {"sqrt", -1.0, "requires x >= 0"},
         {"asin", 1.2, "requires -1 <= x <= 1"},

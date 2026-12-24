@@ -23,6 +23,10 @@
     arange
     linspace
     from-list
+    dtype
+    to-dtype
+    default-dtype
+    set-default-dtype!
     tensor?
     t+
     t-
@@ -110,7 +114,7 @@
     ;;@module std.torch
     ;; -- Tensor creation (thin aliases) -------------------------------------
     ;;@example
-    ;; (tensor 1 '())
+    ;; (tensor '(1.0 2.0) 'float32)
     (defun tensor (v . rest) (apply torch/tensor (cons v rest)))
     (define ones torch/ones)
     (define zeros torch/zeros)
@@ -120,10 +124,19 @@
     (define linspace torch/linspace)
     (define from-list torch/from-list)
 
+    ;; -- Dtypes: float32 float64 float16 bfloat16 int64 int32 int16 int8 uint8 bool
+    ;; Floating constructors and new modules use the default dtype, float64
+    ;; unless set-default-dtype! changes it (for the whole process).
+    (define dtype torch/dtype)
+    (define to-dtype torch/to-dtype)
+    (define default-dtype torch/default-dtype)
+    (define set-default-dtype! torch/set-default-dtype!)
+
     ;; -- Predicate -----------------------------------------------------------
     (define tensor? torch/tensor?)
 
     ;; -- Arithmetic (prefixed to avoid shadowing core +,-,*,/) --------------
+    ;; Either argument may be a number: (t* x 2.0), (t- 1 x).
     (define t+ torch/add)
     (define t- torch/sub)
     (define t* torch/mul)
