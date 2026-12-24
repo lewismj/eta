@@ -38,11 +38,12 @@ inline constexpr std::uint32_t kFeatureNamedSend = 1u << 2;
 inline constexpr std::uint32_t kFeatureWhereis = 1u << 3;
 inline constexpr std::uint32_t kFeatureTick = 1u << 4;
 inline constexpr std::uint32_t kFeatureHashMapWire = 1u << 5;
+inline constexpr std::uint32_t kFeatureRemoteLink = 1u << 6;
 
 /// Features this build implements. A peer must offer every one of them.
 inline constexpr std::uint32_t kFeaturesSupported =
     kFeatureRemoteSend | kFeatureRemoteMonitor | kFeatureNamedSend
-    | kFeatureWhereis | kFeatureTick | kFeatureHashMapWire;
+    | kFeatureWhereis | kFeatureTick | kFeatureHashMapWire | kFeatureRemoteLink;
 
 enum class FrameType : std::uint8_t {
     Hello = 1,
@@ -55,6 +56,9 @@ enum class FrameType : std::uint8_t {
     WhereisRequest = 8,
     WhereisReply = 9,
     Tick = 10,
+    LinkRequest = 11,
+    UnlinkRequest = 12,
+    ExitSignal = 13,
 };
 
 enum class HandshakeStatus : std::uint8_t {
@@ -105,6 +109,23 @@ struct Down {
     std::uint64_t monitor_ref{0};
     types::Pid watcher{};
     types::Pid target{};
+    std::uint8_t reason_kind{0};
+    std::vector<std::uint8_t> reason_payload{};
+};
+
+/// Link or unlink @c from (on the sender) and @c to (on the receiver).
+struct LinkControl {
+    std::uint32_t feature_flags{0};
+    types::Pid from{};
+    types::Pid to{};
+};
+
+/// An exit signal along a link: @c from exited with this reason. The reason
+/// is encoded as in Down.
+struct Exit {
+    std::uint32_t feature_flags{0};
+    types::Pid from{};
+    types::Pid to{};
     std::uint8_t reason_kind{0};
     std::vector<std::uint8_t> reason_payload{};
 };
@@ -246,7 +267,7 @@ struct Reader {
     if (frame[0] != kProtocolVersion) return std::nullopt;
     const auto type = frame[1];
     if (type < static_cast<std::uint8_t>(FrameType::Hello)
-        || type > static_cast<std::uint8_t>(FrameType::Tick)) {
+        || type > static_cast<std::uint8_t>(FrameType::ExitSignal)) {
         return std::nullopt;
     }
     return static_cast<FrameType>(type);
@@ -366,6 +387,49 @@ struct Reader {
     if (!r.header(FrameType::DownSignal, v.feature_flags)) return std::nullopt;
     if (!r.u64(v.monitor_ref) || !r.pid(v.watcher) || !r.pid(v.target)
         || !r.u8(v.reason_kind) || !r.bytes(v.reason_payload)) {
+        return std::nullopt;
+    }
+    if (!r.at_end()) return std::nullopt;
+    return v;
+}
+
+/// @p type must be LinkRequest or UnlinkRequest.
+[[nodiscard]] inline std::vector<std::uint8_t> encode(FrameType type, const LinkControl& v) {
+    std::vector<std::uint8_t> out;
+    out.reserve(56);
+    detail::write_header(out, type, v.feature_flags);
+    detail::write_pid(out, v.from);
+    detail::write_pid(out, v.to);
+    return out;
+}
+
+[[nodiscard]] inline std::optional<LinkControl> decode_link_control(
+    std::span<const std::uint8_t> frame,
+    FrameType expected) {
+    detail::Reader r{frame};
+    LinkControl v;
+    if (!r.header(expected, v.feature_flags)) return std::nullopt;
+    if (!r.pid(v.from) || !r.pid(v.to)) return std::nullopt;
+    if (!r.at_end()) return std::nullopt;
+    return v;
+}
+
+[[nodiscard]] inline std::vector<std::uint8_t> encode(const Exit& v) {
+    std::vector<std::uint8_t> out;
+    out.reserve(64 + v.reason_payload.size());
+    detail::write_header(out, FrameType::ExitSignal, v.feature_flags);
+    detail::write_pid(out, v.from);
+    detail::write_pid(out, v.to);
+    detail::write_u8(out, v.reason_kind);
+    detail::write_bytes(out, v.reason_payload);
+    return out;
+}
+
+[[nodiscard]] inline std::optional<Exit> decode_exit(std::span<const std::uint8_t> frame) {
+    detail::Reader r{frame};
+    Exit v;
+    if (!r.header(FrameType::ExitSignal, v.feature_flags)) return std::nullopt;
+    if (!r.pid(v.from) || !r.pid(v.to) || !r.u8(v.reason_kind) || !r.bytes(v.reason_payload)) {
         return std::nullopt;
     }
     if (!r.at_end()) return std::nullopt;

@@ -52,7 +52,7 @@ This folder is for module, tool, and runtime/internal reference only.
 | [Message Passing](./message-passing.md)         | Actor model           |
 | [Networking](./networking.md)                   | nng primitives        |
 | [Network Message Passing](./network-message-passing.md) | Cross-machine actors |
-| [Supervisor](./supervisor.md)                   | `std.supervisor`      |
+| [Supervisor](./supervisor.md)                   | `std.actor.supervisor` |
 
 
 ## Tooling

@@ -55,6 +55,25 @@
   chart, `chart:timeline`, with a `'window` that scrolls as a live trace grows.
 - `trace->chrome` and `trace-write-chrome` write a trace as Chrome trace JSON,
   for Perfetto (ui.perfetto.dev, in any browser) or the Firefox Profiler.
+- A slow node no longer holds up the actors sending to it. Each peer has a
+  queue and a writer thread; a send to another node queues the message and
+  returns. When the queue holds more than `'send-queue-bytes` (default
+  64 MiB), `send/checked` gives the new status `'peer-busy` and the message
+  is dropped; monitors, DOWN and whereis always get through. Before, a send
+  wrote to the socket itself and could wait seconds on a peer that stopped
+  reading. `disconnect-node` and shutdown send what is queued first (up to
+  3 s).
+- Links work between nodes. `link` to an actor on another node used to
+  return `#f`; now an exit other than `'normal` reaches the other side as a
+  local one would (an `EXIT` message if it traps exits, otherwise it exits
+  too), `unlink` removes the link on both sides, a link to an actor that is
+  not running breaks with `'noproc`, and losing the node breaks every link
+  to it with `'noconnection`. Nodes of this release need the same from their
+  peers: they refuse a peer without it, as they do one of another release.
+- `node-connect` takes `'reconnect #t`: a connection lost later is dialled
+  again, after 100 ms and doubling to 30 s with jitter, until it is back;
+  `disconnect-node` stops it. Each loss still gives `nodedown`, and each
+  return `nodeup`.
 
 ### Changed
 

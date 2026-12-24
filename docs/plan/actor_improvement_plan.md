@@ -1,6 +1,6 @@
 # Plan: actor improvements
 
-Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23, step 3 written 2026-12-24, step 4 written 2026-12-24 (lock measurement to run). Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
+Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23, step 3 written 2026-12-24, step 4 written 2026-12-24; steps 5, 7 (all but TLS, see 7), 8 and 9 done 2026-12-24. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
 Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 
 ## Rules
@@ -60,19 +60,21 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - A ThreadSanitizer build of the actor tests in CI on Linux, clean or with each suppression explained.
 - (Skip for now) A nightly soak: spawn, crash, restart, kill and timeouts for an hour, with flat memory and thread counts.
 - Guards for the VM plan: kill and fair sharing during a tight loop, long straight-line code and a slow native call.
-- Update the stale pages: `reference/supervisor.md` (old socket design) and the shared-heap note in `next-steps.md`.
+- Update the stale pages: `reference/supervisor.md` (old socket design) and the shared-heap note in `next-steps.md`. Done 2026-12-24: the supervisor page describes the actor supervisor, and next-steps says each actor has its own heap.
 
 ## 7. Nodes (before use beyond one machine)
 
-- TLS, once mbedTLS is vetted; until then remote tcp stays opt-in.
-- A bounded send queue per peer, so a slow node cannot hold a scheduler thread.
-- Reconnect with backoff, then links between nodes.
+- TLS, once mbedTLS is vetted; until then remote tcp stays opt-in. Vetted 2026-12-24, not adopted: NNG (1.11, and its current docs) supports mbedTLS 2.28 and 3.6 only, not 4.x, and 3.6 LTS gets fixes only until March 2027. NNG 2.1 supports Mbed TLS 4.0: TLS moves to step 10, after the NNG upgrade. Until then remote tcp stays opt-in and the docs say there is no encryption.
+- A bounded send queue per peer, so a slow node cannot hold a scheduler thread. Done 2026-12-24: a writer thread and queue per connection, `'send-queue-bytes` (default 64 MiB), `'peer-busy` for messages over it, control frames always queued, flush on disconnect and shutdown.
+- Reconnect with backoff, then links between nodes. Links done 2026-12-24: Link, Unlink and Exit frames (feature flag 6); exits, noproc and noconnection pass along a link as locally. Reconnect done 2026-12-24: `'reconnect #t` on node-connect, backoff 100 ms doubling to 30 s with jitter, stopped by disconnect-node; lost monitors and links are not restored.
+- Closures between nodes: checked 2026-12-24, nothing to fix. No closure bytecode leaves a process: the closure serializer feeds only actor VMs and spawn-thread in the same process (same build, same builtin slots); messages refuse closures, and agents start named entry points. If remote spawn of a closure is ever added, link its builtins by name as .etac format 11 does.
 
 ## 8. README and site
 
 - After each step's release, and in full once step 7 is done: say what actors now do in `README.md` (the actors bullet and its links), the site's home and docs pages (`site/src/pages/index.astro`, `site/src/pages/docs/index.astro`, `site/src/pages/docs/tools.astro`), `docs/stdlib.md` and `docs/cookbook/concurrency.md`.
 - New pages (tracing, mailbox limits, nodes over TLS) are linked from those places; `site/scripts/check-links.mjs` passes.
 - Claims stay accurate: say what is measured (spawn, round trip, soak) and what is not yet done.
+- Done 2026-12-24 for steps 1 to 5 and 9: README actors bullet and links, site home card and docs index (new "Actor tracing" entry), `docs/stdlib.md`, and a tracing section in `docs/cookbook/concurrency.md`. Only the measured scheduler figure is claimed; no TLS is said plainly. To redo for step 7: the nodes sentence in each of those places. Redone 2026-12-24 after step 7: links, send queues and reconnect claimed; no TLS stated.
 
 ## 9. Messaging that scales with cores
 
@@ -82,11 +84,19 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - Until then, the README and site (step 8) make no claim that messaging scales with cores.
 - Under way 2026-12-24. Lock timing (TimedMutex, reported by the profile): at 16 schedulers the system lock was taken 19 times per message and threads waited on it 82% of the time; the run-queue locks were not the limit. Stage 1: an actor's own receives, mailbox reads and checks use the record its thread holds, a dispatch takes the lock once to start and once to end, and the VM no longer asks for the scheduler mode (which locked) before every primitive: 19 to 3 per message, 16 schedulers 0.54x to 1.05x. Stage 2: a send to a local pool actor, and a dispatch, take no system lock: actors are found through a sharded directory and decide what sender and dispatch share under a per-actor state lock (exits decide retirement under it too); a woken actor goes on the waking worker's queue, with every 61st pick taken from the global queue so nothing there starves. An actor out of budget goes back on the global queue (on its own worker's queue, actors that never wait starved new ones: the active-scale test took 209 s). Measured 2026-12-24: system lock 0 takes per message; one scheduler 303k messages/s (as before), 4 schedulers 2.99x, 16 schedulers 5.31x (1.61M messages/s). Done.
 
+## 10. Upgrade NNG
+
+- Found in step 7: NNG 2.0 was released 18 October 2026 and 2.1.0 on 28 October 2026, and is under active development. We are on 1.11 (the 1.x line is at 1.12.3). NNG 2.1 supports Mbed TLS 3.6 and 4.0, which unblocks TLS.
+- Move to NNG 2.1: port `node_transport.cpp` and the `std.net` socket builtins (`nng_primitives.h`) to its API, which breaks with 1.x (see its migration guide). The host and the native sidecars share one NNG library, so they move together.
+- Vet Mbed TLS 4.1 LTS (release cadence, support dates) and check that NNG 2.1 builds and passes its TLS tests with it; WolfSSL is out (GPLv3).
+- Then TLS between nodes (the step 7 item): `tls+tcp://` endpoints, certificates and keys as node options, and plain tcp beyond loopback stays opt-in.
+- Done when every actor, node and net test passes on Windows and Linux, and two nodes on different machines talk over TLS.
+
 ## Not planned
 
 Hot code upgrade, ETS-style tables, cluster-wide names, automatic full mesh.
 
 ## Acceptance
 
-- Steps 1 to 3, 5 and 6 done: suitable for long-running services on one machine. Step 7 as well: across machines.
+- Steps 1 to 3, 5 and 6 done: suitable for long-running services on one machine. Steps 7 and 10 as well: across machines.
 - Spawn (about 0.27 ms) and round trip (about 31 µs) do not regress beyond noise, measured with repeated runs.

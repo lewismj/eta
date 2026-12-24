@@ -8,10 +8,12 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <expected>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -38,6 +40,11 @@ constexpr auto kHandshakeTimeout = std::chrono::seconds(3);
 constexpr auto kDefaultTick = std::chrono::milliseconds(1000);
 constexpr auto kMinimumTick = std::chrono::milliseconds(10);
 constexpr std::size_t kDefaultMaxFrameBytes = 256u * 1024u * 1024u;
+constexpr std::size_t kDefaultMaxSendQueueBytes = 64u * 1024u * 1024u;
+/// How long disconnect and shutdown wait for queued frames to be sent.
+constexpr auto kFlushTimeout = std::chrono::seconds(3);
+constexpr auto kReconnectFirst = std::chrono::milliseconds(100);
+constexpr auto kReconnectMax = std::chrono::seconds(30);
 constexpr int kSilenceTicks = 4;
 
 [[nodiscard]] bool env_flag(const char* name) {
@@ -263,8 +270,19 @@ public:
         nng_stream* stream{nullptr};
         Aio recv_aio{};
         Aio send_aio{};
-        std::mutex send_mutex{};
         std::atomic<bool> closed{false};
+        /// Frames for the writer thread, each with its length prefix. After the
+        /// handshake only the writer writes to the stream.
+        std::mutex queue_mutex{};
+        std::condition_variable queue_cv{};
+        std::deque<std::vector<std::uint8_t>> queue{};
+        std::size_t queued_bytes{0};
+        bool writing{false};
+        std::thread writer{};
+        /// Dialled with reconnect: dial again when lost (see NodeTransport::connect).
+        bool reconnect{false};
+        /// Closed by disconnect_node or shutdown, so not to be reconnected.
+        std::atomic<bool> closed_on_purpose{false};
         /// Set by whoever unregisters the peer first, so node-down fires once.
         std::atomic<bool> unregistered{false};
         bool registered{false};
@@ -309,6 +327,9 @@ public:
         if (auto max_frame = env_integer("ETA_NODE_MAX_FRAME_BYTES"); max_frame.has_value() && *max_frame > 64) {
             max_frame_bytes_ = static_cast<std::size_t>(*max_frame);
         }
+        if (auto queue = env_integer("ETA_NODE_SEND_QUEUE_BYTES"); queue.has_value() && *queue > 0) {
+            max_send_queue_bytes_ = static_cast<std::size_t>(*queue);
+        }
         allow_version_mismatch_ = env_flag("ETA_NODE_ALLOW_VERSION_MISMATCH");
         ticker_ = std::thread([this] { ticker_loop(); });
     }
@@ -349,6 +370,9 @@ public:
         if (settings.allow_version_mismatch.has_value()) allow_version_mismatch_ = *settings.allow_version_mismatch;
         if (settings.max_frame_bytes.has_value() && *settings.max_frame_bytes > 64) {
             max_frame_bytes_ = *settings.max_frame_bytes;
+        }
+        if (settings.max_send_queue_bytes.has_value() && *settings.max_send_queue_bytes > 0) {
+            max_send_queue_bytes_ = *settings.max_send_queue_bytes;
         }
         ++settings_generation_;
         ticker_cv_.notify_all();
@@ -427,7 +451,7 @@ public:
         return out;
     }
 
-    [[nodiscard]] bool connect(std::string endpoint, std::string* error_message) {
+    [[nodiscard]] bool connect(std::string endpoint, std::string* error_message, bool reconnect = false) {
         const auto fail = [error_message](std::string message) {
             if (error_message) *error_message = "node-connect: " + std::move(message);
             return false;
@@ -482,6 +506,7 @@ public:
         auto connection = std::make_shared<Connection>();
         connection->stream = stream;
         connection->endpoint = endpoint;
+        connection->reconnect = reconnect;
         if (!connection->recv_aio.init() || !connection->send_aio.init()) {
             return fail("out of memory");
         }
@@ -543,6 +568,7 @@ public:
             ++active_connections_;
         }
 
+        start_writer(connection);
         start_reader(connection);
         if (node_up.has_value() && callbacks_.node_up) callbacks_.node_up(*node_up);
         return true;
@@ -550,14 +576,20 @@ public:
 
     [[nodiscard]] bool disconnect_node(std::string_view node_name) {
         std::shared_ptr<Connection> connection;
+        bool was_reconnecting = false;
         {
             std::lock_guard lock(mutex_);
+            was_reconnecting = reconnecting_.erase(std::string(node_name)) > 0;
             auto by_name = ids_by_name_.find(std::string(node_name));
-            if (by_name == ids_by_name_.end()) return false;
-            auto by_id = connections_by_id_.find(by_name->second);
-            if (by_id == connections_by_id_.end()) return false;
-            connection = by_id->second;
+            if (by_name != ids_by_name_.end()) {
+                auto by_id = connections_by_id_.find(by_name->second);
+                if (by_id != connections_by_id_.end()) connection = by_id->second;
+            }
         }
+        if (was_reconnecting) reconnect_cv_.notify_all();
+        if (!connection) return was_reconnecting;
+        connection->closed_on_purpose.store(true, std::memory_order_release);
+        flush(*connection, std::chrono::steady_clock::now() + kFlushTimeout);
         // Report the node down now, so callers see it gone when this returns.
         unregister_and_notify(connection, NodeDownReason::Disconnected);
         close_stream(*connection);
@@ -587,7 +619,7 @@ public:
         message.from = from;
         message.to = to;
         message.payload = std::move(payload);
-        return send_frame(connection, proto::encode(message));
+        return send_frame(connection, proto::encode(message), true);
     }
 
     [[nodiscard]] SendResult send_named(
@@ -603,7 +635,7 @@ public:
         message.from = from;
         message.name = std::string(name);
         message.payload = std::move(payload);
-        return send_frame(connection, proto::encode(message));
+        return send_frame(connection, proto::encode(message), true);
     }
 
     [[nodiscard]] std::expected<std::optional<types::Pid>, std::string> whereis_remote(
@@ -690,6 +722,30 @@ public:
         return send_frame(connection, proto::encode(message));
     }
 
+    [[nodiscard]] SendResult send_remote_link(const types::Pid& from, const types::Pid& to, bool link) {
+        auto connection = route_by_id(to.node_id);
+        if (!connection) return no_route("no connection to the linked node");
+        proto::LinkControl message;
+        message.feature_flags = proto::kFeatureRemoteLink;
+        message.from = from;
+        message.to = to;
+        return send_frame(
+            connection,
+            proto::encode(link ? proto::FrameType::LinkRequest : proto::FrameType::UnlinkRequest, message));
+    }
+
+    [[nodiscard]] SendResult send_remote_exit(RemoteExitSignal signal) {
+        auto connection = route_by_id(signal.to.node_id);
+        if (!connection) return no_route("no connection to the linked node");
+        proto::Exit message;
+        message.feature_flags = proto::kFeatureRemoteLink;
+        message.from = signal.from;
+        message.to = signal.to;
+        message.reason_kind = static_cast<std::uint8_t>(signal.reason_kind);
+        message.reason_payload = std::move(signal.reason_payload);
+        return send_frame(connection, proto::encode(message));
+    }
+
     void shutdown() {
         std::vector<std::shared_ptr<Listener>> listeners;
         std::vector<std::shared_ptr<Connection>> connections;
@@ -701,6 +757,7 @@ public:
             connections.assign(all_connections_.begin(), all_connections_.end());
         }
         ticker_cv_.notify_all();
+        reconnect_cv_.notify_all();
         if (ticker_.joinable() && ticker_.get_id() != std::this_thread::get_id()) ticker_.join();
 
         for (auto& listener : listeners) {
@@ -708,12 +765,20 @@ public:
             if (listener->thread.joinable()) listener->thread.join();
         }
 
+        // Let queued frames go out first (an actor that sent and then exited
+        // expects them delivered), within one bound for all peers.
+        const auto flush_deadline = std::chrono::steady_clock::now() + kFlushTimeout;
+        for (auto& connection : connections) {
+            connection->closed_on_purpose.store(true, std::memory_order_release);
+            flush(*connection, flush_deadline);
+        }
+
         for (auto& connection : connections) {
             unregister_and_notify(connection, NodeDownReason::Disconnected);
             close_stream(*connection);
         }
 
-        // Reader threads are detached; wait until every one has finished with us.
+        // Reader and reconnect threads are detached; wait until every one has finished with us.
         std::unique_lock lock(mutex_);
         threads_cv_.wait(lock, [this] { return active_connections_ == 0; });
         all_connections_.clear();
@@ -752,61 +817,125 @@ private:
         return std::max(tick_interval_, remote) * kSilenceTicks;
     }
 
+    /**
+     * @brief Queue one frame for the connection's writer thread.
+     *
+     * Never waits on the peer. An actor message is refused (PeerBusy) when
+     * the queue already holds frames and this one would take it past the
+     * limit; control frames always go in, as dropping one would leave a
+     * monitor or a whereis waiting for ever.
+     */
     [[nodiscard]] SendResult send_frame(
         const std::shared_ptr<Connection>& connection,
-        const std::vector<std::uint8_t>& frame) {
+        const std::vector<std::uint8_t>& frame,
+        bool is_actor_message = false) {
         if (connection->closed.load(std::memory_order_acquire)) {
             return no_route("connection is closed");
         }
-        const auto bytes = with_length_prefix(frame);
-        const auto timeout = static_cast<nng_duration>(std::max<std::int64_t>(
-            silence_timeout().count(),
-            std::chrono::duration_cast<std::chrono::milliseconds>(kHandshakeTimeout).count()));
-        int rv = 0;
+        std::size_t limit = 0;
         {
-            std::lock_guard send_lock(connection->send_mutex);
-            rv = stream_write_all(
-                connection->stream, connection->send_aio.aio, bytes.data(), bytes.size(), timeout);
+            std::lock_guard lock(mutex_);
+            limit = max_send_queue_bytes_;
         }
-        if (rv != 0) {
-            close_stream(*connection);
-            return SendResult{
-                .code = SendResultCode::TransportError,
-                .detail = "node send failed: " + nng_error(rv)};
+        auto bytes = with_length_prefix(frame);
+        {
+            std::lock_guard queue_lock(connection->queue_mutex);
+            if (connection->closed.load(std::memory_order_acquire)) {
+                return no_route("connection is closed");
+            }
+            if (is_actor_message && connection->queued_bytes > 0
+                && connection->queued_bytes + bytes.size() > limit) {
+                return SendResult{
+                    .code = SendResultCode::PeerBusy,
+                    .detail = "the send queue to node '" + connection->remote_node_name + "' is full"};
+            }
+            connection->queued_bytes += bytes.size();
+            connection->queue.push_back(std::move(bytes));
         }
+        connection->queue_cv.notify_all();
         return SendResult{.code = SendResultCode::Delivered, .detail = {}};
     }
 
     /**
-     * @brief Send one Tick, unless the connection is already sending (that
+     * @brief Queue one Tick, unless the connection is already sending (that
      *        traffic keeps the peer's silence timer reset anyway).
-     *
-     * The write is bounded by two tick intervals, so one peer that stops
-     * draining its socket cannot hold up the ticks of every other peer for
-     * long; such a peer is closed, as it would soon time out regardless.
      */
     void send_tick(const std::shared_ptr<Connection>& connection, const std::vector<std::uint8_t>& bytes) {
-        if (connection->closed.load(std::memory_order_acquire)) return;
-        std::unique_lock send_lock(connection->send_mutex, std::try_to_lock);
-        if (!send_lock.owns_lock()) return;
-        std::chrono::milliseconds interval;
         {
-            std::lock_guard lock(mutex_);
-            interval = tick_interval_;
+            std::lock_guard queue_lock(connection->queue_mutex);
+            if (connection->closed.load(std::memory_order_acquire)) return;
+            if (connection->writing || !connection->queue.empty()) return;
+            connection->queued_bytes += bytes.size();
+            connection->queue.push_back(bytes);
         }
-        const int rv = stream_write_all(
-            connection->stream,
-            connection->send_aio.aio,
-            bytes.data(),
-            bytes.size(),
-            static_cast<nng_duration>(interval.count() * 2));
-        send_lock.unlock();
-        if (rv != 0) close_stream(*connection);
+        connection->queue_cv.notify_all();
+    }
+
+    /**
+     * @brief Write queued frames until the connection closes. A write that
+     *        takes longer than the silence timeout closes the connection:
+     *        the peer would declare us down by then anyway.
+     */
+    void writer_loop(const std::shared_ptr<Connection>& connection) {
+        for (;;) {
+            std::vector<std::uint8_t> bytes;
+            {
+                std::unique_lock queue_lock(connection->queue_mutex);
+                connection->queue_cv.wait(queue_lock, [&] {
+                    return connection->closed.load(std::memory_order_acquire) || !connection->queue.empty();
+                });
+                if (connection->closed.load(std::memory_order_acquire)) {
+                    connection->queue.clear();
+                    connection->queued_bytes = 0;
+                    connection->queue_cv.notify_all();
+                    return;
+                }
+                bytes = std::move(connection->queue.front());
+                connection->queue.pop_front();
+                connection->writing = true;
+            }
+            const auto timeout = static_cast<nng_duration>(std::max<std::int64_t>(
+                silence_timeout().count(),
+                std::chrono::duration_cast<std::chrono::milliseconds>(kHandshakeTimeout).count()));
+            const int rv = stream_write_all(
+                connection->stream, connection->send_aio.aio, bytes.data(), bytes.size(), timeout);
+            {
+                std::lock_guard queue_lock(connection->queue_mutex);
+                connection->queued_bytes -= bytes.size();
+                connection->writing = false;
+            }
+            connection->queue_cv.notify_all();
+            if (rv != 0) close_stream(*connection);
+        }
+    }
+
+    void start_writer(const std::shared_ptr<Connection>& connection) {
+        connection->writer = std::thread([this, connection] { writer_loop(connection); });
+    }
+
+    /// Called by the connection's own thread once its reader is done.
+    static void join_writer(Connection& connection) {
+        if (connection.writer.joinable()) connection.writer.join();
+    }
+
+    /// Wait until everything queued has been written, the connection has
+    /// closed, or `deadline` has passed.
+    static void flush(Connection& connection, std::chrono::steady_clock::time_point deadline) {
+        std::unique_lock queue_lock(connection.queue_mutex);
+        connection.queue_cv.wait_until(queue_lock, deadline, [&] {
+            return connection.closed.load(std::memory_order_acquire)
+                || (connection.queue.empty() && !connection.writing);
+        });
     }
 
     void close_stream(Connection& connection) {
         if (connection.closed.exchange(true, std::memory_order_acq_rel)) return;
-        // Aborts the reader's pending receive; the reader then cleans up.
+        // Wake the writer (and any flush); the lock orders this with their checks.
+        {
+            std::lock_guard queue_lock(connection.queue_mutex);
+        }
+        connection.queue_cv.notify_all();
+        // Aborts the reader's pending receive and any write; the threads then clean up.
         nng_stream_close(connection.stream);
     }
 
@@ -904,6 +1033,8 @@ private:
     void start_reader(const std::shared_ptr<Connection>& connection) {
         std::thread([this, connection] {
             reader_loop(connection);
+            join_writer(*connection);
+            maybe_reconnect(*connection);
             finish_connection_thread(connection);
         }).detach();
     }
@@ -914,6 +1045,61 @@ private:
             std::remove(all_connections_.begin(), all_connections_.end(), connection),
             all_connections_.end());
         --active_connections_;
+        threads_cv_.notify_all();
+    }
+
+    /**
+     * @brief After a lost connection dialled with reconnect, start dialling
+     *        its endpoint again, unless it was closed on purpose.
+     */
+    void maybe_reconnect(const Connection& connection) {
+        if (!connection.reconnect || connection.closed_on_purpose.load(std::memory_order_acquire)) return;
+        std::uint64_t id = 0;
+        {
+            std::lock_guard lock(mutex_);
+            if (shutting_down_ || !connection.registered) return;
+            id = ++next_reconnect_id_;
+            reconnecting_[connection.remote_node_name] = id;
+            ++active_connections_;
+        }
+        std::thread([this, endpoint = connection.endpoint, name = connection.remote_node_name, id] {
+            reconnect_loop(endpoint, name, id);
+        }).detach();
+    }
+
+    /**
+     * @brief Dial @p endpoint with exponential backoff (and jitter, so many
+     *        nodes that lost the same peer do not all dial at once) until
+     *        connected, the reconnect is cancelled, or shutdown.
+     */
+    void reconnect_loop(const std::string& endpoint, const std::string& name, std::uint64_t id) {
+        const auto wanted = [this, &name, id] {
+            auto it = reconnecting_.find(name);
+            return !shutting_down_ && it != reconnecting_.end() && it->second == id;
+        };
+        std::mt19937_64 random(id ^ static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::uniform_real_distribution<double> jitter(0.75, 1.25);
+        std::chrono::milliseconds delay = kReconnectFirst;
+        for (;;) {
+            {
+                std::unique_lock lock(mutex_);
+                const auto wait = std::chrono::milliseconds(
+                    static_cast<std::int64_t>(static_cast<double>(delay.count()) * jitter(random)));
+                reconnect_cv_.wait_for(lock, wait, [&] { return !wanted(); });
+                if (!wanted()) break;
+            }
+            std::string error;
+            if (connect(endpoint, &error, true)) break;
+            delay = std::min<std::chrono::milliseconds>(delay * 2, kReconnectMax);
+        }
+        {
+            std::lock_guard lock(mutex_);
+            if (auto it = reconnecting_.find(name); it != reconnecting_.end() && it->second == id) {
+                reconnecting_.erase(it);
+            }
+            --active_connections_;
+        }
         threads_cv_.notify_all();
     }
 
@@ -952,7 +1138,11 @@ private:
                 all_connections_.push_back(connection);
             }
             std::thread([this, connection] {
-                if (accept_handshake(connection)) reader_loop(connection);
+                if (accept_handshake(connection)) {
+                    start_writer(connection);
+                    reader_loop(connection);
+                    join_writer(*connection);
+                }
                 finish_connection_thread(connection);
             }).detach();
         }
@@ -974,8 +1164,8 @@ private:
             ack.fingerprint = fingerprint_;
             ack.tick_ms = static_cast<std::uint32_t>(tick_interval_.count());
         }
+        // Written here, before the writer thread starts: the ack goes first.
         const auto bytes = with_length_prefix(proto::encode(ack));
-        std::lock_guard send_lock(connection->send_mutex);
         (void)stream_write_all(
             connection->stream,
             connection->send_aio.aio,
@@ -1192,6 +1382,34 @@ private:
                 return;
             }
 
+            case proto::FrameType::LinkRequest:
+            case proto::FrameType::UnlinkRequest: {
+                auto request = proto::decode_link_control(frame, *type);
+                if (!request) return;
+                if (request->to.node_id != local_node_id_ || request->from.node_id != remote_id) return;
+                const auto& callback = *type == proto::FrameType::LinkRequest
+                    ? callbacks_.remote_link
+                    : callbacks_.remote_unlink;
+                if (callback) callback(request->from, request->to);
+                return;
+            }
+
+            case proto::FrameType::ExitSignal: {
+                auto exit = proto::decode_exit(frame);
+                if (!exit) return;
+                if (exit->to.node_id != local_node_id_ || exit->from.node_id != remote_id) return;
+                if (exit->reason_kind > static_cast<std::uint8_t>(RemoteDownReasonKind::MailboxFull)) return;
+                if (callbacks_.remote_exit) {
+                    RemoteExitSignal signal;
+                    signal.from = exit->from;
+                    signal.to = exit->to;
+                    signal.reason_kind = static_cast<RemoteDownReasonKind>(exit->reason_kind);
+                    signal.reason_payload = std::move(exit->reason_payload);
+                    callbacks_.remote_exit(signal);
+                }
+                return;
+            }
+
             case proto::FrameType::Hello:
             case proto::FrameType::HelloAck:
                 // Handshake frames after the handshake are a protocol error.
@@ -1234,6 +1452,7 @@ private:
     bool allow_insecure_remote_{false};
     bool allow_version_mismatch_{false};
     std::size_t max_frame_bytes_{kDefaultMaxFrameBytes};
+    std::size_t max_send_queue_bytes_{kDefaultMaxSendQueueBytes};
     bool shutting_down_{false};
     std::uint64_t settings_generation_{0};
     std::atomic<bool> shutdown_called_{false};
@@ -1245,6 +1464,11 @@ private:
     std::unordered_map<std::uint64_t, ConnectedNode> nodes_by_id_{};
     std::unordered_map<std::string, std::uint64_t> ids_by_name_{};
     std::size_t active_connections_{0};
+    /// Nodes being dialled again after a loss, by name: the id of the reconnect
+    /// thread for each. Erasing an entry stops that thread.
+    std::unordered_map<std::string, std::uint64_t> reconnecting_{};
+    std::uint64_t next_reconnect_id_{0};
+    std::condition_variable reconnect_cv_{};
     std::condition_variable threads_cv_{};
 
     std::condition_variable ticker_cv_{};
@@ -1299,8 +1523,9 @@ std::vector<std::string> NodeTransport::listen_endpoints() const {
 
 bool NodeTransport::connect(
     std::string endpoint,
-    std::string* error_message) {
-    return impl_->connect(std::move(endpoint), error_message);
+    std::string* error_message,
+    bool reconnect) {
+    return impl_->connect(std::move(endpoint), error_message, reconnect);
 }
 
 bool NodeTransport::disconnect_node(std::string_view node_name) {
@@ -1349,6 +1574,18 @@ NodeTransport::SendResult NodeTransport::send_remote_demonitor(
 
 NodeTransport::SendResult NodeTransport::send_remote_down(RemoteDownSignal signal) {
     return impl_->send_remote_down(std::move(signal));
+}
+
+NodeTransport::SendResult NodeTransport::send_remote_link(const types::Pid& from, const types::Pid& to) {
+    return impl_->send_remote_link(from, to, true);
+}
+
+NodeTransport::SendResult NodeTransport::send_remote_unlink(const types::Pid& from, const types::Pid& to) {
+    return impl_->send_remote_link(from, to, false);
+}
+
+NodeTransport::SendResult NodeTransport::send_remote_exit(RemoteExitSignal signal) {
+    return impl_->send_remote_exit(std::move(signal));
 }
 
 void NodeTransport::shutdown() {

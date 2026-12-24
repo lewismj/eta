@@ -16,6 +16,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 #include "eta/runtime/actor/mailbox.h"
@@ -75,6 +76,9 @@ public:
         /// The target's mailbox is at its limit: the message was dropped
         /// (and, if the limit says stop, the target stopped).
         MailboxFull,
+        /// The send queue to the target's node is at its limit: the message
+        /// was dropped.
+        PeerBusy,
     };
 
     enum class YieldReason : std::uint8_t {
@@ -227,11 +231,13 @@ public:
 
     /**
      * @brief Connect to one remote node endpoint; returns once the handshake
-     *        has completed or failed.
+     *        has completed or failed. With @p reconnect, a connection lost
+     *        later is dialled again (see NodeTransport::connect).
      */
     [[nodiscard]] bool node_connect(
         std::string endpoint,
-        std::string* error_message = nullptr);
+        std::string* error_message = nullptr,
+        bool reconnect = false);
 
     /**
      * @brief Send to the process registered as @p name on node @p node_name
@@ -538,6 +544,10 @@ private:
         mutable std::array<Shard, kShards> shards_{};
     };
 
+    /// A signal for another node, sent after the lock is released: a DOWN
+    /// for a remote monitor, or an exit signal along a link.
+    using RemoteSignal = std::variant<NodeTransport::RemoteDownSignal, NodeTransport::RemoteExitSignal>;
+
     /// What an exited actor no longer needs: its entry, which owns the
     /// actor's runtime (heap, intern table, VM), and its unread messages.
     struct RetiredActor {
@@ -604,7 +614,7 @@ private:
         const types::Pid& pid,
         BinaryMessage message,
         std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox,
-        std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
+        std::vector<RemoteSignal>& remote_signals,
         std::vector<RemoteMonitorSubscription>& remote_demonitors,
         std::vector<RetiredActor>& retired);
     [[nodiscard]] bool enqueue_message_unsafe(
@@ -629,19 +639,24 @@ private:
         const types::Pid& target,
         MonitorRef ref);
     void handle_remote_down_signal(const NodeTransport::RemoteDownSignal& signal);
+    /// A peer linked its @p from to local @p to, or removed the link.
+    void handle_remote_link(const types::Pid& from, const types::Pid& to);
+    void handle_remote_unlink(const types::Pid& from, const types::Pid& to);
+    /// Remote @p signal.from exited: pass it on to its local link as a local exit would.
+    void handle_remote_exit(const types::Pid& from, const types::Pid& to, ExitReason reason);
     void handle_node_up(const NodeTransport::ConnectedNode& node);
     void handle_node_down(
         const NodeTransport::ConnectedNode& node,
         NodeTransport::NodeDownReason reason);
-    void apply_remote_down_signals(
-        std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals);
+    void apply_remote_signals(
+        std::vector<RemoteSignal>& remote_signals);
     void apply_remote_demonitors(
         std::vector<RemoteMonitorSubscription>& remote_demonitors);
     void terminate_actor_chain_unsafe(
         const types::Pid& initial_pid,
         ExitReason reason,
         std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox,
-        std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
+        std::vector<RemoteSignal>& remote_signals,
         std::vector<RemoteMonitorSubscription>& remote_demonitors,
         std::vector<RetiredActor>& retired);
     /**
@@ -668,8 +683,11 @@ private:
     static ExitReason normalize_down_reason(const ExitReason& reason);
     static NodeTransport::RemoteDownReasonKind encode_remote_down_reason(
         const ExitReason& reason);
-    static ExitReason decode_remote_down_reason(
-        const NodeTransport::RemoteDownSignal& signal);
+    static ExitReason decode_remote_reason(
+        NodeTransport::RemoteDownReasonKind kind,
+        const BinaryMessage& payload);
+    /// The bytes that go with a reason on the wire (see decode_remote_reason).
+    static BinaryMessage remote_reason_payload(const ExitReason& reason);
     static ExitReason map_node_down_reason(NodeTransport::NodeDownReason reason);
     void dispatch_pool_runnable(const types::Pid& pid, std::size_t worker_index);
     void dispatch_shadow_runnable(const types::Pid& pid);

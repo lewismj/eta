@@ -102,6 +102,27 @@ request reference and gathers matching responses until timeout:
   three agent processes it launches itself (the same file serves as the
   worker script), estimating pi by Monte Carlo.
 
+## Seeing what actors do
+
+`std.actor.trace` records what actors do: spawns, exits, links, every
+message and each turn on a scheduler thread. Wrap the code to look at:
+
+```scheme
+(import std.actor std.actor.trace)
+
+(trace-start 'kinds '(spawn exit send in out))
+(define echo (spawn (lambda () (let ((m (receive-after 1000))) (send (car m) (cdr m))))))
+(send echo (cons (self) 'ping))
+(receive-after 1000)
+(trace-write-chrome "echo.json" (trace-stop))
+```
+
+Open `echo.json` in Perfetto (ui.perfetto.dev, in any browser) to see one
+track per actor. In a std.ui app, `actor:timeline` and `actor:message-graph`
+from `std.actor.view` draw the same events live; `actor-list` and
+`scheduler-stats` in `std.actor` show the actors and scheduler threads now.
+See [std.actor.trace](../stdlib/actor-trace.md).
+
 ## Transport-level NNG examples
 
 These remain for explicit socket workflows:

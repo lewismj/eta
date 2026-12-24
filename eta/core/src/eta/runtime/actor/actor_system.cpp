@@ -144,6 +144,16 @@ void ActorSystem::init_node_transport() {
             .remote_down = [this](const NodeTransport::RemoteDownSignal& signal) {
                 handle_remote_down_signal(signal);
             },
+            .remote_link = [this](const types::Pid& from, const types::Pid& to) {
+                handle_remote_link(from, to);
+            },
+            .remote_unlink = [this](const types::Pid& from, const types::Pid& to) {
+                handle_remote_unlink(from, to);
+            },
+            .remote_exit = [this](const NodeTransport::RemoteExitSignal& signal) {
+                handle_remote_exit(
+                    signal.from, signal.to, decode_remote_reason(signal.reason_kind, signal.reason_payload));
+            },
             .node_up = [this](const NodeTransport::ConnectedNode& node) {
                 handle_node_up(node);
             },
@@ -439,7 +449,7 @@ ActorSystem::SendStatus ActorSystem::send_checked(const types::Pid& pid, BinaryM
         if (auto fast = try_send_local_fast(pid, message); fast.has_value()) return *fast;
 
         std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
-        std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
+        std::vector<RemoteSignal> remote_signals;
         std::vector<RemoteMonitorSubscription> remote_demonitors;
         std::vector<RetiredActor> retired;
         SendStatus status = SendStatus::NoSuchPid;
@@ -455,14 +465,14 @@ ActorSystem::SendStatus ActorSystem::send_checked(const types::Pid& pid, BinaryM
                     pid,
                     std::move(message),
                     outbox,
-                    remote_down_signals,
+                    remote_signals,
                     remote_demonitors,
                     retired);
             }
         }
         apply_outbox_messages(outbox);
         apply_remote_demonitors(remote_demonitors);
-        apply_remote_down_signals(remote_down_signals);
+        apply_remote_signals(remote_signals);
         free_retired_actors(retired);
         return status;
     }
@@ -484,6 +494,8 @@ ActorSystem::SendStatus ActorSystem::send_checked(const types::Pid& pid, BinaryM
             return SendStatus::NoRoute;
         case NodeTransport::SendResultCode::TransportError:
             return SendStatus::TransportError;
+        case NodeTransport::SendResultCode::PeerBusy:
+            return SendStatus::PeerBusy;
     }
     return SendStatus::TransportError;
 }
@@ -566,6 +578,8 @@ ActorSystem::SendStatus ActorSystem::send_named(
             return SendStatus::NoRoute;
         case NodeTransport::SendResultCode::TransportError:
             return SendStatus::TransportError;
+        case NodeTransport::SendResultCode::PeerBusy:
+            return SendStatus::PeerBusy;
     }
     return SendStatus::TransportError;
 }
@@ -587,12 +601,13 @@ bool ActorSystem::deliver_named_payload(const std::string& name, BinaryMessage p
 
 bool ActorSystem::node_connect(
     std::string endpoint,
-    std::string* error_message) {
+    std::string* error_message,
+    bool reconnect) {
     if (!node_transport_) {
         if (error_message) *error_message = "node transport is unavailable";
         return false;
     }
-    return node_transport_->connect(std::move(endpoint), error_message);
+    return node_transport_->connect(std::move(endpoint), error_message, reconnect);
 }
 
 bool ActorSystem::disconnect_node(std::string_view node_name) {
@@ -618,7 +633,7 @@ bool ActorSystem::deliver_remote_payload(const types::Pid& pid, BinaryMessage pa
     if (pid.node_id != local_node_id_) return false;
 
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
-    std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
+    std::vector<RemoteSignal> remote_signals;
     std::vector<RemoteMonitorSubscription> remote_demonitors;
     std::vector<RetiredActor> retired;
     bool queued = false;
@@ -629,14 +644,14 @@ bool ActorSystem::deliver_remote_payload(const types::Pid& pid, BinaryMessage pa
                      pid,
                      std::move(payload),
                      outbox,
-                     remote_down_signals,
+                     remote_signals,
                      remote_demonitors,
                      retired)
             == SendStatus::Delivered;
     }
     apply_outbox_messages(outbox);
     apply_remote_demonitors(remote_demonitors);
-    apply_remote_down_signals(remote_down_signals);
+    apply_remote_signals(remote_signals);
     free_retired_actors(retired);
     return queued;
 }
@@ -651,31 +666,55 @@ bool ActorSystem::set_trap_exit(const types::Pid& pid, bool enabled) {
 }
 
 bool ActorSystem::link(const types::Pid& lhs, const types::Pid& rhs) {
-    std::lock_guard lock(mutex_);
-    auto left = lookup_process_unsafe(lhs);
-    if (!left || !left->alive.load(std::memory_order_acquire)) return false;
+    // Either side may be on another node; the local one does the linking.
+    if (lhs.node_id != local_node_id_ && rhs.node_id == local_node_id_) return link(rhs, lhs);
+    const bool remote = rhs.node_id != local_node_id_;
+    {
+        std::lock_guard lock(mutex_);
+        auto left = lookup_process_unsafe(lhs);
+        if (!left || !left->alive.load(std::memory_order_acquire)) return false;
 
-    if (lhs == rhs) return true;
+        if (lhs == rhs) return true;
 
-    auto right = lookup_process_unsafe(rhs);
-    if (!right || !right->alive.load(std::memory_order_acquire)) return false;
+        if (!remote) {
+            auto right = lookup_process_unsafe(rhs);
+            if (!right || !right->alive.load(std::memory_order_acquire)) return false;
+            left->links.insert(rhs);
+            right->links.insert(lhs);
+            trace(TraceEventKind::Link, lhs, rhs);
+            return true;
+        }
 
-    left->links.insert(rhs);
-    right->links.insert(lhs);
-    trace(TraceEventKind::Link, lhs, rhs);
+        if (!node_transport_) return false;
+        if (!left->links.insert(rhs).second) return true;
+        trace(TraceEventKind::Link, lhs, rhs);
+    }
+
+    // The peer links back, or answers noproc; with no connection the link
+    // breaks at once, as it would when the connection is lost.
+    if (node_transport_->send_remote_link(lhs, rhs).code != NodeTransport::SendResultCode::Delivered) {
+        ExitReason reason;
+        reason.kind = ExitReason::Kind::NoConnection;
+        handle_remote_exit(rhs, lhs, std::move(reason));
+    }
     return true;
 }
 
 bool ActorSystem::unlink(const types::Pid& lhs, const types::Pid& rhs) {
-    std::lock_guard lock(mutex_);
-
-    auto left = lookup_process_unsafe(lhs);
-    auto right = lookup_process_unsafe(rhs);
-
+    if (lhs.node_id != local_node_id_ && rhs.node_id == local_node_id_) return unlink(rhs, lhs);
+    const bool remote = rhs.node_id != local_node_id_;
     bool changed = false;
-    if (left) changed = left->links.erase(rhs) > 0 || changed;
-    if (right) changed = right->links.erase(lhs) > 0 || changed;
-    if (changed) trace(TraceEventKind::Unlink, lhs, rhs);
+    {
+        std::lock_guard lock(mutex_);
+        auto left = lookup_process_unsafe(lhs);
+        if (left) changed = left->links.erase(rhs) > 0 || changed;
+        if (!remote) {
+            auto right = lookup_process_unsafe(rhs);
+            if (right) changed = right->links.erase(lhs) > 0 || changed;
+        }
+        if (changed) trace(TraceEventKind::Unlink, lhs, rhs);
+    }
+    if (changed && remote && node_transport_) (void)node_transport_->send_remote_unlink(lhs, rhs);
     return changed;
 }
 
@@ -847,7 +886,7 @@ bool ActorSystem::signal_exit(
     ExitReason reason,
     bool untrappable) {
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
-    std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
+    std::vector<RemoteSignal> remote_signals;
     std::vector<RemoteMonitorSubscription> remote_demonitors;
     std::vector<RetiredActor> retired;
     bool handled = false;
@@ -872,7 +911,7 @@ bool ActorSystem::signal_exit(
                 target,
                 std::move(reason),
                 outbox,
-                remote_down_signals,
+                remote_signals,
                 remote_demonitors,
                 retired);
             handled = true;
@@ -881,14 +920,14 @@ bool ActorSystem::signal_exit(
 
     apply_outbox_messages(outbox);
     apply_remote_demonitors(remote_demonitors);
-    apply_remote_down_signals(remote_down_signals);
+    apply_remote_signals(remote_signals);
     free_retired_actors(retired);
     return handled;
 }
 
 void ActorSystem::complete_actor(const types::Pid& pid, ExitReason reason) {
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
-    std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
+    std::vector<RemoteSignal> remote_signals;
     std::vector<RemoteMonitorSubscription> remote_demonitors;
     std::vector<RetiredActor> retired;
     {
@@ -897,13 +936,13 @@ void ActorSystem::complete_actor(const types::Pid& pid, ExitReason reason) {
             pid,
             std::move(reason),
             outbox,
-            remote_down_signals,
+            remote_signals,
             remote_demonitors,
             retired);
     }
     apply_outbox_messages(outbox);
     apply_remote_demonitors(remote_demonitors);
-    apply_remote_down_signals(remote_down_signals);
+    apply_remote_signals(remote_signals);
     free_retired_actors(retired);
 }
 
@@ -1750,7 +1789,7 @@ ActorSystem::SendStatus ActorSystem::deliver_payload_unsafe(
     const types::Pid& pid,
     BinaryMessage message,
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox,
-    std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
+    std::vector<RemoteSignal>& remote_signals,
     std::vector<RemoteMonitorSubscription>& remote_demonitors,
     std::vector<RetiredActor>& retired) {
     auto process = lookup_process_unsafe(pid);
@@ -1779,7 +1818,7 @@ ActorSystem::SendStatus ActorSystem::deliver_payload_unsafe(
                 pid,
                 std::move(reason),
                 outbox,
-                remote_down_signals,
+                remote_signals,
                 remote_demonitors,
                 retired);
             return SendStatus::MailboxFull;
@@ -1922,13 +1961,62 @@ void ActorSystem::handle_remote_down_signal(const NodeTransport::RemoteDownSigna
         if (subscription.target != signal.target) return;
 
         erase_monitor_unsafe(signal.monitor_ref);
-        const auto reason = decode_remote_down_reason(signal);
+        const auto reason = decode_remote_reason(signal.reason_kind, signal.reason_payload);
         (void)enqueue_message_unsafe(
             subscription.watcher,
             Message::make_down(signal.monitor_ref, signal.target, reason),
             outbox);
     }
     apply_outbox_messages(outbox);
+}
+
+void ActorSystem::handle_remote_link(const types::Pid& from, const types::Pid& to) {
+    bool alive = false;
+    {
+        std::lock_guard lock(mutex_);
+        auto process = lookup_process_unsafe(to);
+        alive = process && process->alive.load(std::memory_order_acquire);
+        if (alive && process->links.insert(from).second) trace(TraceEventKind::Link, to, from);
+    }
+    if (alive || !node_transport_) return;
+
+    // Linking to an actor that has gone: the link breaks at once with noproc.
+    NodeTransport::RemoteExitSignal signal;
+    signal.from = to;
+    signal.to = from;
+    signal.reason_kind = NodeTransport::RemoteDownReasonKind::NoProc;
+    (void)node_transport_->send_remote_exit(std::move(signal));
+}
+
+void ActorSystem::handle_remote_unlink(const types::Pid& from, const types::Pid& to) {
+    std::lock_guard lock(mutex_);
+    auto process = lookup_process_unsafe(to);
+    if (process && process->links.erase(from) > 0) trace(TraceEventKind::Unlink, to, from);
+}
+
+void ActorSystem::handle_remote_exit(const types::Pid& from, const types::Pid& to, ExitReason reason) {
+    std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
+    std::vector<RemoteSignal> remote_signals;
+    std::vector<RemoteMonitorSubscription> remote_demonitors;
+    std::vector<RetiredActor> retired;
+    {
+        std::lock_guard lock(mutex_);
+        auto process = lookup_process_unsafe(to);
+        if (!process || !process->alive.load(std::memory_order_acquire)) return;
+        // Not linked (any more): an unlink crossed this signal on the wire.
+        if (process->links.erase(from) == 0) return;
+        // As along a local link.
+        if (is_normal_exit(reason)) return;
+        if (process->trap_exit) {
+            (void)enqueue_message_unsafe(to, Message::make_exit(from, std::move(reason)), outbox);
+        } else {
+            terminate_actor_chain_unsafe(to, std::move(reason), outbox, remote_signals, remote_demonitors, retired);
+        }
+    }
+    apply_outbox_messages(outbox);
+    apply_remote_demonitors(remote_demonitors);
+    apply_remote_signals(remote_signals);
+    free_retired_actors(retired);
 }
 
 void ActorSystem::handle_node_up(const NodeTransport::ConnectedNode& node) {
@@ -1951,9 +2039,18 @@ void ActorSystem::handle_node_down(
     const NodeTransport::ConnectedNode& node,
     NodeTransport::NodeDownReason reason) {
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
+    /// (local actor, actor on the lost node) for every link between them.
+    std::vector<std::pair<types::Pid, types::Pid>> broken_links;
     std::vector<MonitorRef> remote_process_refs;
     {
         std::lock_guard lock(mutex_);
+
+        for (const auto& [_, process] : processes_) {
+            if (!process->alive.load(std::memory_order_acquire)) continue;
+            for (const auto& linked : process->links) {
+                if (linked.node_id == node.node_id) broken_links.emplace_back(process->pid, linked);
+            }
+        }
 
         for (auto it = remote_watchers_by_target_.begin(); it != remote_watchers_by_target_.end();) {
             auto& subscribers = it->second;
@@ -2001,15 +2098,25 @@ void ActorSystem::handle_node_down(
         }
     }
     apply_outbox_messages(outbox);
+    // Links to the lost node break as if its actors had exited with noconnection.
+    for (const auto& [local, lost] : broken_links) {
+        ExitReason link_reason;
+        link_reason.kind = ExitReason::Kind::NoConnection;
+        handle_remote_exit(lost, local, std::move(link_reason));
+    }
 }
 
-void ActorSystem::apply_remote_down_signals(
-    std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals) {
+void ActorSystem::apply_remote_signals(
+    std::vector<RemoteSignal>& remote_signals) {
     if (!node_transport_) return;
-    for (auto& signal : remote_down_signals) {
-        (void)node_transport_->send_remote_down(std::move(signal));
+    for (auto& signal : remote_signals) {
+        if (auto* down = std::get_if<NodeTransport::RemoteDownSignal>(&signal)) {
+            (void)node_transport_->send_remote_down(std::move(*down));
+        } else {
+            (void)node_transport_->send_remote_exit(std::get<NodeTransport::RemoteExitSignal>(std::move(signal)));
+        }
     }
-    remote_down_signals.clear();
+    remote_signals.clear();
 }
 
 void ActorSystem::apply_remote_demonitors(
@@ -2028,7 +2135,7 @@ void ActorSystem::terminate_actor_chain_unsafe(
     const types::Pid& initial_pid,
     ExitReason reason,
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox,
-    std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
+    std::vector<RemoteSignal>& remote_signals,
     std::vector<RemoteMonitorSubscription>& remote_demonitors,
     std::vector<RetiredActor>& retired) {
     std::deque<std::pair<types::Pid, ExitReason>> pending;
@@ -2081,6 +2188,16 @@ void ActorSystem::terminate_actor_chain_unsafe(
         process->links.clear();
 
         for (const auto& linked_pid : linked_pids) {
+            if (linked_pid.node_id != local_node_id_) {
+                // Every exit, normal ones too: the other side drops the link.
+                NodeTransport::RemoteExitSignal signal;
+                signal.from = pid;
+                signal.to = linked_pid;
+                signal.reason_kind = encode_remote_down_reason(current_reason);
+                signal.reason_payload = remote_reason_payload(current_reason);
+                remote_signals.push_back(std::move(signal));
+                continue;
+            }
             auto linked_process = lookup_process_unsafe(linked_pid);
             if (!linked_process) continue;
             linked_process->links.erase(pid);
@@ -2138,17 +2255,8 @@ void ActorSystem::terminate_actor_chain_unsafe(
                 signal.target = pid;
                 signal.monitor_ref = watcher.ref;
                 signal.reason_kind = encode_remote_down_reason(down_reason);
-                if (down_reason.kind == ExitReason::Kind::Custom) {
-                    signal.reason_payload = down_reason.payload;
-                } else if (down_reason.kind == ExitReason::Kind::Error
-                           && (!down_reason.message.empty() || !down_reason.location.empty())) {
-                    /// message NUL location: a peer before 0.4.8 ignores it and sees plain error.
-                    auto& out = signal.reason_payload;
-                    out.assign(down_reason.message.begin(), down_reason.message.end());
-                    out.push_back(0u);
-                    out.insert(out.end(), down_reason.location.begin(), down_reason.location.end());
-                }
-                remote_down_signals.push_back(std::move(signal));
+                signal.reason_payload = remote_reason_payload(down_reason);
+                remote_signals.push_back(std::move(signal));
             }
             remote_watchers_by_target_.erase(remote_it);
         }
@@ -2339,10 +2447,21 @@ NodeTransport::RemoteDownReasonKind ActorSystem::encode_remote_down_reason(
     return NodeTransport::RemoteDownReasonKind::Error;
 }
 
-ActorSystem::ExitReason ActorSystem::decode_remote_down_reason(
-    const NodeTransport::RemoteDownSignal& signal) {
+ActorSystem::BinaryMessage ActorSystem::remote_reason_payload(const ExitReason& reason) {
+    if (reason.kind == ExitReason::Kind::Custom) return reason.payload;
+    if (reason.kind != ExitReason::Kind::Error || (reason.message.empty() && reason.location.empty())) return {};
+    /// message NUL location: a peer before 0.4.8 ignores it and sees plain error.
+    BinaryMessage out(reason.message.begin(), reason.message.end());
+    out.push_back(0u);
+    out.insert(out.end(), reason.location.begin(), reason.location.end());
+    return out;
+}
+
+ActorSystem::ExitReason ActorSystem::decode_remote_reason(
+    NodeTransport::RemoteDownReasonKind kind,
+    const BinaryMessage& payload) {
     ExitReason reason;
-    switch (signal.reason_kind) {
+    switch (kind) {
         case NodeTransport::RemoteDownReasonKind::Normal:
             reason.kind = ExitReason::Kind::Normal;
             break;
@@ -2354,7 +2473,7 @@ ActorSystem::ExitReason ActorSystem::decode_remote_down_reason(
             break;
         case NodeTransport::RemoteDownReasonKind::Error: {
             reason.kind = ExitReason::Kind::Error;
-            const auto& in = signal.reason_payload;
+            const auto& in = payload;
             const auto nul = std::find(in.begin(), in.end(), std::uint8_t{0});
             reason.message.assign(in.begin(), nul);
             if (nul != in.end()) reason.location.assign(nul + 1, in.end());
@@ -2368,7 +2487,7 @@ ActorSystem::ExitReason ActorSystem::decode_remote_down_reason(
             break;
         case NodeTransport::RemoteDownReasonKind::Custom:
             reason.kind = ExitReason::Kind::Custom;
-            reason.payload = signal.reason_payload;
+            reason.payload = payload;
             break;
         case NodeTransport::RemoteDownReasonKind::NoProc:
             reason.kind = ExitReason::Kind::NoProc;

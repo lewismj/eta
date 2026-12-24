@@ -638,6 +638,235 @@ BOOST_AUTO_TEST_CASE(many_concurrent_senders_over_one_link_deliver_everything) {
     BOOST_TEST(seen.size() == static_cast<std::size_t>(kThreads * kPerThread));
 }
 
+BOOST_AUTO_TEST_CASE(a_peer_that_stops_reading_never_holds_up_a_sender) {
+    NodePair pair;
+    NodeTransport::Settings settings;
+    settings.max_send_queue_bytes = 256u * 1024u;
+    pair.server.apply_node_settings(settings);
+
+    // A peer that completes the handshake, then never reads again.
+    RawPeer stalled;
+    BOOST_REQUIRE(stalled.dial(pair.endpoint));
+    auto ack = stalled.handshake(valid_hello("eta@stalled", "pair-cookie"));
+    BOOST_REQUIRE(ack.has_value());
+    BOOST_REQUIRE(static_cast<int>(ack->status) == static_cast<int>(proto::HandshakeStatus::Ok));
+    BOOST_REQUIRE(wait_until([&] { return pair.server.connected_nodes().size() == 1u; }));
+    const Pid remote{.node_id = 0xabcdef01ULL, .actor_id = 1, .incarnation = 1};
+
+    // Once the socket buffers are full, the queue fills and sends are
+    // refused: no send waits for the peer.
+    const std::vector<std::uint8_t> payload(64u * 1024u, 0x5a);
+    bool refused = false;
+    auto slowest = std::chrono::steady_clock::duration::zero();
+    const auto started = std::chrono::steady_clock::now();
+    for (int i = 0; i < 4000 && !refused; ++i) {
+        const auto before = std::chrono::steady_clock::now();
+        const auto status = pair.server.send_checked(remote, payload);
+        slowest = std::max(slowest, std::chrono::steady_clock::now() - before);
+        if (status == ActorSystem::SendStatus::PeerBusy) {
+            refused = true;
+        } else {
+            BOOST_REQUIRE(status == ActorSystem::SendStatus::Delivered);
+        }
+    }
+    BOOST_TEST(refused);
+    BOOST_TEST((slowest < std::chrono::milliseconds(500)));
+    BOOST_TEST((std::chrono::steady_clock::now() - started < std::chrono::seconds(3)));
+    BOOST_TEST(pair.server.connected_nodes().size() == 1u);
+    stalled.close();
+}
+
+BOOST_AUTO_TEST_CASE(messages_queued_before_a_disconnect_are_delivered) {
+    NodePair pair;
+    pair.connect();
+    Codec codec;
+    constexpr int kCount = 500;
+    for (int i = 0; i < kCount; ++i) {
+        BOOST_REQUIRE(pair.client.send_checked(pair.server_pid, codec.fixnum(i)) == ActorSystem::SendStatus::Delivered);
+    }
+    BOOST_TEST(pair.client.disconnect_node("eta@server"));
+    for (int i = 0; i < kCount; ++i) {
+        auto message = pair.server.receive(pair.server_pid, std::chrono::milliseconds(5000));
+        BOOST_REQUIRE(message.has_value());
+        BOOST_TEST(codec.as_fixnum(message->payload).value_or(-1) == i);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Links between nodes
+// ---------------------------------------------------------------------------
+
+namespace {
+
+[[nodiscard]] bool linked_to(const ActorSystem& system, const Pid& pid, const Pid& other) {
+    auto info = system.process_info(pid);
+    return info.has_value() && std::find(info->links.begin(), info->links.end(), other) != info->links.end();
+}
+
+[[nodiscard]] ActorSystem::ExitReason error_reason(std::string message) {
+    ActorSystem::ExitReason reason;
+    reason.kind = ActorSystem::ExitReason::Kind::Error;
+    reason.message = std::move(message);
+    return reason;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(link_frames_round_trip) {
+    proto::LinkControl link;
+    link.feature_flags = proto::kFeatureRemoteLink;
+    link.from = Pid{.node_id = 1, .actor_id = 2, .incarnation = 3};
+    link.to = Pid{.node_id = 4, .actor_id = 5, .incarnation = 6};
+    auto decoded = proto::decode_link_control(
+        proto::encode(proto::FrameType::LinkRequest, link), proto::FrameType::LinkRequest);
+    BOOST_REQUIRE(decoded.has_value());
+    BOOST_TEST((decoded->from == link.from && decoded->to == link.to));
+    BOOST_TEST(!proto::decode_link_control(
+        proto::encode(proto::FrameType::UnlinkRequest, link), proto::FrameType::LinkRequest).has_value());
+
+    proto::Exit exit;
+    exit.feature_flags = proto::kFeatureRemoteLink;
+    exit.from = link.from;
+    exit.to = link.to;
+    exit.reason_kind = 3;
+    exit.reason_payload = {'b', 'o', 'o', 'm'};
+    auto frame = proto::encode(exit);
+    BOOST_TEST((proto::peek_frame_type(frame) == proto::FrameType::ExitSignal));
+    auto back = proto::decode_exit(frame);
+    BOOST_REQUIRE(back.has_value());
+    BOOST_TEST((back->from == exit.from && back->to == exit.to));
+    BOOST_TEST(back->reason_kind == 3);
+    BOOST_TEST((back->reason_payload == exit.reason_payload));
+    frame.pop_back();
+    BOOST_TEST(!proto::decode_exit(frame).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(a_remote_link_passes_an_error_exit_to_a_trapping_actor) {
+    NodePair pair;
+    pair.connect();
+    BOOST_REQUIRE(pair.client.set_trap_exit(pair.client_pid, true));
+    BOOST_REQUIRE(pair.client.link(pair.client_pid, pair.server_pid));
+    BOOST_TEST(linked_to(pair.client, pair.client_pid, pair.server_pid));
+    BOOST_REQUIRE(wait_until([&] { return linked_to(pair.server, pair.server_pid, pair.client_pid); }));
+
+    BOOST_REQUIRE(pair.server.signal_exit(std::nullopt, pair.server_pid, error_reason("boom"), false));
+
+    auto exit = receive_kind(pair.client, pair.client_pid, ActorSystem::Message::Kind::ExitSignal,
+                             std::chrono::milliseconds(3000));
+    BOOST_REQUIRE(exit.has_value());
+    BOOST_TEST((exit->from == pair.server_pid));
+    BOOST_TEST(static_cast<int>(exit->reason.kind) == static_cast<int>(ActorSystem::ExitReason::Kind::Error));
+    BOOST_TEST(exit->reason.message == "boom");
+    BOOST_TEST(!linked_to(pair.client, pair.client_pid, pair.server_pid));
+}
+
+BOOST_AUTO_TEST_CASE(a_normal_exit_removes_a_remote_link_without_a_signal) {
+    NodePair pair;
+    pair.connect();
+    BOOST_REQUIRE(pair.client.set_trap_exit(pair.client_pid, true));
+    BOOST_REQUIRE(pair.client.link(pair.client_pid, pair.server_pid));
+    BOOST_REQUIRE(wait_until([&] { return linked_to(pair.server, pair.server_pid, pair.client_pid); }));
+
+    ActorSystem::ExitReason normal;
+    pair.server.complete_actor(pair.server_pid, normal);
+
+    BOOST_REQUIRE(wait_until([&] { return !linked_to(pair.client, pair.client_pid, pair.server_pid); }));
+    BOOST_TEST(!receive_kind(pair.client, pair.client_pid, ActorSystem::Message::Kind::ExitSignal,
+                             std::chrono::milliseconds(300)).has_value());
+    BOOST_TEST(pair.client.pid_exists(pair.client_pid));
+}
+
+BOOST_AUTO_TEST_CASE(unlink_on_one_node_removes_the_link_on_both) {
+    NodePair pair;
+    pair.connect();
+    BOOST_REQUIRE(pair.client.link(pair.client_pid, pair.server_pid));
+    BOOST_REQUIRE(wait_until([&] { return linked_to(pair.server, pair.server_pid, pair.client_pid); }));
+    BOOST_TEST(pair.client.unlink(pair.client_pid, pair.server_pid));
+    BOOST_REQUIRE(wait_until([&] { return !linked_to(pair.server, pair.server_pid, pair.client_pid); }));
+
+    // With the link gone, the server's failure leaves the client alone.
+    BOOST_REQUIRE(pair.server.signal_exit(std::nullopt, pair.server_pid, error_reason("boom"), false));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    BOOST_TEST(pair.client.pid_exists(pair.client_pid));
+}
+
+BOOST_AUTO_TEST_CASE(a_lost_node_breaks_links_with_noconnection_on_both_sides) {
+    NodePair pair;
+    pair.connect();
+    BOOST_REQUIRE(pair.client.set_trap_exit(pair.client_pid, true));
+    BOOST_REQUIRE(pair.client.link(pair.client_pid, pair.server_pid));
+    BOOST_REQUIRE(wait_until([&] { return linked_to(pair.server, pair.server_pid, pair.client_pid); }));
+
+    BOOST_TEST(pair.client.disconnect_node("eta@server"));
+
+    // The trapping client hears of it; the server's actor, not trapping, exits.
+    auto exit = receive_kind(pair.client, pair.client_pid, ActorSystem::Message::Kind::ExitSignal,
+                             std::chrono::milliseconds(3000));
+    BOOST_REQUIRE(exit.has_value());
+    BOOST_TEST((exit->from == pair.server_pid));
+    BOOST_TEST(static_cast<int>(exit->reason.kind) == static_cast<int>(ActorSystem::ExitReason::Kind::NoConnection));
+    BOOST_TEST(wait_until([&] { return !pair.server.pid_exists(pair.server_pid); }));
+}
+
+BOOST_AUTO_TEST_CASE(a_link_to_an_actor_that_is_not_there_breaks_with_noproc) {
+    NodePair pair;
+    pair.connect();
+    BOOST_REQUIRE(pair.client.set_trap_exit(pair.client_pid, true));
+    const Pid gone{.node_id = pair.server_pid.node_id, .actor_id = 999999, .incarnation = 1};
+    BOOST_REQUIRE(pair.client.link(pair.client_pid, gone));
+
+    auto exit = receive_kind(pair.client, pair.client_pid, ActorSystem::Message::Kind::ExitSignal,
+                             std::chrono::milliseconds(3000));
+    BOOST_REQUIRE(exit.has_value());
+    BOOST_TEST((exit->from == gone));
+    BOOST_TEST(static_cast<int>(exit->reason.kind) == static_cast<int>(ActorSystem::ExitReason::Kind::NoProc));
+    BOOST_TEST(!linked_to(pair.client, pair.client_pid, gone));
+}
+
+BOOST_AUTO_TEST_CASE(a_connection_made_with_reconnect_comes_back_after_a_loss) {
+    NodePair pair;
+    auto monitor = pair.client.monitor_node(pair.client_pid, "eta@server");
+    BOOST_REQUIRE(monitor.has_value());
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(pair.client.node_connect(pair.endpoint, &error, /*reconnect=*/true), error);
+    BOOST_REQUIRE(receive_kind(pair.client, pair.client_pid, ActorSystem::Message::Kind::NodeUp,
+                               std::chrono::milliseconds(3000)).has_value());
+
+    // Lost from the other side: the client reports it down, then dials again.
+    BOOST_TEST(pair.server.disconnect_node("eta@client"));
+    BOOST_REQUIRE(receive_kind(pair.client, pair.client_pid, ActorSystem::Message::Kind::NodeDown,
+                               std::chrono::milliseconds(3000)).has_value());
+    BOOST_REQUIRE(receive_kind(pair.client, pair.client_pid, ActorSystem::Message::Kind::NodeUp,
+                               std::chrono::milliseconds(5000)).has_value());
+    BOOST_TEST(pair.client.connected_nodes().size() == 1u);
+    Codec codec;
+    BOOST_TEST((pair.client.send_checked(pair.server_pid, codec.fixnum(1)) == ActorSystem::SendStatus::Delivered));
+    auto message = pair.server.receive(pair.server_pid, std::chrono::milliseconds(3000));
+    BOOST_REQUIRE(message.has_value());
+    BOOST_TEST(codec.as_fixnum(message->payload).value_or(-1) == 1);
+}
+
+BOOST_AUTO_TEST_CASE(disconnect_node_stops_a_reconnect) {
+    NodePair pair;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(pair.client.node_connect(pair.endpoint, &error, /*reconnect=*/true), error);
+    BOOST_REQUIRE(wait_until([&] { return pair.client.connected_nodes().size() == 1u; }));
+
+    // Closed on purpose: not dialled again.
+    BOOST_TEST(pair.client.disconnect_node("eta@server"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    BOOST_TEST(pair.client.connected_nodes().empty());
+
+    // Lost, then cancelled while it waits to dial again.
+    BOOST_REQUIRE_MESSAGE(pair.client.node_connect(pair.endpoint, &error, /*reconnect=*/true), error);
+    BOOST_REQUIRE(wait_until([&] { return pair.client.connected_nodes().size() == 1u; }));
+    BOOST_TEST(pair.server.disconnect_node("eta@client"));
+    BOOST_REQUIRE(wait_until([&] { return pair.client.connected_nodes().empty(); }));
+    BOOST_TEST(pair.client.disconnect_node("eta@server"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    BOOST_TEST(pair.client.connected_nodes().empty());
+}
+
 // ---------------------------------------------------------------------------
 // Handshake refusals
 // ---------------------------------------------------------------------------

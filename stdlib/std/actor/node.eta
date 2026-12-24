@@ -12,6 +12,8 @@
 ;;;   'insecure #t           allow plain tcp to non-loopback hosts
 ;;;   'allow-version-mismatch #t   accept peers of another runtime release
 ;;;   'max-frame-bytes n     largest frame accepted from a peer
+;;;   'send-queue-bytes n    bytes queued for one peer before sends give 'peer-busy
+;;;   'reconnect #t          node-connect only: dial again, with backoff, when lost
 
 (module std.actor.node
   (export node-name

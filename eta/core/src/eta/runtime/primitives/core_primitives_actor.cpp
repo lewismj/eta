@@ -169,6 +169,8 @@ struct NodeOptions {
     std::optional<std::string> node_name{};
     std::optional<std::string> cookie{};
     actor::NodeTransport::Settings settings{};
+    /// node-connect only.
+    bool reconnect{false};
 };
 
 std::expected<bool, RuntimeError> decode_bool_option(
@@ -204,6 +206,8 @@ std::expected<std::int64_t, RuntimeError> decode_positive_int_option(
  *   'insecure #t                       allow plain tcp to non-loopback hosts
  *   'allow-version-mismatch #t         accept peers of another runtime release
  *   'max-frame-bytes n                 largest frame accepted from a peer
+ *   'send-queue-bytes n                queued bytes to a peer before sends are refused
+ *   'reconnect #t                      node-connect only: dial again when the connection is lost
  */
 std::expected<NodeOptions, RuntimeError> decode_node_options(
     Heap& heap,
@@ -225,23 +229,32 @@ std::expected<NodeOptions, RuntimeError> decode_node_options(
         if (!key.has_value()) return std::unexpected(key.error());
         const LispVal raw_value = args[index + 1u];
 
-        if (*key == "insecure" || *key == "allow-version-mismatch") {
+        if (*key == "insecure" || *key == "allow-version-mismatch" || *key == "reconnect") {
             auto flag = decode_bool_option(raw_value, op_name, *key);
             if (!flag.has_value()) return std::unexpected(flag.error());
             if (*key == "insecure") {
                 options.settings.allow_insecure_remote = *flag;
+            } else if (*key == "reconnect") {
+                if (op_name != "%actor-node-connect") {
+                    return std::unexpected(RuntimeError{VMError{
+                        RuntimeErrorCode::TypeError,
+                        std::string(op_name) + ": 'reconnect is an option of node-connect"}});
+                }
+                options.reconnect = *flag;
             } else {
                 options.settings.allow_version_mismatch = *flag;
             }
             continue;
         }
-        if (*key == "tick-ms" || *key == "max-frame-bytes") {
+        if (*key == "tick-ms" || *key == "max-frame-bytes" || *key == "send-queue-bytes") {
             auto number = decode_positive_int_option(heap, raw_value, op_name, *key);
             if (!number.has_value()) return std::unexpected(number.error());
             if (*key == "tick-ms") {
                 options.settings.tick_interval = std::chrono::milliseconds(*number);
-            } else {
+            } else if (*key == "max-frame-bytes") {
                 options.settings.max_frame_bytes = static_cast<std::size_t>(*number);
+            } else {
+                options.settings.max_send_queue_bytes = static_cast<std::size_t>(*number);
             }
             continue;
         }
@@ -544,6 +557,8 @@ std::expected<LispVal, RuntimeError> encode_send_status(
             return memory::factory::make_symbol(intern_table, "transport-error");
         case actor::ActorSystem::SendStatus::MailboxFull:
             return memory::factory::make_symbol(intern_table, "mailbox-full");
+        case actor::ActorSystem::SendStatus::PeerBusy:
+            return memory::factory::make_symbol(intern_table, "peer-busy");
     }
 
     return std::unexpected(RuntimeError{VMError{
@@ -1818,7 +1833,8 @@ void PrimReg::register_actor_bridge() {
             std::string error_message;
             const bool ok = vm->actor_system()->node_connect(
                 *endpoint,
-                &error_message);
+                &error_message,
+                options->reconnect);
             return ok ? nanbox::True : nanbox::False;
         });
 

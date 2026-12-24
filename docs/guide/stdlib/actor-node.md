@@ -27,7 +27,7 @@ unchanged. Related modules:
 | `(node-connect endpoint . opts)` | Connect to the node listening on `endpoint`; `#t` once the handshake succeeded, else `#f`. |
 | `(node-endpoints)` | Endpoints this node listens on, as peers should dial them. |
 | `(nodes)` | Connected peers: `((node-name node-id endpoint) ...)`. |
-| `(disconnect-node node-name)` | Close the connection to one peer. |
+| `(disconnect-node node-name)` | Close the connection to one peer, after sending what is queued for it, and stop reconnecting to it. |
 | `(monitor-node node-name)` | Receive `nodeup` / `nodedown` for that node; returns a monitor ref. |
 | `(whereis-on node name [timeout-ms])` | The PID registered as `name` on `node`, `#f` if none, or `(error "why")` when the node cannot be asked (default timeout 5000 ms). |
 | `(read-cookie-file path)` | The first line of `path`, trimmed. |
@@ -56,6 +56,8 @@ drops the message; use `whereis-on` first when that matters.
 | `'insecure #t` | Allow plain tcp to or from non-loopback hosts (see Security). |
 | `'allow-version-mismatch #t` | Accept peers of another runtime release. |
 | `'max-frame-bytes n` | Largest frame accepted from a peer, default 256 MiB. |
+| `'send-queue-bytes n` | Bytes of messages queued for one peer before sends to it give `'peer-busy`, default 64 MiB (`ETA_NODE_SEND_QUEUE_BYTES`). Each peer has its own writer thread, so a slow peer never holds up the sender; one that takes longer than four ticks to accept a frame is disconnected. |
+| `'reconnect #t` | `node-connect` only. When the connection is lost later (not by `disconnect-node`), dial the endpoint again: after 100 ms, doubling to 30 s, with jitter, until connected. Each loss gives `nodedown` and each return `nodeup`; monitors and links broken by the loss are not restored, so set them up again on `nodeup`. `disconnect-node` stops it. |
 
 Identity can be set again with the same name and cookie (for a second
 `node-listen`); changing it is refused while peers are connected.
@@ -91,6 +93,13 @@ collide.
   get `nodedown` with reason `'noconnection`.
 - A rejected cookie gives `nodedown` with reason `'bad-cookie`.
 - `demonitor` with flush `#t` removes queued events for that ref.
+- Links work across nodes as they do on one: when either actor exits with
+  a reason other than `'normal`, the other gets `'(EXIT pid reason)` if it
+  traps exits and exits with the same reason if not. `unlink` on either side
+  removes the link on both.
+- A link to a remote actor that is not running breaks at once with reason
+  `'noproc`. When a node is lost, every link to its actors breaks with
+  reason `'noconnection`, on both sides.
 
 ## Security
 
