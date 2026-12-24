@@ -389,6 +389,25 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%stats-t-test-2",         2, false);
     r("%stats-ols",              2, false);
 
+    /// Random numbers (std.random exports them; core_primitives_random.cpp)
+    r("%random-new",             1, true);
+    r("%random-kind",            1, false);
+    r("%random-uniform!",        1, false);
+    r("%random-normal!",         1, true);
+    r("%random-integer!",        2, false);
+    r("%random-uniform-vector!", 2, true);
+    r("%random-normal-vector!",  2, true);
+    r("%random-integer-vector!", 3, false);
+    r("%random-split",           2, false);
+    r("%random-skip!",           2, false);
+    r("%random-state",           1, false);
+    r("%random-from-state",      1, false);
+    r("%random-sobol",           1, true);
+    r("%random-sobol-next!",     1, false);
+    r("%random-sobol-vector!",   2, false);
+    r("%random-brownian-bridge", 2, false);
+    r("%random-secure-bytes",    1, false);
+
     /**
      * register_builtin calls at the END of register_core_primitives in
      * core_primitives.h (immediately before port_primitives runs).
@@ -546,6 +565,8 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("torch/zeros",     1, true);
     r("torch/randn",     1, true);
     r("torch/manual-seed", 1, false);
+    r("torch/fill-uniform!", 2, true);
+    r("torch/fill-normal!",  2, true);
     r("torch/arange",    3, true);
     r("torch/linspace",  3, false);
     r("torch/from-list", 1, true);

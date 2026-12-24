@@ -20,6 +20,8 @@
     zeros
     randn
     manual-seed
+    fill-uniform!
+    fill-normal!
     arange
     linspace
     from-list
@@ -120,6 +122,27 @@
     (define zeros torch/zeros)
     (define randn torch/randn)
     (define manual-seed torch/manual-seed)
+
+    ;;@doc (fill-uniform! t g . flags)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Fills the floating tensor `t` with the draws `random:uniform-vector!`
+    ;; would give from the std.random generator `g`, in element order, and
+    ;; returns `t`. The flag `'antithetic` fills the second half with 1 - u.
+    ;;@example
+    ;; (fill-uniform! (zeros '(4 2)) (random:new 7))
+    (define fill-uniform! torch/fill-uniform!)
+
+    ;;@doc (fill-normal! t g . flags)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Fills the floating tensor `t` with the normals `random:normal-vector!`
+    ;; would give from `g`, so a GPU Monte Carlo uses the same streams as one
+    ;; on vectors. Flags: `'antithetic`, and `'inverse` (the default) or
+    ;; `'ziggurat`.
+    ;;@example
+    ;; (fill-normal! (zeros '(1000)) (random:new 7 'stream 3) 'antithetic)
+    (define fill-normal! torch/fill-normal!)
     (define arange torch/arange)
     (define linspace torch/linspace)
     (define from-list torch/from-list)

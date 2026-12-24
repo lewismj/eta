@@ -49,3 +49,7 @@ changes is a failure. Compare builds on the same machine, idle, on mains
 power.
 
 The stdlib suite's time is reported by `eta_test` itself.
+
+`random-normals.eta` is not a VM benchmark: it reports the normals per second
+std.random gives one at a time and in bulk
+(`etai --path stdlib eta/qa/bench/eta/random-normals.eta`).

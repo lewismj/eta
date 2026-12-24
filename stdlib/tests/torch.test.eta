@@ -2,7 +2,7 @@
 
 ;; eta-lint:disable-file=ETA501
 (module torch.tests
-  (import std.test std.core std.torch std.fact_table)
+  (import std.test std.core std.torch std.fact_table std.random std.collections)
   (begin
 
     ;;@doc (suite)
@@ -205,6 +205,30 @@
             "a requires-grad tensor of an integer dtype is an error"
             (lambda ()
               (let ((p (catch 'runtime.error (tensor '(1 2) 'int64 #t))))
-                (assert-equal 'runtime-error (car p))))))))
+                (assert-equal 'runtime-error (car p)))))
+          (make-test
+            "a tensor fill gives the vector fill of the same generator state"
+            (lambda ()
+              (assert-equal (vector->list (random:normal-vector! (random:new 5 'stream 2) 6))
+                            (to-list (fill-normal! (zeros '(6)) (random:new 5 'stream 2))))
+              (assert-equal (vector->list (random:normal-vector! (random:new 5 'xoshiro) 6 'antithetic 'ziggurat))
+                            (to-list (fill-normal! (zeros '(6)) (random:new 5 'xoshiro) 'antithetic 'ziggurat)))
+              (assert-equal (vector->list (random:uniform-vector! (random:new 8) 4))
+                            (to-list (reshape (fill-uniform! (zeros '(2 2)) (random:new 8)) '(4))))
+              (let ((g (random:new 3)) (h (random:new 3)))
+                (fill-uniform! (zeros '(5)) g)
+                (random:uniform-vector! h 5)
+                (assert-equal (random:uniform! h) (random:uniform! g)))))
+          (make-test
+            "a float32 fill rounds the same draws"
+            (lambda ()
+              (assert-equal (to-list (to-dtype (fill-normal! (zeros '(4)) (random:new 1)) 'float32))
+                            (to-list (fill-normal! (zeros '(4) 'float32) (random:new 1))))))
+          (make-test
+            "a fill needs a floating tensor and a generator"
+            (lambda ()
+              (assert-equal 'runtime-error (car (catch 'runtime.error (fill-normal! (zeros '(2) 'int64) (random:new 1)))))
+              (assert-equal 'runtime-error (car (catch 'runtime.error (fill-uniform! (zeros '(2)) 42))))
+              (assert-equal 'runtime-error (car (catch 'runtime.error (fill-uniform! (zeros '(2)) (random:new 1) 'ziggurat)))))))))
 
     (print-tap (run suite))))

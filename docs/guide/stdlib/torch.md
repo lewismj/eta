@@ -27,6 +27,8 @@ default dtype, `float64` unless `set-default-dtype!` changed it.
 | `(linspace start end n)` | Linearly spaced 1-D tensor. |
 | `(from-list xs [dtype])` | 1-D tensor from a flat list of numbers or booleans (`#t` is 1). |
 | `(manual-seed n)` | Set the global RNG seed. |
+| `(fill-uniform! t g [antithetic])` | Fill a floating tensor with the uniforms `random:uniform-vector!` would draw from the std.random generator `g`. |
+| `(fill-normal! t g [antithetic] [inverse \| ziggurat])` | The same with `random:normal-vector!`'s normals, so a GPU Monte Carlo uses the same streams as one on vectors. |
 | `(tensor? x)` | True when `x` is a tensor. |
 
 ## Dtypes

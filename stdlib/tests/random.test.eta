@@ -1,9 +1,13 @@
 ;;; stdlib/tests/random.test.eta -- Tests for std.random
 ;;;
-;;; The 10,000th state from 1 is Park and Miller's own check value (1988).
+;;; The expected draws of 'philox and 'xoshiro come from an independent
+;;; reference implementation; they must hold on every platform. The 10,000th
+;;; minstd state from 1 is Park and Miller's own check value (1988).
+;;; Known-answer tests of the generators themselves, and a Kolmogorov-Smirnov
+;;; test on a million normals, are in eta/qa/test/src/random_tests.cpp.
 
 (module random.tests
-  (import std.test std.random std.core std.collections)
+  (import std.test std.random std.math std.core std.collections)
   (begin
 
     ;; `n` draws of `draw` from `g`, as a list.
@@ -14,54 +18,76 @@
       (let ((r (catch 'runtime.error (thunk))))
         (and (pair? r) (eq? (car r) 'runtime-error))))
 
-    (define suite
+    ;; A copy of `g` that draws what `g` draws next.
+    (defun copy (g) (random:from-state (random:state g)))
+
+    (defun mean (xs) (/ (foldl + 0.0 xs) (length xs)))
+
+    (defun variance (xs)
+      (let ((m (mean xs)))
+        (/ (foldl + 0.0 (map (lambda (x) (* (- x m) (- x m))) xs)) (- (length xs) 1))))
+
+    ;; Coordinate `k` of each point in a flat list of `dims`-dimensional points.
+    (defun column (xs dims k)
+      (let loop ((xs xs) (i 0) (acc '()))
+        (cond ((null? xs) (reverse acc))
+              ((= (modulo i dims) k) (loop (cdr xs) (+ i 1) (cons (car xs) acc)))
+              (else (loop (cdr xs) (+ i 1) acc)))))
+
+    (define generators
       (make-group
-        "std.random"
+        "generators"
         (list
           (make-test
-            "the minimal standard check: from state 1, the 10,000th state is 1043618065"
-            (lambda ()
-              (let ((g (random:from-state 1)))
-                (draws random:uniform! g 10000)
-                (assert-equal 1043618065 (random:state g)))))
-          (make-test
-            "a seed starts at seed + 1, and its first draw is 16807 times that"
+            "philox is the default, and seed 42 gives the reference draws"
             (lambda ()
               (let ((g (random:new 42)))
-                (assert-equal 43 (random:state g))
-                (assert-equal (/ 722701 2147483647.0) (random:uniform! g))
-                (assert-equal 722701 (random:state g)))))
+                (assert-equal 'philox (random:kind g))
+                (assert-equal '(0.26182093928386385 0.5414750290090266 0.10992956539014787)
+                              (draws random:uniform! g 3)))))
+          (make-test
+            "xoshiro, seed 42, gives the reference draws"
+            (lambda ()
+              (assert-equal '(0.08386297105988227 0.3789802506626686 0.6800434110281394)
+                            (draws random:uniform! (random:new 42 'xoshiro) 3))))
+          (make-test
+            "integers by Lemire's method match the reference"
+            (lambda ()
+              (assert-equal '(1 3 0 0 1 2 5 5 1 2)
+                            (draws (lambda (g) (random:integer! g 6)) (random:new 42) 10))
+              (assert-equal '(83862 378980 680043 924692 991803)
+                            (draws (lambda (g) (random:integer! g 1000000)) (random:new 42 'xoshiro) 5))))
+          (make-test
+            "a normal is norm-inv of one uniform draw"
+            (lambda ()
+              (assert-approx-equal -0.6377416343971021 (random:normal! (random:new 42)) 1e-14)
+              (let ((g (random:new 9)) (h (random:new 9)))
+                (assert-equal (norm-inv (random:uniform! g)) (random:normal! h)))))
+          (make-test
+            "a stream of a seed is its own; stream 0 is the seed itself"
+            (lambda ()
+              (assert-equal 0.0756416560694807 (random:uniform! (random:new 42 'stream 3)))
+              (assert-equal (draws random:uniform! (random:new 42) 5)
+                            (draws random:uniform! (random:new 42 'stream 0) 5))
+              (assert-not-equal (draws random:uniform! (random:new 42 'xoshiro 'stream 1) 5)
+                                (draws random:uniform! (random:new 42 'xoshiro) 5))))
           (make-test
             "the same seed gives the same stream; another seed another"
             (lambda ()
               (assert-equal (draws random:normal! (random:new 7) 20) (draws random:normal! (random:new 7) 20))
               (assert-not-equal (draws random:uniform! (random:new 7) 5) (draws random:uniform! (random:new 8) 5))))
           (make-test
-            "zero and negative seeds give generators too"
-            (lambda ()
-              (assert-equal 1 (random:state (random:new 0)))
-              (let ((s (random:state (random:new -5))))
-                (assert-true (and (>= s 1) (< s 2147483647))))))
-          (make-test
             "uniform draws stay inside (0, 1)"
             (lambda ()
-              (for-each (lambda (u) (assert-true (and (> u 0.0) (< u 1.0)))) (draws random:uniform! (random:new 3) 1000))))
+              (for-each (lambda (u) (assert-true (and (> u 0.0) (< u 1.0))))
+                        (append (draws random:uniform! (random:new 3) 1000)
+                                (draws random:uniform! (random:new 3 'xoshiro) 1000)))))
           (make-test
-            "a saved state carries on where the stream was"
+            "ziggurat normals have mean near 0 and variance near 1"
             (lambda ()
-              (let ((g (random:new 11)))
-                (draws random:uniform! g 5)
-                (let ((h (random:from-state (random:state g))))
-                  (assert-equal (draws random:uniform! g 5) (draws random:uniform! h 5))))))
-          (make-test
-            "normal draws have mean near 0 and variance near 1"
-            (lambda ()
-              (let* ((xs (draws random:normal! (random:new 5) 20000))
-                     (n (length xs))
-                     (m (/ (foldl + 0.0 xs) n))
-                     (v (/ (foldl + 0.0 (map (lambda (x) (* (- x m) (- x m))) xs)) (- n 1))))
-                (assert-approx-equal 0.0 m 0.03)
-                (assert-approx-equal 1.0 v 0.05))))
+              (let ((xs (draws (lambda (g) (random:normal! g 'ziggurat)) (random:new 5) 20000)))
+                (assert-approx-equal 0.0 (mean xs) 0.03)
+                (assert-approx-equal 1.0 (variance xs) 0.05))))
           (make-test
             "integers cover 0 to n - 1 and nothing else"
             (lambda ()
@@ -81,13 +107,251 @@
               (let ((ss (draws random:sign! (random:new 13) 200)))
                 (assert-true (member 1 ss))
                 (assert-true (member -1 ss))
-                (for-each (lambda (s) (assert-true (or (= s 1) (= s -1)))) ss))))
+                (for-each (lambda (s) (assert-true (or (= s 1) (= s -1)))) ss)))))))
+
+    (define minstd
+      (make-group
+        "minstd replays 0.4.7"
+        (list
+          (make-test
+            "from state 1, the 10,000th state is 1043618065"
+            (lambda ()
+              (let ((g (random:from-state 1)))
+                (draws random:uniform! g 10000)
+                (assert-equal '(minstd 1043618065) (random:state g)))))
+          (make-test
+            "a seed starts at seed + 1, and its first draw is 16807 times that"
+            (lambda ()
+              (let ((g (random:new 42 'minstd)))
+                (assert-equal '(minstd 43) (random:state g))
+                (assert-equal (/ 722701 2147483647.0) (random:uniform! g))
+                (assert-equal '(minstd 722701) (random:state g)))))
+          (make-test
+            "zero and negative seeds give generators too"
+            (lambda ()
+              (assert-equal '(minstd 1) (random:state (random:new 0 'minstd)))
+              (let ((s (cadr (random:state (random:new -5 'minstd)))))
+                (assert-true (and (>= s 1) (< s 2147483647))))))
+          (make-test
+            "normals are 0.4.7's Box-Muller and integers its floor(u * n)"
+            (lambda ()
+              (let* ((g (random:new 11 'minstd)) (h (copy g)))
+                (let* ((u1 (random:uniform! h)) (u2 (random:uniform! h)))
+                  (assert-equal (* (sqrt (* -2.0 (log u1))) (cos (* 6.283185307179586 u2)))
+                                (random:normal! g)))
+                (assert-equal (min 5 (exact (floor (* (random:uniform! h) 6)))) (random:integer! g 6)))))
+          (make-test
+            "an integer state saved by 0.4.7 still loads"
+            (lambda ()
+              (assert-equal '(minstd 722701) (random:state (random:from-state 722701))))))))
+
+    (define streams
+      (make-group
+        "states, splits and skips"
+        (list
+          (make-test
+            "a saved state carries on where the stream was, for every kind"
+            (lambda ()
+              (for-each
+                (lambda (kind)
+                  (let ((g (random:new 11 kind)))
+                    (draws random:uniform! g 5)
+                    (let ((h (random:from-state (random:state g))))
+                      (assert-equal (draws random:uniform! g 5) (draws random:uniform! h 5)))))
+                '(philox xoshiro minstd))))
+          (make-test
+            "a state is a plain list of 32-bit integers after the kind"
+            (lambda ()
+              (let ((s (random:state (random:new -3 'xoshiro))))
+                (assert-equal 'xoshiro (car s))
+                (assert-equal 8 (length (cdr s)))
+                (for-each (lambda (w) (assert-true (and (integer? w) (>= w 0) (< w 4294967296)))) (cdr s)))))
+          (make-test
+            "skipping n draws lands where n draws would"
+            (lambda ()
+              (for-each
+                (lambda (kind)
+                  (let* ((g (random:new 21 kind)) (h (copy g)))
+                    (draws random:uniform! g 1001)
+                    (assert-equal (random:uniform! g) (random:uniform! (random:skip! h 1001)))))
+                '(philox xoshiro minstd))))
+          (make-test
+            "split generators differ from one another and are repeatable"
+            (lambda ()
+              (for-each
+                (lambda (kind)
+                  (let ((a (random:split (random:new 4 kind) 3))
+                        (b (random:split (random:new 4 kind) 3)))
+                    (assert-equal 3 (length a))
+                    (assert-equal (map (lambda (g) (random:uniform! g)) a) (map (lambda (g) (random:uniform! g)) b))
+                    (let ((firsts (map (lambda (g) (draws random:uniform! g 3)) a)))
+                      (assert-not-equal (car firsts) (cadr firsts))
+                      (assert-not-equal (cadr firsts) (caddr firsts)))))
+                '(philox xoshiro))))
+          (make-test
+            "a xoshiro split gives the next blocks of the stream, and the parent moves past them"
+            (lambda ()
+              (let* ((g (random:new 6 'xoshiro)) (before (copy g)) (kids (random:split g 2)))
+                (assert-equal (draws random:uniform! before 4) (draws random:uniform! (car kids) 4))
+                (assert-equal (draws random:uniform! (random:new 6 'xoshiro 'stream 1) 4)
+                              (draws random:uniform! (cadr kids) 4))
+                (assert-equal (draws random:uniform! (random:new 6 'xoshiro 'stream 2) 4)
+                              (draws random:uniform! g 4))))))))
+
+    (define bulk
+      (make-group
+        "vectors"
+        (list
+          (make-test
+            "a vector fill gives what single draws give"
+            (lambda ()
+              (for-each
+                (lambda (kind)
+                  (let ((g (random:new 31 kind)) (h (random:new 31 kind)))
+                    (assert-equal (draws random:uniform! h 50) (vector->list (random:uniform-vector! g 50)))
+                    (assert-equal (draws random:normal! h 50) (vector->list (random:normal-vector! g 50)))
+                    (assert-equal (draws (lambda (x) (random:integer! x 7)) h 50)
+                                  (vector->list (random:integer-vector! g 50 7)))))
+                '(philox xoshiro minstd))
+              (let ((g (random:new 32)) (h (random:new 32)))
+                (assert-equal (draws (lambda (x) (random:normal! x 'ziggurat)) h 50)
+                              (vector->list (random:normal-vector! g 50 'ziggurat))))))
+          (make-test
+            "a vector target is filled in place and returned"
+            (lambda ()
+              (let* ((v (make-vector 4 'x)) (r (random:uniform-vector! (random:new 1) v)))
+                (assert-true (eq? v r))
+                (assert-equal (vector->list (random:uniform-vector! (random:new 1) 4)) (vector->list v)))))
+          (make-test
+            "antithetic fills reflect the first half"
+            (lambda ()
+              (let ((u (vector->list (random:uniform-vector! (random:new 2) 6 'antithetic)))
+                    (z (vector->list (random:normal-vector! (random:new 2) 6 'antithetic))))
+                (assert-equal (map (lambda (x) (- 1.0 x)) (take 3 u)) (list-tail u 3))
+                (assert-equal (map (lambda (x) (- 0 x)) (take 3 z)) (list-tail z 3))
+                (assert-equal (take 3 z) (vector->list (random:normal-vector! (random:new 2) 3))))))
+          (make-test
+            "inverse-CDF normals have mean near 0 and variance near 1"
+            (lambda ()
+              (let ((xs (vector->list (random:normal-vector! (random:new 5) 20000))))
+                (assert-approx-equal 0.0 (mean xs) 0.03)
+                (assert-approx-equal 1.0 (variance xs) 0.05)))))))
+
+    (define sobol
+      (make-group
+        "Sobol"
+        (list
+          (make-test
+            "the first points in two dimensions are the Joe-Kuo ones"
+            (lambda ()
+              (let ((s (random:sobol 2)))
+                (assert-equal 'sobol (random:kind s))
+                (assert-equal '((0.5 0.5) (0.75 0.25) (0.25 0.75) (0.375 0.375) (0.875 0.875))
+                              (draws (lambda (s) (vector->list (random:sobol-next! s))) s 5)))))
+          (make-test
+            "'include-zero starts at the origin"
+            (lambda ()
+              (let ((s (random:sobol 3 'include-zero)))
+                (assert-equal '(0.0 0.0 0.0) (vector->list (random:sobol-next! s)))
+                (assert-equal '(0.5 0.5 0.5) (vector->list (random:sobol-next! s))))))
+          (make-test
+            "sobol-vector! gives the next points one after another"
+            (lambda ()
+              (let ((s (random:sobol 5)) (s2 (random:sobol 5)))
+                (assert-equal (apply append (draws (lambda (s) (vector->list (random:sobol-next! s))) s 7))
+                              (vector->list (random:sobol-vector! s2 7))))))
+          (make-test
+            "scrambled points lie in (0, 1), differ by seed, and repeat by seed"
+            (lambda ()
+              (for-each
+                (lambda (how)
+                  (let ((a (vector->list (random:sobol-vector! (random:sobol 4 how 1) 256)))
+                        (b (vector->list (random:sobol-vector! (random:sobol 4 how 1) 256)))
+                        (c (vector->list (random:sobol-vector! (random:sobol 4 how 2) 256))))
+                    (assert-equal a b)
+                    (assert-not-equal a c)
+                    (for-each (lambda (x) (assert-true (and (> x 0.0) (< x 1.0)))) a)
+                    (assert-approx-equal 0.5 (mean (column a 4 0)) 0.01)))
+                '(shift owen))))
+          (make-test
+            "a Sobol state carries on"
+            (lambda ()
+              (let ((s (random:sobol 3 'owen 9)))
+                (random:sobol-vector! s 10)
+                (let ((s2 (random:from-state (random:state s))))
+                  (assert-equal (vector->list (random:sobol-next! s)) (vector->list (random:sobol-next! s2)))))))
+          (make-test
+            "a Sobol sequence is not a generator of draws"
+            (lambda ()
+              (assert-true (failed? (lambda () (random:uniform! (random:sobol 2)))))
+              (assert-true (failed? (lambda () (random:sobol-next! (random:new 1)))))
+              (assert-true (failed? (lambda () (random:sobol 0))))
+              (assert-true (failed? (lambda () (random:sobol 3668)))))))))
+
+    (define paths
+      (make-group
+        "Brownian bridge"
+        (list
+          (make-test
+            "the increments add up to sqrt(T) times the first normal"
+            (lambda ()
+              (let ((dw (random:brownian-bridge '(0.1 0.4 0.5 1.5 2.0) '(0.3 -1.2 0.8 0.05 -0.4))))
+                (assert-equal 5 (vector-length dw))
+                (assert-approx-equal (* (sqrt 2.0) 0.3) (foldl + 0.0 (vector->list dw)) 1e-12))))
+          (make-test
+            "one time gives one increment"
+            (lambda ()
+              (assert-approx-equal (* 2.0 -0.7) (vector-ref (random:brownian-bridge (vector 4.0) (vector -0.7)) 0) 1e-15)))
+          (make-test
+            "each increment has the variance of its interval"
+            (lambda ()
+              (let ((g (random:new 17)) (times (vector 0.25 0.5 0.75 1.0)))
+                (let loop ((k 0) (acc '()))
+                  (if (< k 4000)
+                      (loop (+ k 1) (cons (random:brownian-bridge times (random:normal-vector! g 4)) acc))
+                      (let ((d (map (lambda (dw) (vector-ref dw 1)) acc)))
+                        (assert-approx-equal 0.0 (mean d) 0.03)
+                        (assert-approx-equal 0.25 (variance d) 0.025)))))))
+          (make-test
+            "times must increase and match the normals"
+            (lambda ()
+              (assert-true (failed? (lambda () (random:brownian-bridge '(1.0 0.5) '(0.1 0.2)))))
+              (assert-true (failed? (lambda () (random:brownian-bridge '(0.0 1.0) '(0.1 0.2)))))
+              (assert-true (failed? (lambda () (random:brownian-bridge '(1.0 2.0) '(0.1))))))))))
+
+    (define secure
+      (make-group
+        "secure bytes"
+        (list
+          (make-test
+            "n bytes from 0 to 255, different each time"
+            (lambda ()
+              (let ((a (random:secure-bytes 32)) (b (random:secure-bytes 32)))
+                (assert-equal 32 (length a))
+                (for-each (lambda (x) (assert-true (and (integer? x) (>= x 0) (< x 256)))) a)
+                (assert-not-equal a b)
+                (assert-equal '() (random:secure-bytes 0))))))))
+
+    (define errors
+      (make-group
+        "errors"
+        (list
           (make-test
             "bad arguments are errors"
             (lambda ()
               (assert-true (failed? (lambda () (random:new 1.5))))
+              (assert-true (failed? (lambda () (random:new 1 'mersenne))))
+              (assert-true (failed? (lambda () (random:new 1 'stream))))
+              (assert-true (failed? (lambda () (random:new 1 'minstd 'stream 2))))
               (assert-true (failed? (lambda () (random:from-state 0))))
               (assert-true (failed? (lambda () (random:from-state 2147483647))))
-              (assert-true (failed? (lambda () (random:integer! (random:new 1) 0)))))))))
+              (assert-true (failed? (lambda () (random:from-state '(philox 1 2)))))
+              (assert-true (failed? (lambda () (random:integer! (random:new 1) 0))))
+              (assert-true (failed? (lambda () (random:uniform! (vector 1 2)))))
+              (assert-true (failed? (lambda () (random:normal-vector! (random:new 1) 3 'antithetic))))
+              (assert-true (failed? (lambda () (random:normal! (random:new 1 'minstd) 'ziggurat))))
+              (assert-true (failed? (lambda () (random:split (random:new 1 'minstd) 2))))
+              (assert-false (random:generator? (vector 1 2)))
+              (assert-true (random:generator? (random:sobol 1))))))))
 
-    (print-tap (run suite))))
+    (print-tap (run (make-group "std.random" (list generators minstd streams bulk sobol paths secure errors))))))

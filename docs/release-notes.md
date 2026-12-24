@@ -93,9 +93,28 @@
   functions `gamma-p`, `gamma-q` and `beta-inc`. They use Boost.Math, so
   building Eta from source now needs Boost.Math (the vcpkg port
   `boost-math`) as well.
+- `std.random` is native, with three generators: `'philox` (Philox4x32-10,
+  the new default), `'xoshiro` (xoshiro256**) and `'minstd` (the old one).
+  `(random:new seed 'stream k)` gives stream `k` of a seed, so each job or
+  actor has its own numbers whichever worker runs it; `random:split` and
+  `random:skip!` give non-overlapping generators and skip ahead. Bulk fills,
+  `random:uniform-vector!`, `random:normal-vector!` and
+  `random:integer-vector!`, take one native call, with `'antithetic`.
+  Normals are by inverse CDF (`norm-inv`), or `'ziggurat`. Integers are
+  exactly unbiased. Also Sobol sequences (`random:sobol`, Joe-Kuo direction
+  numbers, up to 3667 dimensions, with digital shift or Owen scrambling),
+  `random:brownian-bridge`, and `random:secure-bytes` from the operating
+  system. `fill-uniform!` and `fill-normal!` in `std.torch` write the same
+  draws into a tensor. Building from source needs Boost.Random
+  (`boost-random`), which `boost-math` already brings.
 
 ### Changed
 
+- `random:new` makes a Philox generator, so a seed gives other numbers than
+  in 0.4.7. `(random:new seed 'minstd)` gives the old stream exactly, normals
+  and integers included. `random:state` now gives a list such as
+  `(philox 1834 ...)`; `random:from-state` still takes a 0.4.7 state (an
+  integer).
 - `std.torch`: an error inside libtorch, such as a shape mismatch in `t+` or
   `matmul`, is now a runtime error naming the primitive
   (`torch/add: The size of tensor a ...`); before, most primitives let the

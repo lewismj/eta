@@ -809,6 +809,26 @@ BOOST_AUTO_TEST_CASE(core_stats_windows_match_seeded_slots) {
         "%stats-ols"
     }};
 
+    constexpr std::array<std::string_view, 17> random_window = {{
+        "%random-new",
+        "%random-kind",
+        "%random-uniform!",
+        "%random-normal!",
+        "%random-integer!",
+        "%random-uniform-vector!",
+        "%random-normal-vector!",
+        "%random-integer-vector!",
+        "%random-split",
+        "%random-skip!",
+        "%random-state",
+        "%random-from-state",
+        "%random-sobol",
+        "%random-sobol-next!",
+        "%random-sobol-vector!",
+        "%random-brownian-bridge",
+        "%random-secure-bytes"
+    }};
+
     BuiltinEnvironment seeded_env;
     register_builtin_specs(seeded_env);
 
@@ -847,6 +867,24 @@ BOOST_AUTO_TEST_CASE(core_stats_windows_match_seeded_slots) {
         const auto& seeded_spec = seeded_env.specs()[slot];
         BOOST_TEST_CONTEXT("slot " << slot << " name=" << stats_window[i]) {
             BOOST_TEST(runtime_spec.name == stats_window[i]);
+            BOOST_TEST(runtime_spec.name == seeded_spec.name);
+            BOOST_TEST(runtime_spec.arity == seeded_spec.arity);
+            BOOST_TEST(runtime_spec.has_rest == seeded_spec.has_rest);
+            BOOST_TEST(static_cast<bool>(runtime_spec.func));
+        }
+    }
+
+    /// The random builtins follow the statistics ones.
+    const auto random_start = seeded_env.lookup(std::string(random_window.front()));
+    BOOST_REQUIRE(random_start.has_value());
+    BOOST_TEST(*random_start == *stats_start + stats_window.size());
+    BOOST_REQUIRE(core_env.size() >= *random_start + random_window.size());
+    for (std::size_t i = 0; i < random_window.size(); ++i) {
+        const auto slot = *random_start + i;
+        const auto& runtime_spec = core_env.specs()[slot];
+        const auto& seeded_spec = seeded_env.specs()[slot];
+        BOOST_TEST_CONTEXT("slot " << slot << " name=" << random_window[i]) {
+            BOOST_TEST(runtime_spec.name == random_window[i]);
             BOOST_TEST(runtime_spec.name == seeded_spec.name);
             BOOST_TEST(runtime_spec.arity == seeded_spec.arity);
             BOOST_TEST(runtime_spec.has_rest == seeded_spec.has_rest);

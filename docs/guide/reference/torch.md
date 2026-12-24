@@ -335,6 +335,8 @@ Tensors and modules can be moved between CPU and GPU:
 | `zeros` | `(shape [dtype])` | Tensor filled with 0 |
 | `randn` | `(shape [dtype])` | Tensor from normal distribution (floating dtype) |
 | `manual-seed` | `(seed)` | Set torch RNG seed for reproducible sampling |
+| `fill-uniform!` | `(t g [antithetic])` | Fill floating `t` with the uniforms `random:uniform-vector!` would draw from the std.random generator `g`; returns `t` |
+| `fill-normal!` | `(t g [antithetic] [inverse \| ziggurat])` | The same with normals: the streams of a vector Monte Carlo, on the tensor's device |
 | `arange` | `(start end step [dtype])` | Range tensor |
 | `linspace` | `(start end n)` | Evenly spaced points |
 | `fact-table->tensor` | `(ft col-idxs)` | Convert live fact-table rows and selected columns to a tensor of the default dtype |

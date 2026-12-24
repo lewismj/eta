@@ -64,7 +64,7 @@ Done 2026-12-24, all tests pass. Beyond the plan: `default-dtype` (the getter), 
 
 ## 2. Special functions in std.math, with tape ops
 
-Written 2026-12-24, awaiting build and tests. The seven tape-aware functions are builtins; the others are `%math-*` builtins that `std.math` exports under their names, with no derivative rule (a value on a tape is an error). `norm-pdf`, `sinh` and `cosh` are written in Eta over the builtins, so they differentiate. Boost.Math is used only in `special_functions.cpp`, so the SDK headers (which include the tape) do not need it; CI and release builds install `boost-math`. Not done: derivative rules for `norm-inv`, `erf-inv`, `gamma-fn` and `digamma` (each would be one more tape op); `cookbook/numerics/european.eta` still uses its own Abramowitz–Stegun `norm-cdf`, to change with the cookbook work in step 15.
+Done 2026-12-24, all tests pass. The seven tape-aware functions are builtins; the others are `%math-*` builtins that `std.math` exports under their names, with no derivative rule (a value on a tape is an error). `norm-pdf`, `sinh` and `cosh` are written in Eta over the builtins, so they differentiate. Boost.Math is used only in `special_functions.cpp`, so the SDK headers (which include the tape) do not need it; CI and release builds install `boost-math`. Not done: derivative rules for `norm-inv`, `erf-inv`, `gamma-fn` and `digamma` (each would be one more tape op); `cookbook/numerics/european.eta` still uses its own Abramowitz–Stegun `norm-cdf`, to change with the cookbook work in step 15.
 
 - Add `erf`, `erfc`, `erf-inv`, `norm-cdf`, `norm-pdf`, `norm-inv`, `log1p`, `expm1`, `tanh`, `sinh`, `cosh`, `lgamma`, `gamma-fn`, `digamma`, `beta-fn`, and the regularised incomplete gamma and beta functions.
 - `gamma-fn` and `beta-fn` rather than `gamma` and `beta`, so the distribution names stay free and common user names are not taken.
@@ -73,6 +73,24 @@ Written 2026-12-24, awaiting build and tests. The seven tape-aware functions are
 - Test: `grad` of a Black–Scholes price gives delta and vega that match the closed forms.
 
 ## 3. A proper std.random
+
+Written 2026-12-24, awaiting build and tests. As planned, with these choices:
+
+- A generator is a bytevector: a header (magic and kind), then the state. It is plain data, so the torch sidecar (its own copy of eta_core) fills tensors from it; `random_engines.h/.cpp` hold the generators, `core_primitives_random.cpp` the 17 `%random-*` builtins, which `std.random` exports under their names.
+- xoshiro256** is our own 30 lines, because its state lives in the generator's bytes; `random_tests.cpp` checks it draw for draw against Boost's `xoshiro256mm`, jumps included. Philox is ours, checked against the Random123 vectors.
+- Uniforms are odd multiples of 2^-53 (52 random bits, centred): 53 bits cannot avoid both 0 and 1 without rejection.
+- Sobol uses Boost's Joe–Kuo table, which stops at 3667 dimensions (the full new-joe-kuo-6.21201 would be a 1.7 MB header). Direction numbers come from Boost's public engine; points are `x / 2^32`, scrambled ones `(x + 1/2) / 2^32`. Owen scrambling is Burley's hash-based one.
+- Boolean options are bare symbols (`'antithetic`, `'ziggurat`, `'include-zero`); valued ones are pairs (`'stream k`, `'shift seed`, `'owen seed`).
+- `minstd` replays 0.4.7 in every draw (Box-Muller normals, `floor(u n)` integers), cannot split and refuses `'ziggurat`. `random:from-state` still takes a 0.4.7 integer state.
+- A tensor fill draws on the CPU and copies to the tensor's device. Drawing on the GPU itself (Philox is made for it) belongs with step 13.
+- Rates (`eta/qa/bench/eta/random-normals.eta`, 2 million normals, release build, 2026-12-24), normals per second, loop / vector / ratio:
+  - philox inverse: 2.23 M / 19.6 M / 8.8x
+  - philox ziggurat: 2.13 M / 43.5 M / 20x
+  - xoshiro inverse: 2.46 M / 30.3 M / 12x
+  - xoshiro ziggurat: 2.56 M / 83.3 M / 33x
+
+  The loop is bound by the VM (about 450 ns a call, whatever the generator), so the 20x target is met only with `'ziggurat`. Inverse-CDF fills are bound by Boost's `erfc_inv` (about 40 ns a normal). A faster inverse (Wichura's AS241, about 1e-16) would have to replace `norm-inv` itself, because `random:normal!` is defined as `norm-inv` of a uniform.
+- Still to do by hand: PractRand on Philox and xoshiro.
 
 - **Native generators** in the core (C++ primitives), held as opaque generator objects:
   - `'philox`, the default: Philox4x32-10, counter-based. A generator is a key (from the seed) plus a counter, so it can skip ahead to any position in O(1) and give any number of independent streams.

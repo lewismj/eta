@@ -46,6 +46,7 @@ struct PrimReg {
     void register_clp_prop_queue_size_bridge();
     void register_aad();
     void register_stats();
+    void register_random();
 
     static bool has_tape_ref(Args args);
     static uint32_t allocate_tape_id();

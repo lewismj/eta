@@ -71,7 +71,7 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 - [std.torch](stdlib/torch.md) - libtorch tensors, NN, optimizers.
 - [std.ml.tree](stdlib/ml/tree.md) - Regression CART.
 - [std.ml.forest](stdlib/ml/forest.md) - Bagged regression forests.
-- [std.random](stdlib/random.md) - Repeatable random numbers from a seed: uniform, normal, integers, saved states.
+- [std.random](stdlib/random.md) - Random numbers that replay from a seed (Philox, xoshiro), streams for actors, bulk fills, Sobol points, Brownian bridges, secure bytes.
 - [std.linalg](stdlib/linalg.md) - Dense linear algebra.
 
 ### Systems and I/O

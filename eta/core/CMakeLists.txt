@@ -38,6 +38,10 @@ endif()
 # inherit the include paths automatically.
 target_link_libraries(${PROJECT_NAME} PUBLIC Eigen3::Eigen)
 target_link_libraries(${PROJECT_NAME} PRIVATE csv::parser)
+# random:secure-bytes reads the system generator: BCryptGenRandom on Windows.
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE bcrypt)
+endif()
 
 # eta_core compiles sources that include <nng/...>, but linking nng at this
 # layer introduces a cross-target dependency cycle (tests depend on etac ->
@@ -94,6 +98,8 @@ target_sources(${PROJECT_NAME}
         src/eta/runtime/primitives/core_primitives_clp.cpp
         src/eta/runtime/primitives/core_primitives_aad.cpp
         src/eta/runtime/primitives/core_primitives_stats.cpp
+        src/eta/runtime/primitives/core_primitives_random.cpp
+        src/eta/runtime/random_engines.cpp
         src/eta/runtime/primitives/core_primitives_actor.cpp
         src/eta/docs/stdlib_docs.cpp
         src/eta/runtime/process_primitives.cpp

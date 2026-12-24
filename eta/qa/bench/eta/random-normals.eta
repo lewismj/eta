@@ -1,0 +1,36 @@
+;;; random-normals.eta: normals per second from std.random, one at a time
+;;; (random:normal! in a loop) and in bulk (random:normal-vector!).
+;;;
+;;;   etai --path stdlib eta/qa/bench/eta/random-normals.eta
+;;;
+;;; The plan (docs/plan/numerics_torch_plan.md, step 3) asks the bulk fill to
+;;; be at least 20 times faster; record the numbers there.
+(module bench.random-normals
+  (import std.random std.time)
+  (begin
+    (define n 2000000)
+
+    (defun loop-normals (g method)
+      (let loop ((i 0) (acc 0.0))
+        (if (< i n) (loop (+ i 1) (+ acc (random:normal! g method))) acc)))
+
+    (defun rate (label thunk)
+      (let* ((start (time:monotonic-ms)) (result (thunk)) (ms (max 1 (- (time:monotonic-ms) start))))
+        (display label)
+        (display ": ")
+        (display (exact (round (/ (* n 1000.0) ms))))
+        (display " normals/s (")
+        (display ms)
+        (display " ms)")
+        (newline)))
+
+    (for-each
+      (lambda (kind)
+        (for-each
+          (lambda (method)
+            (rate (string-append (symbol->string kind) " " (symbol->string method) " loop")
+                  (lambda () (loop-normals (random:new 1 kind) method)))
+            (rate (string-append (symbol->string kind) " " (symbol->string method) " vector")
+                  (lambda () (random:normal-vector! (random:new 1 kind) n method))))
+          '(inverse ziggurat)))
+      '(philox xoshiro))))

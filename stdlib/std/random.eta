@@ -1,95 +1,232 @@
-;;; std/random.eta  Repeatable random numbers.
+;;; std/random.eta  Repeatable random numbers, quasi-random points, secure bytes.
 ;;;
-;;;   (random:new seed)          a generator; the same seed, the same stream
-;;;   (random:uniform! g)        uniform on (0, 1), never 0 or 1
-;;;   (random:normal! g)         standard normal (Box-Muller)
-;;;   (random:integer! g n)      a whole number from 0 to n - 1
-;;;   (random:sign! g)           +1 or -1
-;;;   (random:state g)           where the stream is, to save
-;;;   (random:from-state s)      a generator that carries on from a saved state
+;;; For simulations, which must replay: the same seed gives the same stream on
+;;; every machine.
+;;;   (random:new seed [kind] ['stream k])   a generator
+;;;   (random:uniform! g)                    uniform on (0, 1), never 0 or 1
+;;;   (random:normal! g [method])            standard normal
+;;;   (random:integer! g n)                  a whole number from 0 to n - 1
+;;;   (random:sign! g)                       +1 or -1
+;;;   (random:uniform-vector! g n-or-v ...)  many at once, in one native call
+;;;   (random:normal-vector! g n-or-v ...)
+;;;   (random:integer-vector! g n-or-v n)
+;;;   (random:split g n) (random:skip! g n)  independent streams, skipping ahead
+;;;   (random:state g) (random:from-state s) save and carry on
+;;;   (random:sobol dims ...)                Sobol points, for quasi-Monte Carlo
+;;;   (random:sobol-next! s) (random:sobol-vector! s n-or-v)
+;;;   (random:brownian-bridge times normals) Brownian increments, coarse first
 ;;;
-;;; The generator is Park and Miller's "minimal standard": each state is
-;;; 16807 times the last, modulo 2^31 - 1. The products stay below 2^46, so
-;;; the arithmetic is exact and a seed gives the same stream on every
-;;; machine. It is for simulations that must replay, not for secrets.
+;;; For secrets (ids, keys, tokens), never a seeded generator:
+;;;   (random:secure-bytes n)                bytes from the operating system
+;;;
+;;; Generators (kinds):
+;;;   'philox   the default: Philox4x32-10, counter-based. Any stream, any
+;;;             position, in O(1); split and skip are cheap.
+;;;   'xoshiro  xoshiro256**: the fastest for one long stream. Streams are
+;;;             2^128 draws apart; reaching stream k takes k jumps.
+;;;   'minstd   the generator of Eta 0.4.7 and before (Park and Miller's
+;;;             minimal standard), so old seeds replay exactly, normals and
+;;;             integers included. Its period is only 2^31 - 2.
+;;;
+;;; A generator is plain data (a bytevector): each draw changes it in place,
+;;; hence the `!`. Give each actor or worker its own, made from the job
+;;; (`(random:new seed 'stream job-id)`), so results do not depend on which
+;;; worker ran what.
 
 (module std.random
   (export random:new
+    random:kind
+    random:generator?
     random:uniform!
     random:normal!
     random:integer!
     random:sign!
+    random:uniform-vector!
+    random:normal-vector!
+    random:integer-vector!
+    random:split
+    random:skip!
     random:state
-    random:from-state)
+    random:from-state
+    random:sobol
+    random:sobol-next!
+    random:sobol-vector!
+    random:brownian-bridge
+    random:secure-bytes)
   (begin
 
-    (define %modulus 2147483647)
-    (define %multiplier 16807)
-
-    ;;@doc (random:new seed)
+    ;;@doc (random:new seed . options)
     ;;@category Random
     ;;@module std.random
-    ;; A generator started from the integer `seed`. The same seed gives the
-    ;; same stream; any integer will do, including 0 and negative ones.
+    ;; A generator started from the integer `seed`; any integer will do,
+    ;; including 0 and negative ones. Options: a kind, `'philox` (the default),
+    ;; `'xoshiro` or `'minstd`, and `'stream k` for stream `k` of the seed.
+    ;; Streams of one seed never overlap, so `(random:new seed 'stream job)`
+    ;; gives each job its own numbers whichever worker or node runs it.
     ;;@example
     ;; (define g (random:new 42))
-    (defun random:new (seed)
-      (unless (integer? seed) (error "random:new: the seed must be an integer" seed))
-      (vector (+ 1 (modulo (exact seed) (- %modulus 1)))))
+    ;; (define h (random:new 42 'stream 7))
+    ;; (define old (random:new 42 'minstd))   ; the 0.4.7 stream of seed 42
+    (define random:new %random-new)
 
-    ;;@doc (random:from-state s)
+    ;;@doc (random:kind x)
     ;;@category Random
     ;;@module std.random
-    ;; A generator that carries on from `s`, a value `random:state` gave:
-    ;; it draws what the saved generator would have drawn next.
-    ;;@example
-    ;; (random:from-state (random:state g))
-    (defun random:from-state (s)
-      (unless (and (integer? s) (>= s 1) (< s %modulus))
-        (error "random:from-state: not a state random:state gives" s))
-      (vector (exact s)))
+    ;; The kind of the generator or Sobol sequence `x` (`'philox`, `'xoshiro`,
+    ;; `'minstd` or `'sobol`), or `#f` when `x` is neither.
+    (define random:kind %random-kind)
 
-    ;;@doc (random:state g)
+    ;;@doc (random:generator? x)
     ;;@category Random
     ;;@module std.random
-    ;; Where the stream of `g` is, as an integer from 1 to 2^31 - 2, to save
-    ;; and give to `random:from-state` later.
-    (defun random:state (g) (vector-ref g 0))
+    ;; True when `x` is a generator or a Sobol sequence.
+    (defun random:generator? (x) (if (%random-kind x) #t #f))
 
     ;;@doc (random:uniform! g)
     ;;@category Random
     ;;@module std.random
-    ;; The next number from `g`, uniform on (0, 1): never 0 or 1.
+    ;; The next number from `g`, uniform on (0, 1): never 0 or 1. It takes one
+    ;; draw: an odd multiple of 2^-53 from 64 random bits.
     ;;@example
     ;; (random:uniform! (random:new 1))
-    (defun random:uniform! (g)
-      (let ((v (modulo (* %multiplier (vector-ref g 0)) %modulus)))
-        (vector-set! g 0 v)
-        (/ v 2147483647.0)))
+    (define random:uniform! %random-uniform!)
 
-    ;;@doc (random:normal! g)
+    ;;@doc (random:normal! g . method)
     ;;@category Random
     ;;@module std.random
-    ;; A standard normal number from `g`, by Box-Muller from two uniform
-    ;; draws (each call takes two).
-    (defun random:normal! (g)
-      (let* ((u1 (random:uniform! g)) (u2 (random:uniform! g)))
-        (* (sqrt (* -2.0 (log u1))) (cos (* 6.283185307179586 u2)))))
+    ;; A standard normal number from `g`. By default it is `norm-inv` of one
+    ;; uniform draw (the inverse CDF), which keeps antithetic and Sobol
+    ;; constructions exact; `'ziggurat` is faster and takes a varying number
+    ;; of draws. A `'minstd` generator uses 0.4.7's Box-Muller (two draws).
+    ;;@example
+    ;; (random:normal! g)
+    ;; (random:normal! g 'ziggurat)
+    (define random:normal! %random-normal!)
 
     ;;@doc (random:integer! g n)
     ;;@category Random
     ;;@module std.random
-    ;; A whole number from 0 to `n` - 1, each equally likely, for a positive
-    ;; integer `n` up to 2^31 - 1.
+    ;; A whole number from 0 to `n` - 1, each exactly equally likely
+    ;; (Lemire's method).
     ;;@example
     ;; (random:integer! g 6)   ; a die, from 0
-    (defun random:integer! (g n)
-      (unless (and (integer? n) (> n 0) (<= n %modulus))
-        (error "random:integer!: n must be a positive integer up to 2^31 - 1" n))
-      (min (- n 1) (exact (floor (* (random:uniform! g) n)))))
+    (define random:integer! %random-integer!)
 
     ;;@doc (random:sign! g)
     ;;@category Random
     ;;@module std.random
     ;; +1 or -1, each equally likely.
-    (defun random:sign! (g) (if (< (random:uniform! g) 0.5) -1 1))))
+    (defun random:sign! (g) (if (< (random:uniform! g) 0.5) -1 1))
+
+    ;;@doc (random:uniform-vector! g target . flags)
+    ;;@category Random
+    ;;@module std.random
+    ;; Uniform draws in one native call: a new vector when `target` is a
+    ;; length, or `target` itself, filled, when it is a vector. The numbers are
+    ;; those `random:uniform!` would give in turn. The flag `'antithetic` draws
+    ;; the first half and fills the second with 1 - u.
+    ;;@example
+    ;; (random:uniform-vector! g 1000)
+    (define random:uniform-vector! %random-uniform-vector!)
+
+    ;;@doc (random:normal-vector! g target . flags)
+    ;;@category Random
+    ;;@module std.random
+    ;; Normal draws in one native call, as `random:uniform-vector!`. Flags:
+    ;; `'antithetic` (the second half is the first negated), and `'inverse`
+    ;; (the default) or `'ziggurat`.
+    ;;@example
+    ;; (random:normal-vector! g 10000 'antithetic)
+    (define random:normal-vector! %random-normal-vector!)
+
+    ;;@doc (random:integer-vector! g target n)
+    ;;@category Random
+    ;;@module std.random
+    ;; Whole numbers from 0 to `n` - 1 in one native call, as
+    ;; `random:uniform-vector!`.
+    (define random:integer-vector! %random-integer-vector!)
+
+    ;;@doc (random:split g n)
+    ;;@category Random
+    ;;@module std.random
+    ;; A list of `n` new generators that overlap neither one another nor what
+    ;; `g` draws next. A `'philox` generator draws their keys; a `'xoshiro`
+    ;; one gives successive blocks of 2^128 draws. Not for `'minstd`.
+    ;;@example
+    ;; (define workers (random:split (random:new 42) 8))
+    (define random:split %random-split)
+
+    ;;@doc (random:skip! g n)
+    ;;@category Random
+    ;;@module std.random
+    ;; Moves `g` ahead `n` draws and returns it: at once for `'philox` and
+    ;; `'minstd`, one draw at a time for `'xoshiro`.
+    (define random:skip! %random-skip!)
+
+    ;;@doc (random:state g)
+    ;;@category Random
+    ;;@module std.random
+    ;; Where `g` is, as a plain list (its kind, then 32-bit integers), to save
+    ;; to a file or send to another actor and give to `random:from-state`.
+    ;; Sobol sequences have states too.
+    (define random:state %random-state)
+
+    ;;@doc (random:from-state s)
+    ;;@category Random
+    ;;@module std.random
+    ;; A generator that carries on from `s`, a value `random:state` gave: it
+    ;; draws what the saved generator would have drawn next. An integer is
+    ;; taken as a state saved by Eta 0.4.7 (a `'minstd` generator).
+    ;;@example
+    ;; (random:from-state (random:state g))
+    (define random:from-state %random-from-state)
+
+    ;;@doc (random:sobol dims . options)
+    ;;@category Random
+    ;;@module std.random
+    ;; A Sobol sequence in `dims` dimensions (up to 3667), with the Joe-Kuo
+    ;; direction numbers. It starts at point 1; `'include-zero` starts at the
+    ;; origin instead. `'shift seed` applies a random digital shift and
+    ;; `'owen seed` Owen scrambling (hash-based), so that several seeds give
+    ;; independent randomised sequences, for an error estimate.
+    ;;@example
+    ;; (define s (random:sobol 2))
+    ;; (random:sobol-next! s)   ; => #(0.5 0.5)
+    ;; (define r (random:sobol 64 'owen 7))
+    (define random:sobol %random-sobol)
+
+    ;;@doc (random:sobol-next! s)
+    ;;@category Random
+    ;;@module std.random
+    ;; The next point of the Sobol sequence `s`, a vector of `dims` numbers.
+    (define random:sobol-next! %random-sobol-next!)
+
+    ;;@doc (random:sobol-vector! s target)
+    ;;@category Random
+    ;;@module std.random
+    ;; The next points of `s` in one native call, one after another: a new
+    ;; vector of `n` points (n x dims numbers) when `target` is `n`, or
+    ;; `target` filled, when it is a vector whose length is a multiple of dims.
+    (define random:sobol-vector! %random-sobol-vector!)
+
+    ;;@doc (random:brownian-bridge times normals)
+    ;;@category Random
+    ;;@module std.random
+    ;; Brownian increments W(t_i) - W(t_i-1) over the increasing positive
+    ;; `times` (t_0 = 0), from as many independent `normals`, built by a
+    ;; Brownian bridge: the first normal sets W at the last time, the next the
+    ;; midpoint, and so on by bisection. With Sobol normals this puts the best
+    ;; dimensions on the largest scales of the path.
+    ;;@example
+    ;; (random:brownian-bridge (vector 0.25 0.5 0.75 1.0) (random:normal-vector! g 4))
+    (define random:brownian-bridge %random-brownian-bridge)
+
+    ;;@doc (random:secure-bytes n)
+    ;;@category Random
+    ;;@module std.random
+    ;; `n` bytes (integers from 0 to 255) from the operating system's secure
+    ;; generator, for ids, keys and tokens. They cannot be replayed; use them,
+    ;; never a seeded generator, for anything secret.
+    ;;@example
+    ;; (random:secure-bytes 16)
+    (define random:secure-bytes %random-secure-bytes)))

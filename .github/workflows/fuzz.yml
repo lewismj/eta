@@ -82,7 +82,7 @@ jobs:
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           git clone --depth 1 https://github.com/microsoft/vcpkg.git /tmp/vcpkg
           /tmp/vcpkg/bootstrap-vcpkg.sh -disableMetrics
-          /tmp/vcpkg/vcpkg install boost-test:x64-linux boost-unordered:x64-linux boost-math:x64-linux
+          /tmp/vcpkg/vcpkg install boost-test:x64-linux boost-unordered:x64-linux boost-math:x64-linux boost-random:x64-linux
 
       - name: Cache libtorch download
         uses: actions/cache@v4

@@ -69,7 +69,7 @@ the distribution and is importable with `(import <name>)`.
 | Module | Import | Description |
 | :----- | :----- | :---------- |
 | [std.stats](./stats.md) | `(import std.stats)` | Descriptive statistics, t-tests, and OLS regression. |
-| [std.random](./random.md) | `(import std.random)` | Repeatable random numbers: uniform, normal, integers, saved states. |
+| [std.random](./random.md) | `(import std.random)` | Random numbers that replay from a seed, streams for actors, bulk fills, Sobol points, Brownian bridges, secure bytes. |
 | [std.linalg](./linalg.md) | `(import std.linalg)` | Dense matrices: products, solves, inverses, Cholesky, least squares, matrix exponential (native). |
 | [std.aad](./aad.md) | `(import std.aad)` | Tape-based reverse-mode automatic differentiation. |
 | [std.torch](./torch.md) | `(import std.torch)` | libtorch tensors, modules, optimizers, and device management. |

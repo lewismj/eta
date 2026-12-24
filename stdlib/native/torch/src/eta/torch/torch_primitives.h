@@ -25,6 +25,7 @@
 #include <eta/runtime/nanbox.h>
 #include <eta/runtime/error.h>
 #include <eta/runtime/numeric_value.h>
+#include <eta/runtime/random_engines.h>
 #include <eta/runtime/vm/vm.h>
 
 #include "tensor_ptr.h"
@@ -363,6 +364,48 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         ::torch::manual_seed(static_cast<uint64_t>(*seed));
         return args[0];
     });
+
+    /// (torch/fill-uniform! t g [antithetic]) and (torch/fill-normal! t g [antithetic] [inverse | ziggurat]):
+    /// the draws random:uniform-vector! or random:normal-vector! would give from a std.random
+    /// generator, in element order, rounded to the tensor's dtype.
+    const auto def_random_fill = [&def, rt](const char* name, bool normal) {
+        def(name, 2, true, [rt, name, normal](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            const std::string who(name);
+            auto* t = get_tensor(heap, args[0]);
+            if (!t) return std::unexpected(torch_error(who + ": tensor required"));
+            if (!t->tensor.is_floating_point()) {
+                return std::unexpected(torch_error(who + ": the tensor must have a floating dtype"));
+            }
+            bool antithetic = false;
+            auto method = random::NormalMethod::Inverse;
+            for (std::size_t i = 2; i < args.size(); ++i) {
+                std::string_view flag;
+                if (ops::is_boxed(args[i]) && ops::tag(args[i]) == Tag::Symbol) {
+                    if (auto name = rt.intern_table().get_string(ops::payload(args[i]))) flag = *name;
+                }
+                if (flag == "antithetic") antithetic = true;
+                else if (normal && flag == "inverse") method = random::NormalMethod::Inverse;
+                else if (normal && flag == "ziggurat") method = random::NormalMethod::Ziggurat;
+                else return std::unexpected(torch_error(who + (normal
+                    ? ": options are 'antithetic, 'inverse, 'ziggurat" : ": the option is 'antithetic")));
+            }
+            auto* g = ops::is_boxed(args[1]) && ops::tag(args[1]) == Tag::HeapObject
+                ? heap.try_get_as<ObjectKind::ByteVector, types::ByteVector>(ops::payload(args[1])) : nullptr;
+            if (!g || !random::kind_of(g->data)) {
+                return std::unexpected(torch_error(who + ": not a random generator (see random:new)"));
+            }
+            std::vector<double> xs(static_cast<std::size_t>(t->tensor.numel()));
+            auto filled = normal ? random::fill_normal(g->data, xs, method, antithetic)
+                                 : random::fill_uniform(g->data, xs, antithetic);
+            if (!filled) return std::unexpected(torch_error(who + ": " + filled.error()));
+            ::torch::NoGradGuard no_grad;
+            t->tensor.copy_(::torch::from_blob(xs.data(), t->tensor.sizes(), ::torch::kFloat64));
+            return args[0];
+        });
+    };
+    def_random_fill("torch/fill-uniform!", false);
+    def_random_fill("torch/fill-normal!", true);
 
     /// (torch/arange start end step [dtype])
     def("torch/arange", 3, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
