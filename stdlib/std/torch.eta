@@ -19,6 +19,7 @@
     ones
     zeros
     randn
+    randperm
     manual-seed
     fill-uniform!
     fill-normal!
@@ -34,8 +35,27 @@
     t-
     t*
     t/
+    tpow
+    tremainder
+    floor-divide
+    t=
+    t<
+    t<=
+    t>
+    t>=
+    logical-and
+    logical-or
+    logical-not
+    bit-and
+    bit-or
+    bit-xor
+    shift-left
+    shift-right
+    where
+    tclamp
     matmul
     dot
+    bmm
     cholesky
     matrix-exp
     mvnormal
@@ -44,6 +64,7 @@
     texp
     tlog
     tsqrt
+    tsquare
     relu
     sigmoid
     ttanh
@@ -54,6 +75,15 @@
     squeeze
     unsqueeze
     cat
+    stack
+    narrow
+    tflatten
+    expand
+    contiguous
+    index-select
+    gather
+    index
+    masked-select
     fact-table->tensor
     column-l2-norm
     torch:column-l2-norm
@@ -63,6 +93,9 @@
     tmin
     argmax
     argmin
+    cumsum
+    tany
+    tall
     item
     to-list
     numel
@@ -121,6 +154,14 @@
     (define ones torch/ones)
     (define zeros torch/zeros)
     (define randn torch/randn)
+    ;;@doc (randperm n [dtype])
+    ;;@category Torch
+    ;;@module std.torch
+    ;; The integers 0 .. n-1 in a random order, as an int64 tensor unless
+    ;; `dtype` says otherwise. Uses the generator `manual-seed` seeds.
+    ;;@example
+    ;; (randperm 5)
+    (define randperm torch/randperm)
     (define manual-seed torch/manual-seed)
 
     ;;@doc (fill-uniform! t g . flags)
@@ -164,8 +205,52 @@
     (define t- torch/sub)
     (define t* torch/mul)
     (define t/ torch/div)
+    (define tpow torch/pow)
+    ;; Python's % and //: the remainder has the sign of the divisor, the
+    ;; quotient rounds toward negative infinity.
+    (define tremainder torch/remainder)
+    (define floor-divide torch/floor-divide)
+
+    ;; -- Comparison, logical and bitwise -------------------------------------
+    ;; Element-wise; either argument may be a number. Comparisons and logical
+    ;; operators give bool tensors (any nonzero value is true); bitwise
+    ;; operators and shifts take integer or bool tensors.
+    (define t= torch/eq)
+    (define t< torch/lt)
+    (define t<= torch/le)
+    (define t> torch/gt)
+    (define t>= torch/ge)
+    (define logical-and torch/logical-and)
+    (define logical-or torch/logical-or)
+    (define logical-not torch/logical-not)
+    (define bit-and torch/bit-and)
+    (define bit-or torch/bit-or)
+    (define bit-xor torch/bit-xor)
+    (define shift-left torch/shift-left)
+    (define shift-right torch/shift-right)
+
+    ;;@doc (where condition a b)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Element-wise choice: `a` where the bool tensor `condition` is true,
+    ;; else `b`. `a` and `b` are tensors or numbers, broadcast to a common shape.
+    ;;@example
+    ;; (where (t> (tensor '(-1.0 2.0)) 0) (tensor '(-1.0 2.0)) 0.0)  ; => (0.0 2.0)
+    (define where torch/where)
+
+    ;;@doc (tclamp t min max)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; `t` with every element limited to [min, max]. Each bound is a number,
+    ;; a tensor or #f for no bound on that side; at least one is given.
+    ;;@example
+    ;; (tclamp (tensor '(-0.5 0.5 1.5)) 0.0 1.0)  ; => (0.0 0.5 1.0)
+    ;; (tclamp (tensor '(1 200) 'int64) #f 127)  ; => (1 127)
+    (define tclamp torch/clamp)
     (define matmul torch/matmul)
     (define dot torch/dot)
+    ;; (bmm a b): batched matrix product, (b n m) by (b m p) gives (b n p).
+    (define bmm torch/bmm)
     (define cholesky torch/cholesky)
     (define matrix-exp torch/matrix-exp)
     (define mvnormal torch/mvnormal)
@@ -176,6 +261,7 @@
     (define texp torch/exp)
     (define tlog torch/log)
     (define tsqrt torch/sqrt)
+    (define tsquare torch/square)
     (define relu torch/relu)
     (define sigmoid torch/sigmoid)
     (define ttanh torch/tanh)
@@ -188,6 +274,34 @@
     (define squeeze torch/squeeze)
     (define unsqueeze torch/unsqueeze)
     (define cat torch/cat)
+    ;; (stack tensors dim): equal-shaped tensors joined along a new dimension.
+    (define stack torch/stack)
+    ;; (narrow t dim start length): a view of `length` entries of `dim` from `start`.
+    (define narrow torch/narrow)
+    ;; (tflatten t [start-dim [end-dim]]): dimensions start..end merged into one, all by default.
+    (define tflatten torch/flatten)
+    ;; (expand t shape): a view repeating size-1 dimensions to `shape`; -1 keeps a dimension.
+    (define expand torch/expand)
+    ;; (contiguous t): `t`, or a contiguous copy if `t` is a strided view.
+    (define contiguous torch/contiguous)
+
+    ;; -- Indexing ------------------------------------------------------------
+    ;; Index tensors are int64 (or int32); a mask is a bool tensor.
+    ;; (index-select t dim index): the entries of `dim` at the 1-D `index`.
+    (define index-select torch/index-select)
+    ;;@doc (gather t dim index)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Picks along `dim` by `index`, which has the shape of the result: for a
+    ;; matrix and dim 1, out[i][j] = t[i][index[i][j]].
+    ;;@example
+    ;; (gather (reshape (arange 0 6 1) '(2 3)) 1 (reshape (tensor '(2 0) 'int64) '(2 1)))
+    ;; ; => tensor of shape (2 1): 2.0 and 3.0
+    (define gather torch/gather)
+    ;; (index t i): t[i] on dimension 0, `i` an index or bool tensor.
+    (define index torch/index)
+    ;; (masked-select t mask): the elements where `mask` is true, as a 1-D tensor.
+    (define masked-select torch/masked-select)
     (define fact-table->tensor torch/fact-table->tensor)
     (define column-l2-norm torch/column-l2-norm)
     (define torch:column-l2-norm torch/column-l2-norm)
@@ -199,6 +313,11 @@
     (define tmin torch/min)
     (define argmax torch/argmax)
     (define argmin torch/argmin)
+    ;; (cumsum t dim): running sums along `dim`; integer and bool tensors sum in int64.
+    (define cumsum torch/cumsum)
+    ;; (tany t [dim]) and (tall t [dim]): bool tensors, over the whole tensor or along `dim`.
+    (define tany torch/any)
+    (define tall torch/all)
 
     ;; -- Conversion ----------------------------------------------------------
     (define item torch/item)

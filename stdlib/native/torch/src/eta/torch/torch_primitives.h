@@ -247,27 +247,52 @@ inline std::expected<LispVal, RuntimeError> tensor_to_list(const ::torch::Tensor
 }
 
 /**
- * The two operands of an element-wise operator. Either may be a number,
- * which takes part as a wrapped scalar (as a Python number does in PyTorch):
- * it does not change the tensor's dtype, except that an integer tensor with
- * a flonum gives the default floating dtype.
+ * An operand of an element-wise operator: a tensor, or a number, which takes
+ * part as a wrapped scalar (as a Python number does in PyTorch). A number
+ * does not change the tensor's dtype, except that an integer tensor with a
+ * flonum gives the default floating dtype.
  */
+inline std::optional<::torch::Tensor> tensor_operand(Heap& heap, LispVal v) {
+    if (auto* t = get_tensor(heap, v)) return t->tensor;
+    if (auto s = to_scalar(v, heap)) return at::native::wrapped_scalar_tensor(*s);
+    return std::nullopt;
+}
+
+/// The two operands of a binary operator: tensors or numbers, at least one a tensor.
 inline std::optional<std::pair<::torch::Tensor, ::torch::Tensor>>
 tensor_operands(Heap& heap, LispVal a, LispVal b) {
-    auto* ta = get_tensor(heap, a);
-    auto* tb = get_tensor(heap, b);
-    if (ta && tb) return std::pair{ta->tensor, tb->tensor};
-    if (ta) {
-        auto s = to_scalar(b, heap);
-        if (!s) return std::nullopt;
-        return std::pair{ta->tensor, at::native::wrapped_scalar_tensor(*s)};
+    if (!get_tensor(heap, a) && !get_tensor(heap, b)) return std::nullopt;
+    auto ta = tensor_operand(heap, a);
+    auto tb = tensor_operand(heap, b);
+    if (!ta || !tb) return std::nullopt;
+    return std::pair{std::move(*ta), std::move(*tb)};
+}
+
+/// The tensors of a proper Eta list of tensors, in order.
+inline std::expected<std::vector<::torch::Tensor>, RuntimeError>
+tensor_list(Heap& heap, LispVal v, const std::string& who) {
+    std::vector<::torch::Tensor> out;
+    while (v != Nil) {
+        auto* cons = ops::is_boxed(v) && ops::tag(v) == Tag::HeapObject
+            ? heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(v)) : nullptr;
+        auto* t = cons ? get_tensor(heap, cons->car) : nullptr;
+        if (!t) return std::unexpected(torch_error(who + ": a list of tensors required"));
+        out.push_back(t->tensor);
+        v = cons->cdr;
     }
-    if (tb) {
-        auto s = to_scalar(a, heap);
-        if (!s) return std::nullopt;
-        return std::pair{at::native::wrapped_scalar_tensor(*s), tb->tensor};
-    }
-    return std::nullopt;
+    return out;
+}
+
+/// A dimension or index argument: an integer.
+inline std::expected<int64_t, RuntimeError> int_arg(Heap& heap, LispVal v, const std::string& who, const char* what) {
+    if (auto n = to_int64(v, heap)) return *n;
+    return std::unexpected(torch_error(who + ": " + what + " must be an integer"));
+}
+
+/// A tensor argument.
+inline std::expected<::torch::Tensor, RuntimeError> tensor_arg(Heap& heap, LispVal v, const std::string& who, const char* what) {
+    if (auto* t = get_tensor(heap, v)) return t->tensor;
+    return std::unexpected(torch_error(who + ": " + what + " must be a tensor"));
 }
 
 /// Registration
@@ -353,6 +378,21 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         auto dtype = optional_dtype("torch/randn", args, 1, rt.intern_table());
         if (!dtype) return std::unexpected(dtype.error());
         return factory::make_tensor(heap, ::torch::randn(shape, *dtype));
+    });
+
+    /// (torch/randperm n [dtype]): 0 .. n-1 in a random order, int64 unless dtype says otherwise
+    def("torch/randperm", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto n = to_int64(args[0], heap);
+        if (!n || *n < 0) return std::unexpected(torch_error("torch/randperm: a non-negative integer n required"));
+        if (args.size() > 2) return std::unexpected(torch_error("torch/randperm: too many arguments"));
+        auto dtype = ::torch::kLong;
+        if (args.size() == 2) {
+            auto d = dtype_from_symbol(args[1], rt.intern_table());
+            if (!d) return std::unexpected(torch_error("torch/randperm: unknown dtype; expected one of " + dtype_list()));
+            dtype = *d;
+        }
+        return factory::make_tensor(heap, ::torch::randperm(*n, ::torch::TensorOptions().dtype(dtype)));
     });
 
     /// (torch/manual-seed seed)
@@ -493,6 +533,59 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     def_elementwise("torch/sub", [](const Tensor& a, const Tensor& b) { return a - b; });
     def_elementwise("torch/mul", [](const Tensor& a, const Tensor& b) { return a * b; });
     def_elementwise("torch/div", [](const Tensor& a, const Tensor& b) { return a / b; });
+    def_elementwise("torch/pow", [](const Tensor& a, const Tensor& b) { return ::torch::pow(a, b); });
+    /// Python's %: the result takes the sign of the divisor.
+    def_elementwise("torch/remainder", [](const Tensor& a, const Tensor& b) { return ::torch::remainder(a, b); });
+    /// Python's //: rounds toward negative infinity.
+    def_elementwise("torch/floor-divide", [](const Tensor& a, const Tensor& b) { return ::torch::floor_divide(a, b); });
+
+    /// Comparisons: bool tensors
+    def_elementwise("torch/eq", [](const Tensor& a, const Tensor& b) { return ::torch::eq(a, b); });
+    def_elementwise("torch/lt", [](const Tensor& a, const Tensor& b) { return ::torch::lt(a, b); });
+    def_elementwise("torch/le", [](const Tensor& a, const Tensor& b) { return ::torch::le(a, b); });
+    def_elementwise("torch/gt", [](const Tensor& a, const Tensor& b) { return ::torch::gt(a, b); });
+    def_elementwise("torch/ge", [](const Tensor& a, const Tensor& b) { return ::torch::ge(a, b); });
+
+    /// Logical: any dtype, zero is false; bool tensors
+    def_elementwise("torch/logical-and", [](const Tensor& a, const Tensor& b) { return ::torch::logical_and(a, b); });
+    def_elementwise("torch/logical-or", [](const Tensor& a, const Tensor& b) { return ::torch::logical_or(a, b); });
+
+    /// Bitwise: integer and bool tensors
+    def_elementwise("torch/bit-and", [](const Tensor& a, const Tensor& b) { return ::torch::bitwise_and(a, b); });
+    def_elementwise("torch/bit-or", [](const Tensor& a, const Tensor& b) { return ::torch::bitwise_or(a, b); });
+    def_elementwise("torch/bit-xor", [](const Tensor& a, const Tensor& b) { return ::torch::bitwise_xor(a, b); });
+    def_elementwise("torch/shift-left", [](const Tensor& a, const Tensor& b) { return ::torch::bitwise_left_shift(a, b); });
+    def_elementwise("torch/shift-right", [](const Tensor& a, const Tensor& b) { return ::torch::bitwise_right_shift(a, b); });
+
+    /// (torch/where condition a b): a where condition is true, else b; a and b tensors or numbers
+    def("torch/where", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto* c = get_tensor(heap, args[0]);
+        if (!c || c->tensor.scalar_type() != ::torch::kBool)
+            return std::unexpected(torch_error("torch/where: the condition must be a bool tensor"));
+        auto a = tensor_operand(heap, args[1]);
+        auto b = tensor_operand(heap, args[2]);
+        if (!a || !b) return std::unexpected(torch_error("torch/where: the values must be tensors or numbers"));
+        return factory::make_tensor(heap, ::torch::where(c->tensor, *a, *b));
+    });
+
+    /**
+     * (torch/clamp t min max): min and max are numbers, tensors or #f (no
+     * bound on that side), at least one of them given.
+     */
+    def("torch/clamp", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/clamp", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        if (args[1] == False && args[2] == False)
+            return std::unexpected(torch_error("torch/clamp: give min, max or both"));
+        std::optional<Tensor> lo, hi;
+        if (args[1] != False && !(lo = tensor_operand(heap, args[1])))
+            return std::unexpected(torch_error("torch/clamp: min must be a number, a tensor or #f"));
+        if (args[2] != False && !(hi = tensor_operand(heap, args[2])))
+            return std::unexpected(torch_error("torch/clamp: max must be a number, a tensor or #f"));
+        return factory::make_tensor(heap, ::torch::clamp(*t, lo, hi));
+    });
 
     /// (torch/matmul a b)
     def("torch/matmul", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
@@ -510,6 +603,15 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         auto* b = get_tensor(heap, args[1]);
         if (!a || !b) return std::unexpected(torch_error("torch/dot: tensor arguments required"));
         return factory::make_tensor(heap, ::torch::dot(a->tensor.flatten(), b->tensor.flatten()));
+    });
+
+    /// (torch/bmm a b): batched matrix product, (b n m) x (b m p) -> (b n p)
+    def("torch/bmm", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto* a = get_tensor(heap, args[0]);
+        auto* b = get_tensor(heap, args[1]);
+        if (!a || !b) return std::unexpected(torch_error("torch/bmm: tensor arguments required"));
+        return factory::make_tensor(heap, ::torch::bmm(a->tensor, b->tensor));
     });
 
     /// Linear algebra / distributions
@@ -580,71 +682,26 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_tensor(heap, std::move(sample));
     });
 
-    /// Unary ops
+    /// Unary ops: (torch/<name> t)
 
-    /// (torch/neg t)
-    def("torch/neg", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* t = get_tensor(heap, args[0]);
-        if (!t) return std::unexpected(torch_error("torch/neg: tensor required"));
-        return factory::make_tensor(heap, -t->tensor);
-    });
-
-    /// (torch/abs t)
-    def("torch/abs", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* t = get_tensor(heap, args[0]);
-        if (!t) return std::unexpected(torch_error("torch/abs: tensor required"));
-        return factory::make_tensor(heap, ::torch::abs(t->tensor));
-    });
-
-    /// (torch/exp t)
-    def("torch/exp", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* t = get_tensor(heap, args[0]);
-        if (!t) return std::unexpected(torch_error("torch/exp: tensor required"));
-        return factory::make_tensor(heap, ::torch::exp(t->tensor));
-    });
-
-    /// (torch/log t)
-    def("torch/log", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* t = get_tensor(heap, args[0]);
-        if (!t) return std::unexpected(torch_error("torch/log: tensor required"));
-        return factory::make_tensor(heap, ::torch::log(t->tensor));
-    });
-
-    /// (torch/sqrt t)
-    def("torch/sqrt", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* t = get_tensor(heap, args[0]);
-        if (!t) return std::unexpected(torch_error("torch/sqrt: tensor required"));
-        return factory::make_tensor(heap, ::torch::sqrt(t->tensor));
-    });
-
-    /// (torch/relu t)
-    def("torch/relu", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* t = get_tensor(heap, args[0]);
-        if (!t) return std::unexpected(torch_error("torch/relu: tensor required"));
-        return factory::make_tensor(heap, ::torch::relu(t->tensor));
-    });
-
-    /// (torch/sigmoid t)
-    def("torch/sigmoid", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* t = get_tensor(heap, args[0]);
-        if (!t) return std::unexpected(torch_error("torch/sigmoid: tensor required"));
-        return factory::make_tensor(heap, ::torch::sigmoid(t->tensor));
-    });
-
-    /// (torch/tanh t)
-    def("torch/tanh", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* t = get_tensor(heap, args[0]);
-        if (!t) return std::unexpected(torch_error("torch/tanh: tensor required"));
-        return factory::make_tensor(heap, ::torch::tanh(t->tensor));
-    });
+    auto def_unary = [&def, rt](std::string name, auto op) {
+        def(name, 1, false, [rt, name, op](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto* t = get_tensor(heap, args[0]);
+            if (!t) return std::unexpected(torch_error(name + ": tensor required"));
+            return factory::make_tensor(heap, op(t->tensor));
+        });
+    };
+    def_unary("torch/neg", [](const Tensor& t) { return -t; });
+    def_unary("torch/abs", [](const Tensor& t) { return ::torch::abs(t); });
+    def_unary("torch/exp", [](const Tensor& t) { return ::torch::exp(t); });
+    def_unary("torch/log", [](const Tensor& t) { return ::torch::log(t); });
+    def_unary("torch/sqrt", [](const Tensor& t) { return ::torch::sqrt(t); });
+    def_unary("torch/square", [](const Tensor& t) { return ::torch::square(t); });
+    def_unary("torch/relu", [](const Tensor& t) { return ::torch::relu(t); });
+    def_unary("torch/sigmoid", [](const Tensor& t) { return ::torch::sigmoid(t); });
+    def_unary("torch/tanh", [](const Tensor& t) { return ::torch::tanh(t); });
+    def_unary("torch/logical-not", [](const Tensor& t) { return ::torch::logical_not(t); });
 
     /// (torch/softmax t dim)
     def("torch/softmax", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
@@ -713,21 +770,111 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// (torch/cat tensor-list dim)
     def("torch/cat", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        std::vector<::torch::Tensor> tensors;
-        LispVal lst = args[0];
-        while (lst != Nil) {
-            if (!ops::is_boxed(lst) || ops::tag(lst) != Tag::HeapObject) break;
-            auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(lst));
-            if (!cons) break;
-            auto* tp = get_tensor(heap, cons->car);
-            if (!tp) return std::unexpected(torch_error("torch/cat: list of tensors required"));
-            tensors.push_back(tp->tensor);
-            lst = cons->cdr;
+        auto& heap = rt.heap();
+        auto tensors = tensor_list(heap, args[0], "torch/cat");
+        if (!tensors) return std::unexpected(tensors.error());
+        auto dim = int_arg(heap, args[1], "torch/cat", "dim");
+        if (!dim) return std::unexpected(dim.error());
+        return factory::make_tensor(heap, ::torch::cat(*tensors, *dim));
+    });
+
+    /// (torch/stack tensor-list dim): join equal-shaped tensors along a new dimension
+    def("torch/stack", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto tensors = tensor_list(heap, args[0], "torch/stack");
+        if (!tensors) return std::unexpected(tensors.error());
+        auto dim = int_arg(heap, args[1], "torch/stack", "dim");
+        if (!dim) return std::unexpected(dim.error());
+        return factory::make_tensor(heap, ::torch::stack(*tensors, *dim));
+    });
+
+    /// (torch/narrow t dim start length): a view of `length` entries of dim from start
+    def("torch/narrow", 4, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/narrow", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        auto dim = int_arg(heap, args[1], "torch/narrow", "dim");
+        auto start = int_arg(heap, args[2], "torch/narrow", "start");
+        auto length = int_arg(heap, args[3], "torch/narrow", "length");
+        if (!dim) return std::unexpected(dim.error());
+        if (!start) return std::unexpected(start.error());
+        if (!length) return std::unexpected(length.error());
+        return factory::make_tensor(heap, t->narrow(*dim, *start, *length));
+    });
+
+    /// (torch/flatten t [start-dim [end-dim]]): dims start..end (default all) merged into one
+    def("torch/flatten", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/flatten", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        if (args.size() > 3) return std::unexpected(torch_error("torch/flatten: too many arguments"));
+        int64_t start = 0, end = -1;
+        if (args.size() > 1) {
+            auto s = int_arg(heap, args[1], "torch/flatten", "start-dim");
+            if (!s) return std::unexpected(s.error());
+            start = *s;
         }
-        auto dim = to_int64(args[1], heap);
-        if (!dim) return std::unexpected(torch_error("torch/cat: dim required"));
-        return factory::make_tensor(heap, ::torch::cat(tensors, *dim));
+        if (args.size() > 2) {
+            auto e = int_arg(heap, args[2], "torch/flatten", "end-dim");
+            if (!e) return std::unexpected(e.error());
+            end = *e;
+        }
+        return factory::make_tensor(heap, t->flatten(start, end));
+    });
+
+    /// (torch/expand t shape-list): a view repeating size-1 dims to shape; -1 keeps a dim
+    def("torch/expand", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/expand", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        return factory::make_tensor(heap, t->expand(list_to_shape(args[1], heap)));
+    });
+
+    /// (torch/contiguous t): t, or a copy laid out contiguously if t is a strided view
+    def_unary("torch/contiguous", [](const Tensor& t) { return t.contiguous(); });
+
+    /// (torch/index-select t dim index): the entries of dim at the integer tensor index (1-D)
+    def("torch/index-select", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/index-select", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        auto dim = int_arg(heap, args[1], "torch/index-select", "dim");
+        if (!dim) return std::unexpected(dim.error());
+        auto index = tensor_arg(heap, args[2], "torch/index-select", "index");
+        if (!index) return std::unexpected(index.error());
+        return factory::make_tensor(heap, ::torch::index_select(*t, *dim, *index));
+    });
+
+    /// (torch/gather t dim index): out[i][j] = t[index[i][j]][j] for dim 0, and so on
+    def("torch/gather", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/gather", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        auto dim = int_arg(heap, args[1], "torch/gather", "dim");
+        if (!dim) return std::unexpected(dim.error());
+        auto index = tensor_arg(heap, args[2], "torch/gather", "index");
+        if (!index) return std::unexpected(index.error());
+        return factory::make_tensor(heap, ::torch::gather(*t, *dim, *index));
+    });
+
+    /// (torch/index t i): t[i] with i an integer or bool tensor, on dim 0
+    def("torch/index", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/index", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        auto i = tensor_arg(heap, args[1], "torch/index", "the index");
+        if (!i) return std::unexpected(i.error());
+        return factory::make_tensor(heap, t->index({*i}));
+    });
+
+    /// (torch/masked-select t mask): the entries where the bool mask is true, as a 1-D tensor
+    def("torch/masked-select", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/masked-select", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        auto mask = tensor_arg(heap, args[1], "torch/masked-select", "the mask");
+        if (!mask) return std::unexpected(mask.error());
+        return factory::make_tensor(heap, ::torch::masked_select(*t, *mask));
     });
 
     /// (torch/fact-table->tensor ft col-idxs)
@@ -837,6 +984,32 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         if (!t) return std::unexpected(torch_error("torch/argmin: tensor required"));
         return factory::make_tensor(heap, t->tensor.argmin());
     });
+
+    /// (torch/cumsum t dim): running sums along dim (integer and bool tensors sum in int64)
+    def("torch/cumsum", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/cumsum", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        auto dim = int_arg(heap, args[1], "torch/cumsum", "dim");
+        if (!dim) return std::unexpected(dim.error());
+        return factory::make_tensor(heap, ::torch::cumsum(*t, *dim));
+    });
+
+    /// (torch/any t [dim]) and (torch/all t [dim]): bool tensors, whole tensor or along dim
+    const auto def_any_all = [&def, rt](std::string name, bool all) {
+        def(name, 1, true, [rt, name, all](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto t = tensor_arg(heap, args[0], name, "the first argument");
+            if (!t) return std::unexpected(t.error());
+            if (args.size() > 2) return std::unexpected(torch_error(name + ": too many arguments"));
+            if (args.size() == 1) return factory::make_tensor(heap, all ? t->all() : t->any());
+            auto dim = int_arg(heap, args[1], name, "dim");
+            if (!dim) return std::unexpected(dim.error());
+            return factory::make_tensor(heap, all ? t->all(*dim) : t->any(*dim));
+        });
+    };
+    def_any_all("torch/any", false);
+    def_any_all("torch/all", true);
 
     /// Conversion
 

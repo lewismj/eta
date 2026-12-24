@@ -1738,5 +1738,98 @@ BOOST_AUTO_TEST_CASE(arithmetic_takes_a_number_for_either_argument) {
     BOOST_TEST(g.grad().item<double>() == -1.0);
 }
 
+/// Tensor operations (numerics_torch_plan step 4)
+
+BOOST_AUTO_TEST_CASE(element_wise_comparison_and_bitwise_operators) {
+    TorchEnv e;
+    auto x = e.tensor(torch::tensor({1.0, 2.0, 3.0}, torch::kFloat64));
+    auto two = expect_ok(ops::encode(int64_t(2)));
+    auto lt = e.get(expect_ok(e.call("torch/lt", {x, two})));
+    BOOST_TEST(lt.scalar_type() == torch::kBool);
+    BOOST_TEST(torch::equal(lt, torch::tensor({true, false, false})));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/ge", {two, x}))), torch::tensor({true, true, false})));
+
+    auto i = e.tensor(torch::tensor({-7, 12}, torch::kInt64));
+    auto three = expect_ok(ops::encode(int64_t(3)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/remainder", {i, three}))), torch::tensor({2, 0}, torch::kInt64)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/floor-divide", {i, three}))), torch::tensor({-3, 4}, torch::kInt64)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/bit-xor", {i, three}))), torch::tensor({-6, 15}, torch::kInt64)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/shift-left", {i, two}))), torch::tensor({-28, 48}, torch::kInt64)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/pow", {x, two}))), torch::tensor({1.0, 4.0, 9.0}, torch::kFloat64)));
+
+    /// Bitwise on a floating tensor: libtorch refuses, and the error names the primitive.
+    BOOST_TEST(error_message(e.call("torch/bit-and", {x, two})).rfind("torch/bit-and: ", 0) == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(where_and_clamp_take_numbers_tensors_or_false) {
+    TorchEnv e;
+    auto x = e.tensor(torch::tensor({-1.0, 2.0}, torch::kFloat64));
+    auto zero = expect_ok(ops::encode(0.0));
+    auto cond = expect_ok(e.call("torch/gt", {x, zero}));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/where", {cond, x, zero}))), torch::tensor({0.0, 2.0}, torch::kFloat64)));
+    BOOST_TEST(error_message(e.call("torch/where", {x, x, zero})).find("bool tensor") != std::string::npos);
+
+    auto one = expect_ok(ops::encode(1.0));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/clamp", {x, zero, one}))), torch::tensor({0.0, 1.0}, torch::kFloat64)));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/clamp", {x, False, one}))), torch::tensor({-1.0, 1.0}, torch::kFloat64)));
+    auto lo = e.tensor(torch::tensor({0.5, 3.0}, torch::kFloat64));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/clamp", {x, lo, False}))), torch::tensor({0.5, 3.0}, torch::kFloat64)));
+    auto ints = e.tensor(torch::tensor({1, 200}, torch::kInt64));
+    auto clamped = e.get(expect_ok(e.call("torch/clamp", {ints, False, expect_ok(ops::encode(int64_t(127)))})));
+    BOOST_TEST(clamped.scalar_type() == torch::kInt64);
+    BOOST_TEST(torch::equal(clamped, torch::tensor({1, 127}, torch::kInt64)));
+    BOOST_TEST(!e.call("torch/clamp", {x, False, False}).has_value());
+    BOOST_TEST(!e.call("torch/clamp", {x, e.sym("low"), False}).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(indexing_shape_and_reductions) {
+    TorchEnv e;
+    auto m = e.tensor(torch::arange(6, torch::kFloat64).reshape({2, 3}));
+    auto zero = expect_ok(ops::encode(int64_t(0)));
+    auto one = expect_ok(ops::encode(int64_t(1)));
+    auto idx = e.tensor(torch::tensor({2, 0}, torch::kInt64));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/index-select", {m, one, idx}))),
+                            torch::tensor({2.0, 0.0, 5.0, 3.0}, torch::kFloat64).reshape({2, 2})));
+    auto gidx = e.tensor(torch::tensor({2, 0}, torch::kInt64).reshape({2, 1}));
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/gather", {m, one, gidx}))),
+                            torch::tensor({2.0, 3.0}, torch::kFloat64).reshape({2, 1})));
+    auto row = e.tensor(torch::tensor({1}, torch::kInt64));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/index", {m, row}))).sizes() == std::vector<int64_t>({1, 3}));
+    auto mask = e.tensor(e.get(m) > 3);
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/masked-select", {m, mask}))), torch::tensor({4.0, 5.0}, torch::kFloat64)));
+    BOOST_TEST(error_message(e.call("torch/index-select", {m, one, Nil})).find("index must be a tensor") != std::string::npos);
+
+    auto pair = expect_ok(make_cons(e.heap, m, expect_ok(make_cons(e.heap, m, Nil))));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/stack", {pair, zero}))).sizes() == std::vector<int64_t>({2, 2, 3}));
+    BOOST_TEST(error_message(e.call("torch/stack", {expect_ok(make_cons(e.heap, one, Nil)), zero}))
+                   .find("a list of tensors required") != std::string::npos);
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/narrow", {m, one, one, expect_ok(ops::encode(int64_t(2)))}))),
+                            torch::tensor({1.0, 2.0, 4.0, 5.0}, torch::kFloat64).reshape({2, 2})));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/flatten", {m}))).sizes() == std::vector<int64_t>({6}));
+    BOOST_TEST(!e.call("torch/flatten", {m, zero, one, one}).has_value());
+    auto t = expect_ok(e.call("torch/transpose", {m, zero, one}));
+    BOOST_TEST(!e.get(t).is_contiguous());
+    BOOST_TEST(e.get(expect_ok(e.call("torch/contiguous", {t}))).is_contiguous());
+    auto a = e.tensor(torch::ones({2, 3, 4}, torch::kFloat64));
+    auto b = e.tensor(torch::ones({2, 4, 5}, torch::kFloat64));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/bmm", {a, b}))).sizes() == std::vector<int64_t>({2, 3, 5}));
+
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/cumsum", {m, one}))),
+                            torch::tensor({0.0, 1.0, 3.0, 3.0, 7.0, 12.0}, torch::kFloat64).reshape({2, 3})));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/any", {mask}))).item<bool>());
+    BOOST_TEST(torch::equal(e.get(expect_ok(e.call("torch/all", {mask, one}))), torch::tensor({false, false})));
+    BOOST_TEST(!e.call("torch/any", {mask, one, one}).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(randperm_is_a_permutation_of_the_requested_dtype) {
+    TorchEnv e;
+    auto ten = expect_ok(ops::encode(int64_t(10)));
+    auto p = e.get(expect_ok(e.call("torch/randperm", {ten})));
+    BOOST_TEST(p.scalar_type() == torch::kInt64);
+    BOOST_TEST(torch::equal(std::get<0>(p.sort()), torch::arange(10, torch::kInt64)));
+    BOOST_TEST(e.get(expect_ok(e.call("torch/randperm", {ten, e.sym("int32")}))).scalar_type() == torch::kInt32);
+    BOOST_TEST(!e.call("torch/randperm", {expect_ok(ops::encode(int64_t(-1)))}).has_value());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 

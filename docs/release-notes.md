@@ -86,6 +86,14 @@
   integer tensors (so `(item (argmax t))` is now `1`, not `1.0`) and booleans
   for `bool` tensors.
 - `t+`, `t-`, `t*` and `t/` take a number for either argument: `(t* x 2.0)`.
+- `std.torch` tensor operations: `tpow`, `tsquare`, `tremainder`,
+  `floor-divide`; comparisons `t=`, `t<`, `t<=`, `t>`, `t>=` and
+  `logical-and`, `logical-or`, `logical-not`, giving bool tensors; `bit-and`,
+  `bit-or`, `bit-xor`, `shift-left`, `shift-right` on integer tensors;
+  `where` and `tclamp` (either bound may be `#f`); indexing with
+  `index-select`, `gather`, `index` and `masked-select`; `stack`, `narrow`,
+  `tflatten`, `expand`, `contiguous`, `bmm`, `cumsum`, `tany`, `tall` and
+  `randperm`. Element-wise operators take a number for either argument.
 - Special functions. New builtins, which `grad` differentiates: `erf`,
   `erfc`, `norm-cdf`, `log1p`, `expm1`, `tanh` and `lgamma`. New in
   `std.math`: `norm-pdf`, `norm-inv`, `erf-inv`, `sinh`, `cosh`, `gamma-fn`,

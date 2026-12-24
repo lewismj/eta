@@ -207,6 +207,105 @@
               (let ((p (catch 'runtime.error (tensor '(1 2) 'int64 #t))))
                 (assert-equal 'runtime-error (car p)))))
           (make-test
+            "powers, remainders and floor division follow Python"
+            (lambda ()
+              (assert-equal '(1.0 4.0 9.0) (to-list (tpow (tensor '(1.0 2.0 3.0)) 2)))
+              (assert-equal '(4.0 9.0) (to-list (tsquare (tensor '(-2.0 3.0)))))
+              (assert-equal '(2 2) (to-list (tremainder (tensor '(-4 5) 'int64) 3)))
+              (assert-equal '(-4 3) (to-list (floor-divide (tensor '(-7 7) 'int64) 2)))
+              (assert-equal 'int64 (dtype (floor-divide (tensor '(-7 7) 'int64) 2)))))
+          (make-test
+            "comparisons give bool tensors and take a number on either side"
+            (lambda ()
+              (let ((x (tensor '(1.0 2.0 3.0))))
+                (assert-equal '(#t #f #f) (to-list (t< x 2)))
+                (assert-equal '(#t #t #f) (to-list (t<= x 2)))
+                (assert-equal '(#f #f #t) (to-list (t> x 2)))
+                (assert-equal '(#f #t #t) (to-list (t>= x 2)))
+                (assert-equal '(#f #t #f) (to-list (t= 2 x)))
+                (assert-equal 'bool (dtype (t= x x))))))
+          (make-test
+            "logical operators treat nonzero as true"
+            (lambda ()
+              (let ((x (tensor '(1.0 2.0 3.0))))
+                (assert-equal '(#f #t #f) (to-list (logical-and (t> x 1) (t< x 3))))
+                (assert-equal '(#t #f #t) (to-list (logical-or (t< x 2) (t> x 2))))
+                (assert-equal '(#f #t) (to-list (logical-not (tensor '(1 0) 'int64))))
+                (assert-equal '(#t #f) (to-list (logical-and (tensor '(2 0) 'int64) 1))))))
+          (make-test
+            "bitwise operators and shifts on integer tensors"
+            (lambda ()
+              (let ((i (tensor '(12 10) 'int64)))
+                (assert-equal '(4 2) (to-list (bit-and i 6)))
+                (assert-equal '(13 11) (to-list (bit-or i 1)))
+                (assert-equal '(3 5) (to-list (bit-xor i 15)))
+                (assert-equal '(24 20) (to-list (shift-left i 1)))
+                (assert-equal '(3 2) (to-list (shift-right i 2)))
+                (assert-equal 'int64 (dtype (bit-xor i 15)))
+                (assert-equal 'runtime-error (car (catch 'runtime.error (bit-and (tensor '(1.0)) 1)))))))
+          (make-test
+            "where chooses element-wise from tensors or numbers"
+            (lambda ()
+              (let ((x (tensor '(-1.0 2.0 -3.0))))
+                (assert-equal '(0.0 2.0 0.0) (to-list (where (t> x 0) x 0.0)))
+                (assert-equal '(1.0 -1.0 1.0) (to-list (where (t< x 0) 1.0 -1.0)))
+                (assert-equal 'runtime-error (car (catch 'runtime.error (where x x 0.0)))))))
+          (make-test
+            "tclamp takes numbers, tensors or #f as bounds"
+            (lambda ()
+              (assert-equal '(0.0 0.5 1.0) (to-list (tclamp (tensor '(-0.5 0.5 1.5)) 0.0 1.0)))
+              (assert-equal '(1 127) (to-list (tclamp (tensor '(1 200) 'int64) #f 127)))
+              (assert-equal 'int64 (dtype (tclamp (tensor '(1 200) 'int64) #f 127)))
+              (assert-equal '(5.0 0.5) (to-list (tclamp (tensor '(-0.5 0.5)) (tensor '(5.0 0.0)) #f)))
+              (assert-equal 'runtime-error (car (catch 'runtime.error (tclamp (tensor '(1.0)) #f #f))))))
+          (make-test
+            "index-select, gather, index and masked-select"
+            (lambda ()
+              (let ((m (reshape (arange 0 6 1) '(2 3))))
+                (assert-equal '(2.0 0.0 5.0 3.0) (to-list (index-select m 1 (tensor '(2 0) 'int64))))
+                (assert-equal '(2.0 3.0) (to-list (gather m 1 (reshape (tensor '(2 0) 'int64) '(2 1)))))
+                (assert-equal '(1 3) (shape (index m (tensor '(1) 'int64))))
+                (assert-equal '(3.0 4.0 5.0) (to-list (index m (tensor '(1) 'int64))))
+                (assert-equal '(2.0 3.0) (to-list (index (tensor '(1.0 2.0 3.0)) (t> (tensor '(1.0 2.0 3.0)) 1))))
+                (assert-equal '(4.0 5.0) (to-list (masked-select m (t> m 3))))
+                (assert-equal 'runtime-error (car (catch 'runtime.error (index-select m 1 '(0))))))))
+          (make-test
+            "stack, narrow, tflatten, expand, contiguous and bmm"
+            (lambda ()
+              (let ((m (reshape (arange 0 6 1) '(2 3))))
+                (assert-equal '(2 3) (shape (stack (list (zeros '(3)) (ones '(3))) 0)))
+                (assert-equal '(3 2) (shape (stack (list (zeros '(3)) (ones '(3))) 1)))
+                (assert-equal '(1.0 2.0 4.0 5.0) (to-list (narrow m 1 1 2)))
+                (assert-equal '(6) (shape (tflatten m)))
+                (assert-equal '(2 12) (shape (tflatten (zeros '(2 3 4)) 1)))
+                (assert-equal '(4 3) (shape (expand (zeros '(1 3)) '(4 -1))))
+                (assert-equal '(0.0 3.0 1.0 4.0 2.0 5.0) (to-list (contiguous (transpose m 0 1))))
+                (assert-equal '(2 3 5) (shape (bmm (ones '(2 3 4)) (ones '(2 4 5)))))
+                (assert-equal 120.0 (item (tsum (bmm (ones '(2 3 4)) (ones '(2 4 5))))))
+                (assert-equal 'runtime-error (car (catch 'runtime.error (stack (list m 1) 0)))))))
+          (make-test
+            "cumsum, tany and tall"
+            (lambda ()
+              (let ((m (reshape (arange 0 6 1) '(2 3))))
+                (assert-equal '(1 3 6) (to-list (cumsum (tensor '(1 2 3) 'int64) 0)))
+                (assert-equal '(0.0 1.0 3.0 3.0 7.0 12.0) (to-list (cumsum m 1)))
+                (assert-equal #t (item (tany (t> m 4))))
+                (assert-equal #f (item (tall (t> m 0))))
+                (assert-equal '(#f #t) (to-list (tall (t> m 0) 1)))
+                (assert-equal '(#t #t #t) (to-list (tany (t> m 0) 0))))))
+          (make-test
+            "randperm is a permutation, repeatable from manual-seed"
+            (lambda ()
+              (manual-seed 11)
+              (let ((p (randperm 10)))
+                (manual-seed 11)
+                (assert-equal (to-list p) (to-list (randperm 10)))
+                (assert-equal 'int64 (dtype p))
+                (assert-equal 45 (item (tsum p)))
+                (assert-equal 9 (item (tmax p)))
+                (assert-equal 0 (item (tmin p)))
+                (assert-equal 'int32 (dtype (randperm 3 'int32))))))
+          (make-test
             "a tensor fill gives the vector fill of the same generator state"
             (lambda ()
               (assert-equal (vector->list (random:normal-vector! (random:new 5 'stream 2) 6))

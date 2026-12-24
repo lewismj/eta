@@ -107,6 +107,14 @@ Done 2026-12-24, all tests pass. Still to do: PractRand by hand, and the stream 
 
 ## 4. Torch: tensor operations
 
+Written 2026-12-24, awaiting build and tests. As planned, with these choices:
+
+- `clamp`, `square`, `remainder` and `flatten` are already std.math, core and std.collections names, so std.torch exports `tclamp`, `tsquare`, `tremainder` and `tflatten`, like `tabs` (the primitives are `torch/clamp` and so on). `tpow`, `tany` and `tall` as planned.
+- Element-wise, comparison, logical and bitwise operators all take a number for either argument, as `t+` does; `where` takes numbers for both values; `tclamp` takes a number, a tensor or `#f` for each bound.
+- `flatten` takes optional start and end dimensions; `tany` and `tall` an optional dimension; `randperm` an optional dtype (int64 by default) and uses the generator `manual-seed` seeds.
+- `index` takes one index or bool tensor on dimension 0; multi-dimensional indexing is not in this step.
+- `def_unary` now registers the unary operators (the old ones included), and `cat` and `stack` share one list reader that rejects anything but a list of tensors.
+
 Element-wise and comparison:
 
 - `clamp` (min and max, either may be `#f`), `tpow`, `square`, `remainder`, `floor-divide`.

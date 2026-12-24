@@ -334,6 +334,7 @@ Tensors and modules can be moved between CPU and GPU:
 | `ones` | `(shape [dtype])` | Tensor filled with 1 |
 | `zeros` | `(shape [dtype])` | Tensor filled with 0 |
 | `randn` | `(shape [dtype])` | Tensor from normal distribution (floating dtype) |
+| `randperm` | `(n [dtype])` | 0 .. n-1 in a random order, `int64` by default; seeded by `manual-seed` |
 | `manual-seed` | `(seed)` | Set torch RNG seed for reproducible sampling |
 | `fill-uniform!` | `(t g [antithetic])` | Fill floating `t` with the uniforms `random:uniform-vector!` would draw from the std.random generator `g`; returns `t` |
 | `fill-normal!` | `(t g [antithetic] [inverse \| ziggurat])` | The same with normals: the streams of a vector Monte Carlo, on the tensor's device |
@@ -362,8 +363,24 @@ An error raised inside libtorch (a shape mismatch, an operation a dtype does not
 | Function | Description |
 |----------|-------------|
 | `t+`, `t-`, `t*`, `t/` | Element-wise arithmetic; either argument may be a number, e.g. `(t* x 2.0)`. A number keeps the tensor's dtype, except a flonum with an integer tensor, which gives the default dtype |
+| `tpow`, `tsquare` | Power, square |
+| `tremainder`, `floor-divide` | Python's `%` and `//`: remainder with the sign of the divisor, quotient rounded toward negative infinity |
 | `matmul` | Matrix multiplication |
 | `dot` | Dot product (flattened) |
+| `bmm` | Batched matrix product, `(b n m)` by `(b m p)` gives `(b n p)` |
+
+### Comparison, Logical and Bitwise
+
+Either argument may be a number. Comparisons and logical operators give `bool` tensors.
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `t=`, `t<`, `t<=`, `t>`, `t>=` | `(a b)` | Element-wise comparison |
+| `logical-and`, `logical-or` / `logical-not` | `(a b)` / `(a)` | Logical operators; nonzero is true |
+| `bit-and`, `bit-or`, `bit-xor` | `(a b)` | Bitwise operators on integer or `bool` tensors |
+| `shift-left`, `shift-right` | `(a n)` | Shifts on integer tensors; `shift-right` keeps the sign |
+| `where` | `(condition a b)` | `a` where the `bool` tensor `condition` is true, else `b`; tensors or numbers |
+| `tclamp` | `(t min max)` | Limit to [`min`, `max`]; each bound a number, tensor or `#f`, at least one given |
 
 ### Linear Algebra and Sampling
 
@@ -391,6 +408,22 @@ An error raised inside libtorch (a shape mismatch, an operation a dtype does not
 | `transpose` | `(t d0 d1)` | Swap two dimensions |
 | `squeeze` / `unsqueeze` | `(t [dim])` | Remove / add size-1 dimension |
 | `cat` | `(tensor-list dim)` | Concatenate along dimension |
+| `stack` | `(tensor-list dim)` | Join equal-shaped tensors along a new dimension |
+| `narrow` | `(t dim start length)` | View of `length` entries of `dim` from `start` |
+| `tflatten` | `(t [start-dim [end-dim]])` | Merge dimensions into one (all by default) |
+| `expand` | `(t shape)` | View repeating size-1 dimensions; `-1` keeps a dimension |
+| `contiguous` | `(t)` | Contiguous copy of a strided view (or `t` itself) |
+
+### Indexing
+
+Index tensors are `int64` or `int32`; a mask is a `bool` tensor.
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `index-select` | `(t dim index)` | Entries of `dim` at the 1-D `index` |
+| `gather` | `(t dim index)` | Pick along `dim` by `index`, shaped like the result |
+| `index` | `(t i)` | `t[i]` on dimension 0; `i` an index or `bool` tensor |
+| `masked-select` | `(t mask)` | Elements where `mask` is true, as a 1-D tensor |
 
 ### Reductions
 
@@ -400,6 +433,8 @@ An error raised inside libtorch (a shape mismatch, an operation a dtype does not
 | `tsum`, `mean` | Sum, mean of all elements |
 | `tmax`, `tmin` | Maximum, minimum |
 | `argmax`, `argmin` | Index of max / min |
+| `cumsum` | `(t dim)` — running sums along `dim` |
+| `tany`, `tall` | `(t [dim])` — any / all elements nonzero, whole tensor or along `dim` |
 
 ### Conversion
 

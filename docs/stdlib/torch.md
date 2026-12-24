@@ -19,6 +19,7 @@ default dtype, `float64` unless `set-default-dtype!` changed it.
 | `(ones shape [dtype])` | Tensor of ones. |
 | `(zeros shape [dtype])` | Tensor of zeros. |
 | `(randn shape [dtype])` | Standard-normal samples; `dtype` floating. |
+| `(randperm n [dtype])` | The integers 0 .. n-1 in a random order; `int64` unless `dtype` says otherwise. Seeded by `manual-seed`. |
 | `(arange start end step [dtype])` | 1-D range tensor. |
 | `(linspace start end n)` | Linearly spaced 1-D tensor. |
 | `(from-list xs [dtype])` | 1-D tensor from a flat list of numbers or booleans (`#t` is 1). |
@@ -56,6 +57,29 @@ except that a flonum with an integer tensor gives the default dtype.
 | `(texp a)` | Exponential. |
 | `(tlog a)` | Natural log. |
 | `(tsqrt a)` | Square root. |
+| `(tsquare a)` | Square. |
+| `(tpow a b)` | Power. |
+| `(tremainder a b)` | Remainder with the sign of `b`, as Python's `%`. |
+| `(floor-divide a b)` | Quotient rounded toward negative infinity, as Python's `//`. |
+
+The `t` prefix on `tabs`, `tsquare`, `tremainder` and the rest keeps them
+from shadowing the number functions of the same name in core, `std.math`
+and `std.collections`.
+
+## Comparison, logical and bitwise
+
+Element-wise, and either argument may be a number. Comparisons and logical
+operators give `bool` tensors; logical operators treat any nonzero value as
+true. Bitwise operators and shifts take integer or `bool` tensors.
+
+| Symbol | Description |
+| --- | --- |
+| `(t= a b)`, `(t< a b)`, `(t<= a b)`, `(t> a b)`, `(t>= a b)` | Comparisons. |
+| `(logical-and a b)`, `(logical-or a b)`, `(logical-not a)` | Logical operators. |
+| `(bit-and a b)`, `(bit-or a b)`, `(bit-xor a b)` | Bitwise operators. |
+| `(shift-left a n)`, `(shift-right a n)` | Shifts; `shift-right` keeps the sign. |
+| `(where condition a b)` | `a` where the `bool` tensor `condition` is true, else `b`; `a` and `b` tensors or numbers. |
+| `(tclamp t min max)` | `t` limited to [`min`, `max`]; each bound a number, a tensor or `#f` for none, at least one given. |
 
 ## Linear algebra
 
@@ -63,6 +87,7 @@ except that a flonum with an integer tensor gives the default dtype.
 | --- | --- |
 | `(matmul a b)` | Matrix multiplication. |
 | `(dot a b)` | Dot product. |
+| `(bmm a b)` | Batched matrix product: `(b n m)` by `(b m p)` gives `(b n p)`. |
 | `(cholesky a)` | Cholesky factor. |
 | `(matrix-exp a)` | Matrix exponential. |
 | `(mvnormal mean cov n)` | Sample multivariate normals. |
@@ -89,7 +114,23 @@ except that a flonum with an integer tensor gives the default dtype.
 | `(squeeze t [dim])` | Drop unit dimensions. |
 | `(unsqueeze t dim)` | Insert a unit dimension. |
 | `(cat tensors dim)` | Concatenate along `dim`. |
+| `(stack tensors dim)` | Join equal-shaped tensors along a new dimension `dim`. |
+| `(narrow t dim start length)` | A view of `length` entries of `dim` from `start`. |
+| `(tflatten t [start-dim [end-dim]])` | Merge dimensions `start-dim` .. `end-dim` (all by default) into one. |
+| `(expand t shape)` | A view repeating size-1 dimensions to `shape`; `-1` keeps a dimension. |
+| `(contiguous t)` | `t`, or a contiguous copy if `t` is a strided view. |
 | `(fact-table->tensor table cols)` | Build a tensor from selected columns. |
+
+## Indexing
+
+Index tensors are `int64` (or `int32`); a mask is a `bool` tensor.
+
+| Symbol | Description |
+| --- | --- |
+| `(index-select t dim index)` | The entries of `dim` at the 1-D `index`. |
+| `(gather t dim index)` | Picks along `dim` by `index`, which has the shape of the result: for a matrix and dim 1, `out[i][j] = t[i][index[i][j]]`. |
+| `(index t i)` | `t[i]` on dimension 0, with `i` an index or `bool` tensor. |
+| `(masked-select t mask)` | The elements where `mask` is true, as a 1-D tensor. |
 
 ## Reductions
 
@@ -101,6 +142,8 @@ except that a flonum with an integer tensor gives the default dtype.
 | `(tmin t)` | Minimum. |
 | `(argmax t)` | Index of the maximum (flattened). |
 | `(argmin t)` | Index of the minimum (flattened). |
+| `(cumsum t dim)` | Running sums along `dim`; integer and `bool` tensors sum in `int64`. |
+| `(tany t [dim])`, `(tall t [dim])` | Whether any or all elements are nonzero, over the whole tensor or along `dim`; a `bool` tensor. |
 | `(item t)` | The value of a one-element tensor: a fixnum for integer dtypes, a boolean for `bool`, otherwise a flonum. |
 | `(to-list t)` | All elements as a flat list, converted as by `item`. |
 | `(numel t)` | Number of elements. |

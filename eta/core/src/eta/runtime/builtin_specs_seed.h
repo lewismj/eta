@@ -564,6 +564,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("torch/ones",      1, true);
     r("torch/zeros",     1, true);
     r("torch/randn",     1, true);
+    r("torch/randperm",  1, true);
     r("torch/manual-seed", 1, false);
     r("torch/fill-uniform!", 2, true);
     r("torch/fill-normal!",  2, true);
@@ -585,8 +586,30 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("torch/sub",       2, false);
     r("torch/mul",       2, false);
     r("torch/div",       2, false);
+    r("torch/pow",       2, false);
+    r("torch/remainder", 2, false);
+    r("torch/floor-divide", 2, false);
+
+    /// Comparison, logical and bitwise
+    r("torch/eq",        2, false);
+    r("torch/lt",        2, false);
+    r("torch/le",        2, false);
+    r("torch/gt",        2, false);
+    r("torch/ge",        2, false);
+    r("torch/logical-and", 2, false);
+    r("torch/logical-or",  2, false);
+    r("torch/bit-and",   2, false);
+    r("torch/bit-or",    2, false);
+    r("torch/bit-xor",   2, false);
+    r("torch/shift-left",  2, false);
+    r("torch/shift-right", 2, false);
+    r("torch/where",     3, false);
+    r("torch/clamp",     3, false);
+
+    /// Linear algebra
     r("torch/matmul",    2, false);
     r("torch/dot",       2, false);
+    r("torch/bmm",       2, false);
     r("torch/cholesky",  1, false);
     r("torch/matrix-exp", 1, false);
     r("torch/mvnormal",  2, false);
@@ -597,9 +620,11 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("torch/exp",       1, false);
     r("torch/log",       1, false);
     r("torch/sqrt",      1, false);
+    r("torch/square",    1, false);
     r("torch/relu",      1, false);
     r("torch/sigmoid",   1, false);
     r("torch/tanh",      1, false);
+    r("torch/logical-not", 1, false);
     r("torch/softmax",   2, false);
 
     /// Shape
@@ -609,6 +634,15 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("torch/squeeze",   1, false);
     r("torch/unsqueeze", 2, false);
     r("torch/cat",       2, false);
+    r("torch/stack",     2, false);
+    r("torch/narrow",    4, false);
+    r("torch/flatten",   1, true);
+    r("torch/expand",    2, false);
+    r("torch/contiguous", 1, false);
+    r("torch/index-select", 3, false);
+    r("torch/gather",    3, false);
+    r("torch/index",     2, false);
+    r("torch/masked-select", 2, false);
     r("torch/fact-table->tensor", 2, false);
     r("torch/column-l2-norm", 2, false);
 
@@ -619,6 +653,9 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("torch/min",       1, false);
     r("torch/argmax",    1, false);
     r("torch/argmin",    1, false);
+    r("torch/cumsum",    2, false);
+    r("torch/any",       1, true);
+    r("torch/all",       1, true);
 
     /// Conversion
     r("torch/item",      1, false);
