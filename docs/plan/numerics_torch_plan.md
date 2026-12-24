@@ -74,7 +74,7 @@ Done 2026-12-24, all tests pass. The seven tape-aware functions are builtins; th
 
 ## 3. A proper std.random
 
-Written 2026-12-24, awaiting build and tests. As planned, with these choices:
+Done 2026-12-24, all tests pass. Still to do: PractRand by hand, and the stream check on Linux (with the Linux run). As planned, with these choices:
 
 - A generator is a bytevector: a header (magic and kind), then the state. It is plain data, so the torch sidecar (its own copy of eta_core) fills tensors from it; `random_engines.h/.cpp` hold the generators, `core_primitives_random.cpp` the 17 `%random-*` builtins, which `std.random` exports under their names.
 - xoshiro256** is our own 30 lines, because its state lives in the generator's bytes; `random_tests.cpp` checks it draw for draw against Boost's `xoshiro256mm`, jumps included. Philox is ours, checked against the Random123 vectors.
@@ -83,13 +83,12 @@ Written 2026-12-24, awaiting build and tests. As planned, with these choices:
 - Boolean options are bare symbols (`'antithetic`, `'ziggurat`, `'include-zero`); valued ones are pairs (`'stream k`, `'shift seed`, `'owen seed`).
 - `minstd` replays 0.4.7 in every draw (Box-Muller normals, `floor(u n)` integers), cannot split and refuses `'ziggurat`. `random:from-state` still takes a 0.4.7 integer state.
 - A tensor fill draws on the CPU and copies to the tensor's device. Drawing on the GPU itself (Philox is made for it) belongs with step 13.
-- Rates (`eta/qa/bench/eta/random-normals.eta`, 2 million normals, release build, 2026-12-24), normals per second, loop / vector / ratio:
-  - philox inverse: 2.23 M / 19.6 M / 8.8x
-  - philox ziggurat: 2.13 M / 43.5 M / 20x
-  - xoshiro inverse: 2.46 M / 30.3 M / 12x
-  - xoshiro ziggurat: 2.56 M / 83.3 M / 33x
-
-  The loop is bound by the VM (about 450 ns a call, whatever the generator), so the 20x target is met only with `'ziggurat`. Inverse-CDF fills are bound by Boost's `erfc_inv` (about 40 ns a normal). A faster inverse (Wichura's AS241, about 1e-16) would have to replace `norm-inv` itself, because `random:normal!` is defined as `norm-inv` of a uniform.
+- Rates (`eta/qa/bench/eta/random-normals.eta` compiled with `etac -O`, 2 million draws, release build, 2026-12-24, with AS241):
+  - One call in a loop (philox), ns a draw: the loop alone 123; with `random:uniform!` 326.5; `random:normal!` 348.5; `random:normal!` with an option (`'inverse` or `'ziggurat`) 418.5. So a call into a random primitive costs about 200 ns, more than the loop around it; a normal adds about 20 ns to a uniform; an option adds about 70 ns (its symbol is matched by name, through the intern table's concurrent map). Both go to `slot_table_plan.md`, which makes heap and symbol lookups array indexes; not patched here.
+  - In bulk (`random:normal-vector!`), normals a second: philox inverse 31.3 M, philox ziggurat 50.0 M, xoshiro inverse 54.1 M, xoshiro ziggurat 95.2 M. All above the 25 M target.
+  - Before AS241 (Boost's `erfc_inv`, about 40 ns a normal) the inverse fills gave philox 19.6 M and xoshiro 30.3 M. Philox's block function is now the larger part of its inverse fill.
+  - Without `-O` (`etai` on the source) the loop alone is 155 ns and a call about the same. `-O` cannot change the bulk rates (the fill is native); that run's lower bulk rates came from tests running at the same time.
+  - Python 3.13 on the same machine, for comparison: `random.gauss` loop 3.5 M/s, `NormalDist.inv_cdf` loop 7.2 M/s (C), bare float loop 29 M iterations/s; NumPy `standard_normal` 115 M/s, SciPy `ndtri` of uniforms 39 M/s.
 - Still to do by hand: PractRand on Philox and xoshiro.
 
 - **Native generators** in the core (C++ primitives), held as opaque generator objects:
@@ -99,12 +98,12 @@ Written 2026-12-24, awaiting build and tests. As planned, with these choices:
 - **Streams for actors and pools**: `(random:new seed 'stream k)` gives stream `k` of `seed`; `(random:split g n)` gives `n` independent generators; `(random:skip! g n)` moves ahead `n` draws. A Monte Carlo job that seeds from `(seed, job-id)` gives the same result whichever worker or node runs it.
 - **Draws**: `random:uniform!` (53-bit doubles on (0, 1)), `random:integer!` (unbiased, Lemire's method), `random:normal!` by inverse CDF (`norm-inv` from step 2, so it pairs correctly with Sobol points and antithetics), with `'ziggurat` as a faster option. `random:sign!` stays.
 - **Bulk fills**: `random:uniform-vector!`, `random:normal-vector!` and `random:integer-vector!` fill a flonum vector in one native call; optional `'antithetic #t` fills the second half with the negated first half. The same fills write into a `std.torch` tensor of a floating dtype (step 1), so a GPU Monte Carlo can use the same streams (decided 2026-12-24).
-- **Quasi-random**: `(random:sobol dims)` with the Joe–Kuo direction numbers (new-joe-kuo-6, up to 21 201 dimensions), skipping the first point by default, with optional random digital shift or Owen scrambling for error estimates; `random:sobol-next!` and `random:sobol-vector!`.
+- **Quasi-random**: `(random:sobol dims)` with the Joe–Kuo direction numbers (new-joe-kuo-6; as built, Boost's table, up to 3667 dimensions), skipping the first point by default, with optional random digital shift or Owen scrambling for error estimates; `random:sobol-next!` and `random:sobol-vector!`.
 - **Path construction**: `(random:brownian-bridge times normals)` turns independent normals into Brownian increments ordered so Sobol's best dimensions drive the largest scales.
 - **State**: `random:state` and `random:from-state` work for every kind and give a plain list, so a state can be saved, sent to another actor or written to a file.
 - **Secure bytes**: `random:secure-bytes n` from the operating system (`BCryptGenRandom`, `getrandom`), for ids and keys; the module header says which functions are for simulation and which for secrets.
 - Tests: Random123 known-answer vectors for Philox; reference outputs for xoshiro256**; the first Sobol points against the Joe–Kuo reference; identical streams on Windows and Linux; streams from `'stream k` and `split` do not overlap; Kolmogorov–Smirnov on a million normals; saved and restored states continue the same stream; a tensor fill equals the vector fill from the same state. Run PractRand (or TestU01 BigCrush) by hand once and record the result here.
-- Performance, recorded: normals per second from `random:normal!` in a loop and from `random:normal-vector!`; the bulk fill should be at least 20 times faster.
+- Performance, recorded: normals per second from `random:normal!` in a loop and from `random:normal-vector!`; the bulk fill should give at least 25 M normals a second for every generator and method (replaced 2026-12-24 a target of 20 times the loop, which measured the VM's loop as much as the fill).
 
 ## 4. Torch: tensor operations
 

@@ -61,7 +61,7 @@ error when given a value being differentiated.
 | Symbol | Description |
 | --- | --- |
 | `(norm-pdf x)` | Standard normal density. |
-| `(norm-inv p)` | Inverse standard normal CDF: `-inf` at 0, `+inf` at 1. |
+| `(norm-inv p)` | Inverse standard normal CDF, by Wichura's AS241 (about 1e-16 relative): `-inf` at 0, `+inf` at 1. |
 | `(erf-inv x)` | Inverse error function, for `x` in (-1, 1). |
 | `(sinh x)`, `(cosh x)` | Hyperbolic sine and cosine. |
 | `(gamma-fn x)` | The gamma function: `(n-1)!` at a positive integer `n`, infinite at 0, NaN at the negative integers. |

@@ -30,7 +30,8 @@ inline double norm_pdf(double x) {
 /// Standard normal CDF, through erfc so the lower tail keeps its precision.
 double norm_cdf(double x);
 
-/// Inverse standard normal CDF, through erfc_inv for the same reason.
+/// Inverse standard normal CDF, by Wichura's AS241 (about 1e-16 relative):
+/// -inf at 0, +inf at 1, NaN outside [0, 1].
 double norm_inv(double p);
 
 double log1p(double x);

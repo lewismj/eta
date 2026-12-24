@@ -1,36 +1,58 @@
 ;;; random-normals.eta: normals per second from std.random, one at a time
-;;; (random:normal! in a loop) and in bulk (random:normal-vector!).
+;;; (random:normal! in a loop) and in bulk (random:normal-vector!), and what
+;;; one call in the loop costs, part by part.
 ;;;
 ;;;   etai --path stdlib eta/qa/bench/eta/random-normals.eta
 ;;;
-;;; The plan (docs/plan/numerics_torch_plan.md, step 3) asks the bulk fill to
-;;; be at least 20 times faster; record the numbers there.
+;;; The plan (docs/plan/numerics_torch_plan.md, step 3) records the results.
 (module bench.random-normals
   (import std.random std.time)
   (begin
     (define n 2000000)
-
-    (defun loop-normals (g method)
-      (let loop ((i 0) (acc 0.0))
-        (if (< i n) (loop (+ i 1) (+ acc (random:normal! g method))) acc)))
 
     (defun rate (label thunk)
       (let* ((start (time:monotonic-ms)) (result (thunk)) (ms (max 1 (- (time:monotonic-ms) start))))
         (display label)
         (display ": ")
         (display (exact (round (/ (* n 1000.0) ms))))
-        (display " normals/s (")
-        (display ms)
-        (display " ms)")
+        (display " per s, ")
+        (display (/ (round (/ (* ms 10000000.0) n)) 10.0))
+        (display " ns each")
         (newline)))
 
+    ;; The loop alone, then the loop with each kind of call in it. The
+    ;; differences are what each addition costs.
+    (defun empty-loop ()
+      (let loop ((i 0) (acc 0.0))
+        (if (< i n) (loop (+ i 1) (+ acc 1.0)) acc)))
+
+    (defun uniform-loop (g)
+      (let loop ((i 0) (acc 0.0))
+        (if (< i n) (loop (+ i 1) (+ acc (random:uniform! g))) acc)))
+
+    (defun normal-loop (g)
+      (let loop ((i 0) (acc 0.0))
+        (if (< i n) (loop (+ i 1) (+ acc (random:normal! g))) acc)))
+
+    (defun normal-loop-with (g method)
+      (let loop ((i 0) (acc 0.0))
+        (if (< i n) (loop (+ i 1) (+ acc (random:normal! g method))) acc)))
+
+    (display "One call in a loop (philox):")
+    (newline)
+    (rate "  the loop alone" empty-loop)
+    (rate "  random:uniform!" (lambda () (uniform-loop (random:new 1))))
+    (rate "  random:normal!" (lambda () (normal-loop (random:new 1))))
+    (rate "  random:normal! 'inverse (an option)" (lambda () (normal-loop-with (random:new 1) 'inverse)))
+    (rate "  random:normal! 'ziggurat" (lambda () (normal-loop-with (random:new 1) 'ziggurat)))
+
+    (display "In bulk (random:normal-vector!):")
+    (newline)
     (for-each
       (lambda (kind)
         (for-each
           (lambda (method)
-            (rate (string-append (symbol->string kind) " " (symbol->string method) " loop")
-                  (lambda () (loop-normals (random:new 1 kind) method)))
-            (rate (string-append (symbol->string kind) " " (symbol->string method) " vector")
+            (rate (string-append "  " (symbol->string kind) " " (symbol->string method))
                   (lambda () (random:normal-vector! (random:new 1 kind) n method))))
           '(inverse ziggurat)))
       '(philox xoshiro))))

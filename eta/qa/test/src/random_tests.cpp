@@ -10,9 +10,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <span>
 #include <vector>
 
+#include <boost/math/special_functions/erf.hpp>
 #include <boost/random/sobol.hpp>
 #include <boost/random/xoshiro.hpp>
 
@@ -222,6 +224,33 @@ BOOST_AUTO_TEST_CASE(secure_bytes_vary) {
     BOOST_REQUIRE(a.has_value() && b.has_value());
     BOOST_TEST(a->size() == 64u);
     BOOST_TEST(*a != *b);
+}
+
+/// norm_inv is our AS241; Boost's erfc_inv is the reference, over both tails
+/// from 1e-300 and the middle. Against a 60-digit reference AS241 is within
+/// 7.5e-16 on this grid; the bound leaves room for erfc_inv's own error.
+BOOST_AUTO_TEST_CASE(norm_inv_matches_boost) {
+    const auto reference = [](double p) { return -std::numbers::sqrt2 * boost::math::erfc_inv(2.0 * p); };
+    double worst = 0.0;
+    for (double lg = -300.0; lg < -0.302; lg += 0.0625) {
+        const double p = std::pow(10.0, lg);
+        for (const double x : {p, 1.0 - p, 0.5 - p / 2}) {
+            if (x <= 0.0 || x >= 1.0) continue;
+            const double want = reference(x);
+            const double got = eta::runtime::special::norm_inv(x);
+            const double rel = want == 0.0 ? std::fabs(got) : std::fabs(got - want) / std::fabs(want);
+            worst = std::max(worst, rel);
+            BOOST_TEST_CONTEXT("p = " << x) { BOOST_TEST(rel < 2e-15); }
+        }
+    }
+    BOOST_TEST_MESSAGE("norm_inv: worst relative difference from erfc_inv " << worst);
+    BOOST_TEST(eta::runtime::special::norm_inv(0.5) == 0.0);
+    BOOST_TEST(std::isinf(eta::runtime::special::norm_inv(0.0)));
+    BOOST_TEST(eta::runtime::special::norm_inv(0.0) < 0.0);
+    BOOST_TEST(std::isinf(eta::runtime::special::norm_inv(1.0)));
+    BOOST_TEST(std::isnan(eta::runtime::special::norm_inv(-0.1)));
+    BOOST_TEST(std::isnan(eta::runtime::special::norm_inv(1.5)));
+    BOOST_TEST(std::isnan(eta::runtime::special::norm_inv(std::nan(""))));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
