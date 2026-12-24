@@ -303,6 +303,33 @@ std::expected<std::optional<std::chrono::milliseconds>, RuntimeError> decode_rec
     return std::chrono::milliseconds(numeric.int_val);
 }
 
+/// A mailbox limit: a positive integer, or #f or 0 for none (0 returned).
+std::expected<std::size_t, RuntimeError> decode_mailbox_limit(
+    Heap& heap,
+    LispVal value,
+    std::string_view op_name) {
+    if (value == nanbox::False) return std::size_t{0};
+    auto numeric = classify_numeric(value, heap);
+    if (!numeric.is_valid() || !numeric.is_fixnum() || numeric.int_val < 0) {
+        return std::unexpected(RuntimeError{VMError{
+            RuntimeErrorCode::TypeError,
+            std::string(op_name) + ": a mailbox limit is a non-negative integer or #f"}});
+    }
+    return static_cast<std::size_t>(numeric.int_val);
+}
+
+/// 'refuse or 'stop.
+std::expected<actor::MailboxFullAction, RuntimeError> decode_on_full(
+    InternTable& intern_table,
+    LispVal value,
+    std::string_view op_name) {
+    if (symbol_eq(value, intern_table, "refuse")) return actor::MailboxFullAction::Refuse;
+    if (symbol_eq(value, intern_table, "stop")) return actor::MailboxFullAction::Stop;
+    return std::unexpected(RuntimeError{VMError{
+        RuntimeErrorCode::TypeError,
+        std::string(op_name) + ": on full is 'refuse or 'stop"}});
+}
+
 std::expected<actor::ActorSystem::MonitorRef, RuntimeError> decode_monitor_ref(
     Heap& heap,
     LispVal value,
@@ -384,6 +411,8 @@ std::expected<LispVal, RuntimeError> decode_exit_reason(
             return memory::factory::make_symbol(intern_table, "bad-cookie");
         case ExitKind::NoProc:
             return memory::factory::make_symbol(intern_table, "noproc");
+        case ExitKind::MailboxFull:
+            return memory::factory::make_symbol(intern_table, "mailbox-full");
         case ExitKind::Custom:
             return decode_binary_payload(reason.payload, heap, intern_table);
     }
@@ -500,6 +529,8 @@ std::expected<LispVal, RuntimeError> encode_send_status(
             return memory::factory::make_symbol(intern_table, "no-route");
         case actor::ActorSystem::SendStatus::TransportError:
             return memory::factory::make_symbol(intern_table, "transport-error");
+        case actor::ActorSystem::SendStatus::MailboxFull:
+            return memory::factory::make_symbol(intern_table, "mailbox-full");
     }
 
     return std::unexpected(RuntimeError{VMError{
@@ -768,6 +799,25 @@ void PrimReg::register_actor_bridge() {
                 auto self = expect_current_pid(vm, "%actor-spawn");
                 if (!self.has_value()) return std::unexpected(self.error());
                 for (std::size_t i = 1; i < args.size(); ++i) {
+                    if (symbol_eq(args[i], intern_table, "mailbox-limit")
+                        || symbol_eq(args[i], intern_table, "on-full")) {
+                        const bool limit = symbol_eq(args[i], intern_table, "mailbox-limit");
+                        if (i + 1 >= args.size()) {
+                            return std::unexpected(RuntimeError{VMError{
+                                RuntimeErrorCode::TypeError,
+                                "%actor-spawn: 'mailbox-limit and 'on-full take a value"}});
+                        }
+                        if (limit) {
+                            auto n = decode_mailbox_limit(heap, args[++i], "%actor-spawn");
+                            if (!n.has_value()) return std::unexpected(n.error());
+                            options.mailbox_limit = *n;
+                        } else {
+                            auto action = decode_on_full(intern_table, args[++i], "%actor-spawn");
+                            if (!action.has_value()) return std::unexpected(action.error());
+                            options.on_full = *action;
+                        }
+                        continue;
+                    }
                     const bool link_to = symbol_eq(args[i], intern_table, "link-to");
                     const bool monitor_by = symbol_eq(args[i], intern_table, "monitor-by");
                     if (link_to || monitor_by) {
@@ -794,7 +844,8 @@ void PrimReg::register_actor_bridge() {
                     } else {
                         return std::unexpected(RuntimeError{VMError{
                             RuntimeErrorCode::TypeError,
-                            "%actor-spawn: options are 'link, 'monitor, 'link-to pid and 'monitor-by pid"}});
+                            "%actor-spawn: options are 'link, 'monitor, 'link-to pid, 'monitor-by pid, "
+                            "'mailbox-limit n and 'on-full 'refuse|'stop"}});
                     }
                 }
             }
@@ -1051,6 +1102,28 @@ void PrimReg::register_actor_bridge() {
             const bool ok = vm->actor_system()->set_trap_exit(*pid, enabled);
             if (!ok) return nanbox::False;
             return enabled ? nanbox::True : nanbox::False;
+        });
+
+    /// (%actor-set-mailbox-limit! limit [on-full]): for the calling actor;
+    /// limit #f or 0 removes it, on-full is 'refuse (default) or 'stop.
+    env.register_builtin("%actor-set-mailbox-limit!", 1, true,
+        [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+            [[maybe_unused]] auto& heap = rt.heap();
+            [[maybe_unused]] auto& intern_table = rt.intern_table();
+            [[maybe_unused]] auto* vm = rt.vm();
+            auto pid = expect_current_pid(vm, "%actor-set-mailbox-limit!");
+            if (!pid.has_value()) return std::unexpected(pid.error());
+
+            auto limit = decode_mailbox_limit(heap, args[0], "%actor-set-mailbox-limit!");
+            if (!limit.has_value()) return std::unexpected(limit.error());
+            auto on_full = actor::MailboxFullAction::Refuse;
+            if (args.size() > 1) {
+                auto action = decode_on_full(intern_table, args[1], "%actor-set-mailbox-limit!");
+                if (!action.has_value()) return std::unexpected(action.error());
+                on_full = *action;
+            }
+            const bool ok = vm->actor_system()->set_mailbox_limit(*pid, *limit, on_full);
+            return ok ? nanbox::True : nanbox::False;
         });
 
     env.register_builtin("%actor-link", 1, false,

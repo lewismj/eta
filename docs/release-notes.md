@@ -27,6 +27,12 @@
   `gen-server-caller` gives the caller's pid.
 - `supervisor-start/checked` and `supervisor-start-link/checked`; child spec
   options `'acks-start` and `'start-timeout`.
+- Mailbox limits: `(set-mailbox-limit! n ['refuse|'stop])` for the calling
+  actor, `(spawn thunk 'mailbox-limit n 'on-full 'stop)` before an actor runs,
+  and gen-server options `'mailbox-limit` and `'on-full`. A message to a full
+  mailbox is dropped; with `'refuse` the sender's `send/checked` gives
+  `'mailbox-full`, with `'stop` the actor exits with reason `'mailbox-full`
+  (also across nodes). EXIT and DOWN always get in. No limit is the default.
 
 ### Changed
 
@@ -59,6 +65,8 @@
   up. A child that does not start stops the start: `supervisor-start` returns
   `#f`, and the reason is `(shutdown (failed-to-start id reason))`.
 - `supervisor-start-child` returns `(ok pid)` or `(error reason)`.
+- An actor's exit finds its monitors by target instead of looking through
+  every monitor in the process, so exits stay quick with many monitors.
 
 ### Fixed
 

@@ -44,6 +44,7 @@ Supported options:
   call/cast/stop.
 - `'trap-exit` enables `trap-exit!` when the server starts.
 - `'timeout` is how long start waits for `'init` (ms, default 5000).
+- `'mailbox-limit` and `'on-full` limit the server's mailbox (see `set-mailbox-limit!`).
 
 A start that fails says why: `'init` returned `(stop reason)` or something
 else (`(bad-return init value)`), raised an error (`(error "message"

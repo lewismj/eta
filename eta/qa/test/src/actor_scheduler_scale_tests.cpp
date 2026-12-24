@@ -1,17 +1,21 @@
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <iomanip>
+#include <iostream>
 #include <fstream>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -634,6 +638,77 @@ BOOST_AUTO_TEST_CASE(pool_soak_opt_in_non_pr_lane) {
     }
 
     BOOST_TEST(iterations > 0u);
+}
+
+/**
+ * How messaging scales with scheduler threads (actor plan step 4). Pairs of
+ * actors ping-pong independently, so with no shared lock the time would
+ * fall as threads are added; the system-wide lock is what stops it. Opt-in:
+ * ETA_ACTOR_CONTENTION_PROFILE=1 (pairs and rounds: ETA_ACTOR_CONTENTION_PAIRS,
+ * ETA_ACTOR_CONTENTION_ROUNDS). Reports; asserts only that every pair finished.
+ */
+BOOST_AUTO_TEST_CASE(pool_lock_contention_profile_opt_in) {
+    if (!parse_bool_env_flag("ETA_ACTOR_CONTENTION_PROFILE")) {
+        BOOST_TEST_MESSAGE("ETA_ACTOR_CONTENTION_PROFILE not set; skipping contention profile");
+        return;
+    }
+    const auto pairs = parse_size_t_env("ETA_ACTOR_CONTENTION_PAIRS", 64u);
+    const auto rounds = parse_size_t_env("ETA_ACTOR_CONTENTION_ROUNDS", 2000u);
+    const auto messages = static_cast<double>(pairs * rounds * 2u);
+
+    std::cout << "actor lock contention: " << pairs << " pairs x " << rounds
+              << " round trips, " << std::thread::hardware_concurrency()
+              << " hardware threads\n";
+    std::cout << "  schedulers      ms    messages/s   vs 1 thread\n";
+
+    double base_rate = 0.0;
+    for (const std::size_t threads : {1u, 4u, 16u}) {
+        ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+        ScopedEnvVar scheduler_threads("ETA_ACTOR_SCHEDULERS", std::to_string(threads));
+        DriverHarness harness;
+
+        std::ostringstream src;
+        src << "(module actor.scheduler.contention_" << threads << "\n"
+            << "  (import std.actor std.time)\n"
+            << "  (export result)\n"
+            << "  (define parent (self))\n"
+            << "  (defun pong-loop ()\n"
+            << "    (let ((msg (receive-after 'wait)))\n"
+            << "      (cond ((eq? msg 'stop) 'ok)\n"
+            << "            ((pair? msg) (send (car msg) 'pong) (pong-loop))\n"
+            << "            (else (pong-loop)))))\n"
+            << "  (defun ping-loop (pong n)\n"
+            << "    (receive-after 'wait)\n"  // the go message
+            << "    (let loop ((i 0))\n"
+            << "      (if (= i n)\n"
+            << "          (begin (send pong 'stop) (send parent 'done))\n"
+            << "          (begin (send pong (list (self))) (receive-after 'wait) (loop (+ i 1))))))\n"
+            << "  (defun start (k acc)\n"
+            << "    (if (= k 0)\n"
+            << "        acc\n"
+            << "        (let ((pong (spawn (lambda () (pong-loop)))))\n"
+            << "          (start (- k 1) (cons (spawn (lambda () (ping-loop pong " << rounds
+            << "))) acc)))))\n"
+            << "  (define pings (start " << pairs << " '()))\n"
+            << "  (define t0 (time:monotonic-ms))\n"
+            << "  (let go ((ps pings)) (unless (null? ps) (send (car ps) 'go) (go (cdr ps))))\n"
+            << "  (define finished\n"
+            << "    (let wait ((k 0))\n"
+            << "      (if (= k " << pairs << ")\n"
+            << "          k\n"
+            << "          (if (receive-match (lambda (m) (eq? m 'done)) 120000) (wait (+ k 1)) k))))\n"
+            << "  (define result (if (= finished " << pairs << ") (- (time:monotonic-ms) t0) -1)))\n";
+
+        const auto elapsed_ms = harness.as_int(harness.run_module(src.str()));
+        BOOST_REQUIRE_MESSAGE(elapsed_ms >= 0, "a ping-pong pair did not finish");
+        const double seconds = (std::max)(static_cast<double>(elapsed_ms), 1.0) / 1000.0;
+        const double rate = messages / seconds;
+        if (threads == 1u) base_rate = rate;
+        std::cout << "  " << std::setw(10) << threads << std::setw(8) << elapsed_ms
+                  << std::setw(14) << static_cast<std::uint64_t>(rate) << std::setw(13)
+                  << std::fixed << std::setprecision(2) << (base_rate > 0 ? rate / base_rate : 0.0)
+                  << "x\n";
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

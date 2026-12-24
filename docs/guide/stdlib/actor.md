@@ -22,9 +22,10 @@ and `std.net` for transport-level NNG sockets.
 | `(spawn-link thunk)` | As `spawn`, linked to the caller before the new actor runs. |
 | `(spawn-monitor thunk)` | As `spawn`, monitored by the caller before the new actor runs; returns `(pid . monitor-ref)`. A monitor made after `spawn` can find an actor that ended at once gone (`noproc`); this one sees its real exit reason. |
 | `(send pid payload)` | Send one message to `pid`; returns `payload` on success or `#f`. |
-| `(send/checked pid payload)` | Send with delivery status: `'ok`, `'no-process`, `'no-route`, or `'transport-error`. |
+| `(send/checked pid payload)` | Send with delivery status: `'ok`, `'no-process`, `'no-route`, `'transport-error`, or `'mailbox-full` (the target's mailbox is at its limit; the message was dropped). |
 | `(! pid payload)` | Alias for `send`. |
 | `(trap-exit! enabled?)` | Enable or disable trap-exit mode for the current actor. |
+| `(set-mailbox-limit! limit [on-full])` | Limit the current actor's mailbox to `limit` messages (`#f` or 0: none, the default). A message to a full mailbox is dropped; `on-full` is `'refuse` (sender's `send/checked` gives `'mailbox-full`) or `'stop` (the actor exits with reason `'mailbox-full`). EXIT and DOWN always get in. `(spawn thunk 'mailbox-limit n 'on-full 'stop)` sets it before the actor runs. |
 | `(link pid)` | Link the current actor with `pid`. |
 | `(unlink pid)` | Remove a link to `pid`. |
 | `(monitor pid)` | Monitor `pid`; returns a monitor reference. If `pid` has already exited, `DOWN` comes at once with reason `'noproc`. |

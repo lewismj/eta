@@ -25,6 +25,14 @@ namespace eta::runtime::actor {
 
 class Scheduler;
 
+/// What happens to a message that comes to a mailbox at its limit.
+enum class MailboxFullAction : std::uint8_t {
+    /// Drop the message; the sender's send/checked says mailbox-full.
+    Refuse,
+    /// Drop the message and stop the receiver with reason mailbox-full.
+    Stop,
+};
+
 /**
  * @brief Links and monitors set up by spawn before the new actor can run, so
  * none of its exits is missed (a link or monitor made after spawn returns can
@@ -37,6 +45,10 @@ struct SpawnOptions {
     std::optional<types::Pid> monitor_by{};
     /// Receives the monitor's reference when monitor_by is set.
     std::uint64_t* monitor_ref_out{nullptr};
+    /// Most messages the mailbox holds; 0 is no limit. Exit and DOWN
+    /// signals are never refused and do not count.
+    std::size_t mailbox_limit{0};
+    MailboxFullAction on_full{MailboxFullAction::Refuse};
 };
 
 /**
@@ -57,6 +69,9 @@ public:
         DeadPid,
         NoRoute,
         TransportError,
+        /// The target's mailbox is at its limit: the message was dropped
+        /// (and, if the limit says stop, the target stopped).
+        MailboxFull,
     };
 
     enum class YieldReason : std::uint8_t {
@@ -243,6 +258,16 @@ public:
     [[nodiscard]] bool set_trap_exit(const types::Pid& pid, bool enabled);
 
     /**
+     * @brief Limit how many messages @p pid's mailbox holds (0: no limit).
+     * A message that comes when it is full is dropped, and @p on_full says
+     * what else happens. Messages already queued stay.
+     */
+    [[nodiscard]] bool set_mailbox_limit(
+        const types::Pid& pid,
+        std::size_t limit,
+        MailboxFullAction on_full);
+
+    /**
      * @brief Link two actors bidirectionally.
      */
     [[nodiscard]] bool link(const types::Pid& lhs, const types::Pid& rhs);
@@ -425,6 +450,9 @@ private:
         /// Set by fail_current_actor; copied into the error exit reason.
         std::string error_message{};
         std::string error_location{};
+        /// Payload messages the mailbox may hold; 0 is no limit.
+        std::size_t mailbox_limit{0};
+        MailboxFullAction on_full{MailboxFullAction::Refuse};
     };
 
     /// What an exited actor no longer needs: its entry, which owns the
@@ -436,6 +464,24 @@ private:
 
     [[nodiscard]] types::Pid allocate_pid_unsafe();
     [[nodiscard]] std::shared_ptr<ActorProcess> lookup_process_unsafe(const types::Pid& pid) const;
+
+    /// Whether a payload message for @p pid finds room, under its limit.
+    enum class Admission : std::uint8_t { Admit, Refuse, Stop };
+    [[nodiscard]] Admission admit_payload_unsafe(const types::Pid& pid) const;
+
+    /**
+     * Queue a payload message for a local actor, under its mailbox limit:
+     * Delivered, DeadPid, or MailboxFull (the actor stopped, if its limit
+     * says so). Called with the lock held; what the stop sends is added to
+     * the vectors, for the caller to apply after unlocking.
+     */
+    [[nodiscard]] SendStatus deliver_payload_unsafe(
+        const types::Pid& pid,
+        BinaryMessage message,
+        std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox,
+        std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
+        std::vector<RemoteMonitorSubscription>& remote_demonitors,
+        std::vector<RetiredActor>& retired);
     [[nodiscard]] bool enqueue_message_unsafe(
         const types::Pid& pid,
         Message message,
@@ -521,6 +567,15 @@ private:
     std::mutex crash_reporter_mutex_{};
     CrashReporter crash_reporter_{};
     std::unordered_map<MonitorRef, MonitorSubscription> monitor_refs_{};
+    /// Local process monitors by their target, so an exit finds its
+    /// watchers without scanning every monitor. Kept by add_monitor_unsafe
+    /// and drop_monitor_unsafe.
+    std::unordered_map<types::Pid, std::unordered_set<MonitorRef>, PidHasher>
+        local_monitors_by_target_{};
+
+    void add_monitor_unsafe(MonitorSubscription subscription);
+    /// Remove one monitor from monitor_refs_ and the index (not from its watcher's set).
+    void drop_monitor_unsafe(MonitorRef ref);
     std::unordered_map<types::Pid, std::vector<RemoteMonitorSubscription>, PidHasher>
         remote_watchers_by_target_{};
     std::unordered_map<std::string, types::Pid> registry_by_name_{};

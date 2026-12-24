@@ -86,6 +86,7 @@ std::optional<Mailbox::Message> Mailbox::pop(
 
     auto next = std::move(queue_.front());
     queue_.pop_front();
+    uncount(next);
     return next;
 }
 
@@ -153,6 +154,7 @@ std::expected<std::optional<Mailbox::Message>, error::RuntimeError> Mailbox::pop
             auto it = queue_.begin() + static_cast<std::ptrdiff_t>(scanned);
             auto matched = std::move(*it);
             queue_.erase(it);
+            uncount(matched);
             return matched;
         }
 
@@ -183,6 +185,7 @@ std::size_t Mailbox::erase_if(const std::function<bool(const Message&)>& predica
     std::size_t removed = 0;
     for (auto it = queue_.begin(); it != queue_.end();) {
         if (predicate(*it)) {
+            uncount(*it);
             it = queue_.erase(it);
             ++removed;
         } else {

@@ -1,6 +1,6 @@
 # Plan: actor improvements
 
-Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23, step 3 written 2026-12-24. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
+Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23, step 3 written 2026-12-24, step 4 written 2026-12-24 (lock measurement to run). Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
 Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 
 ## Rules
@@ -35,6 +35,7 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - Optional mailbox limit per actor, with a chosen response: refuse the send or stop the actor. Unlimited stays the default.
 - Index monitors by target, so an exit no longer scans them all.
 - Measure contention on the system-wide lock at 1, 4 and 16 threads; split it only if the numbers call for it.
+- Written 2026-12-24: a mailbox limit counts payload messages only (queued, and reserved under the system lock before they are pushed, so concurrent senders cannot overshoot); EXIT and DOWN always get in. `'refuse` drops the message and `send/checked` gives `mailbox-full`; `'stop` drops it and ends the actor with the new exit kind `mailbox-full` (also on the wire, after `noproc`). A remote sender is not told. Set by `set-mailbox-limit!`, spawn options `'mailbox-limit`/`'on-full`, and gen-server options. Monitors are indexed by target (`local_monitors_by_target_`), kept by `add_monitor_unsafe`/`drop_monitor_unsafe`; DOWNs go out in the order monitoring began. Lock contention: `pool_lock_contention_profile_opt_in` in the scale tests (`ETA_ACTOR_CONTENTION_PROFILE=1`) reports messages per second for independent ping-pong pairs at 1, 4 and 16 scheduler threads; the numbers decide whether to split the lock. Measured 2026-12-24 (64 pairs x 2000 round trips, 16 hardware threads, two runs): 1 scheduler about 270k messages/s, 4 schedulers 0.84-0.88x, 16 schedulers 0.62-0.63x. Throughput falls as threads are added, so something shared is the limit. This run cannot say whether it is the system lock or the cost of waking actors on other workers. The next step is to time the waits on the system lock, then decide on the split.
 
 ## 5. See what actors are doing
 - Today: `process-info` for one pid, and `std.actor.view` for snapshots of a supervision tree. Only the debugger can list every actor.
@@ -57,6 +58,11 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - TLS, once mbedTLS is vetted; until then remote tcp stays opt-in.
 - A bounded send queue per peer, so a slow node cannot hold a scheduler thread.
 - Reconnect with backoff, then links between nodes.
+
+## 8. README and site
+- After each step's release, and in full once step 7 is done: say what actors now do in `README.md` (the actors bullet and its links), the site's home and docs pages (`site/src/pages/index.astro`, `site/src/pages/docs/index.astro`, `site/src/pages/docs/tools.astro`), `docs/stdlib.md` and `docs/cookbook/concurrency.md`.
+- New pages (tracing, mailbox limits, nodes over TLS) are linked from those places; `site/scripts/check-links.mjs` passes.
+- Claims stay accurate: say what is measured (spawn, round trip, soak) and what is not yet done.
 
 ## Not planned
 Hot code upgrade, ETS-style tables, cluster-wide names, automatic full mesh.

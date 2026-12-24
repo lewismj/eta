@@ -41,6 +41,8 @@ Supported `opts` keys:
   from elsewhere once it returns.
 - `'trap-exit`: enable `trap-exit!` in the server process on startup.
 - `'timeout`: how long start waits for `'init`, in ms (default 5000).
+- `'mailbox-limit` and `'on-full`: a limit on the server's mailbox, as
+  `set-mailbox-limit!` in [std.actor](actor.md) sets it.
 
 ## Starting
 

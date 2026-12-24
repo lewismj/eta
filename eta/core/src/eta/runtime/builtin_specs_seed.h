@@ -386,6 +386,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%actor-mailbox-len",    0, false);
     r("%actor-process-info",   1, true);
     r("%actor-trap-exit!",     1, false);
+    r("%actor-set-mailbox-limit!", 1, true);
     r("%actor-link",           1, false);
     r("%actor-unlink",         1, false);
     r("%actor-monitor",        1, false);

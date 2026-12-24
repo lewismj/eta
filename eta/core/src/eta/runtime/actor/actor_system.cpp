@@ -225,6 +225,8 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(
 
         process->pid = allocate_pid_unsafe();
         process->entry = std::move(entry);
+        process->mailbox_limit = options.mailbox_limit;
+        process->on_full = options.on_full;
         pool_managed = scheduler_mode_ == SchedulerMode::Pool;
         process->managed_by_scheduler = pool_managed;
         processes_.emplace(process->pid, process);
@@ -243,7 +245,7 @@ std::expected<types::Pid, std::string> ActorSystem::spawn(
             subscription.watcher = watcher->pid;
             subscription.target = process->pid;
             subscription.kind = MonitorSubscription::Kind::LocalProcess;
-            monitor_refs_[ref] = subscription;
+            add_monitor_unsafe(subscription);
             created_ref = ref;
             if (options.monitor_ref_out) *options.monitor_ref_out = ref;
         }
@@ -379,6 +381,9 @@ ActorSystem::SendStatus ActorSystem::send_checked(const types::Pid& pid, BinaryM
 
     if (pid.node_id == local_node_id_) {
         std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
+        std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
+        std::vector<RemoteMonitorSubscription> remote_demonitors;
+        std::vector<RetiredActor> retired;
         SendStatus status = SendStatus::NoSuchPid;
         {
             std::lock_guard lock(mutex_);
@@ -388,15 +393,19 @@ ActorSystem::SendStatus ActorSystem::send_checked(const types::Pid& pid, BinaryM
             } else if (!process->alive.load(std::memory_order_acquire)) {
                 status = SendStatus::DeadPid;
             } else {
-                status = enqueue_message_unsafe(
+                status = deliver_payload_unsafe(
                     pid,
-                    Message::make_payload(std::move(message)),
-                    outbox)
-                    ? SendStatus::Delivered
-                    : SendStatus::DeadPid;
+                    std::move(message),
+                    outbox,
+                    remote_down_signals,
+                    remote_demonitors,
+                    retired);
             }
         }
         apply_outbox_messages(outbox);
+        apply_remote_demonitors(remote_demonitors);
+        apply_remote_down_signals(remote_down_signals);
+        free_retired_actors(retired);
         return status;
     }
 
@@ -551,15 +560,26 @@ bool ActorSystem::deliver_remote_payload(const types::Pid& pid, BinaryMessage pa
     if (pid.node_id != local_node_id_) return false;
 
     std::vector<std::pair<std::shared_ptr<Mailbox>, Message>> outbox;
+    std::vector<NodeTransport::RemoteDownSignal> remote_down_signals;
+    std::vector<RemoteMonitorSubscription> remote_demonitors;
+    std::vector<RetiredActor> retired;
     bool queued = false;
     {
         std::lock_guard lock(mutex_);
-        queued = enqueue_message_unsafe(
-            pid,
-            Message::make_payload(std::move(payload)),
-            outbox);
+        /// A remote sender is not told the mailbox was full: as for a lost frame.
+        queued = deliver_payload_unsafe(
+                     pid,
+                     std::move(payload),
+                     outbox,
+                     remote_down_signals,
+                     remote_demonitors,
+                     retired)
+            == SendStatus::Delivered;
     }
     apply_outbox_messages(outbox);
+    apply_remote_demonitors(remote_demonitors);
+    apply_remote_down_signals(remote_down_signals);
+    free_retired_actors(retired);
     return queued;
 }
 
@@ -627,7 +647,7 @@ std::optional<ActorSystem::MonitorRef> ActorSystem::monitor(
         subscription.kind = (target.node_id == local_node_id_)
             ? MonitorSubscription::Kind::LocalProcess
             : MonitorSubscription::Kind::RemoteProcess;
-        monitor_refs_[ref] = subscription;
+        add_monitor_unsafe(subscription);
 
         if (subscription.kind == MonitorSubscription::Kind::LocalProcess) {
             auto target_process = lookup_process_unsafe(target);
@@ -697,7 +717,7 @@ std::optional<ActorSystem::MonitorRef> ActorSystem::monitor_node(
         subscription.watcher = watcher;
         subscription.kind = MonitorSubscription::Kind::Node;
         subscription.node_name = node_name;
-        monitor_refs_[ref] = std::move(subscription);
+        add_monitor_unsafe(std::move(subscription));
     }
 
     if (node_transport_) {
@@ -1435,6 +1455,7 @@ void ActorSystem::shutdown() {
     {
         std::lock_guard lock(mutex_);
         monitor_refs_.clear();
+        local_monitors_by_target_.clear();
         remote_watchers_by_target_.clear();
         registry_by_name_.clear();
         registry_by_pid_.clear();
@@ -1504,15 +1525,71 @@ bool ActorSystem::enqueue_message_unsafe(
     auto process = lookup_process_unsafe(pid);
     if (!process) return false;
     if (!process->alive.load(std::memory_order_acquire)) return false;
+    /// Counted now, under the lock, so a limit holds even before the push.
+    const bool payload = message.kind == Message::Kind::Payload;
+    if (payload) process->mailbox->reserve_payload();
     if (scheduler_mode_ == SchedulerMode::Pool) {
         const bool pushed = process->mailbox->push(std::move(message));
-        if (!pushed) return false;
+        if (!pushed) {
+            if (payload) process->mailbox->release_payload();
+            return false;
+        }
         mark_process_runnable_from_message_unsafe(process);
         return true;
     }
 
     mark_process_runnable_from_message_unsafe(process);
     outbox.emplace_back(process->mailbox, std::move(message));
+    return true;
+}
+
+ActorSystem::Admission ActorSystem::admit_payload_unsafe(const types::Pid& pid) const {
+    auto process = lookup_process_unsafe(pid);
+    if (!process || process->mailbox_limit == 0) return Admission::Admit;
+    if (process->mailbox->payload_count() < process->mailbox_limit) return Admission::Admit;
+    return process->on_full == MailboxFullAction::Stop ? Admission::Stop : Admission::Refuse;
+}
+
+ActorSystem::SendStatus ActorSystem::deliver_payload_unsafe(
+    const types::Pid& pid,
+    BinaryMessage message,
+    std::vector<std::pair<std::shared_ptr<Mailbox>, Message>>& outbox,
+    std::vector<NodeTransport::RemoteDownSignal>& remote_down_signals,
+    std::vector<RemoteMonitorSubscription>& remote_demonitors,
+    std::vector<RetiredActor>& retired) {
+    switch (admit_payload_unsafe(pid)) {
+        case Admission::Admit:
+            return enqueue_message_unsafe(pid, Message::make_payload(std::move(message)), outbox)
+                ? SendStatus::Delivered
+                : SendStatus::DeadPid;
+        case Admission::Refuse:
+            return SendStatus::MailboxFull;
+        case Admission::Stop: {
+            ExitReason reason;
+            reason.kind = ExitReason::Kind::MailboxFull;
+            terminate_actor_chain_unsafe(
+                pid,
+                std::move(reason),
+                outbox,
+                remote_down_signals,
+                remote_demonitors,
+                retired);
+            return SendStatus::MailboxFull;
+        }
+    }
+    return SendStatus::DeadPid;
+}
+
+bool ActorSystem::set_mailbox_limit(
+    const types::Pid& pid,
+    std::size_t limit,
+    MailboxFullAction on_full) {
+    std::lock_guard lock(mutex_);
+    auto process = lookup_process_unsafe(pid);
+    if (!process) return false;
+    if (!process->alive.load(std::memory_order_acquire)) return false;
+    process->mailbox_limit = limit;
+    process->on_full = on_full;
     return true;
 }
 
@@ -1524,6 +1601,27 @@ void ActorSystem::erase_monitor_unsafe(MonitorRef ref) {
     auto watcher_process = lookup_process_unsafe(watcher);
     if (watcher_process) {
         watcher_process->monitors.erase(ref);
+    }
+    drop_monitor_unsafe(ref);
+}
+
+void ActorSystem::add_monitor_unsafe(MonitorSubscription subscription) {
+    const auto ref = subscription.ref;
+    if (subscription.kind == MonitorSubscription::Kind::LocalProcess) {
+        local_monitors_by_target_[subscription.target].insert(ref);
+    }
+    monitor_refs_[ref] = std::move(subscription);
+}
+
+void ActorSystem::drop_monitor_unsafe(MonitorRef ref) {
+    auto monitor_it = monitor_refs_.find(ref);
+    if (monitor_it == monitor_refs_.end()) return;
+    if (monitor_it->second.kind == MonitorSubscription::Kind::LocalProcess) {
+        auto watched = local_monitors_by_target_.find(monitor_it->second.target);
+        if (watched != local_monitors_by_target_.end()) {
+            watched->second.erase(ref);
+            if (watched->second.empty()) local_monitors_by_target_.erase(watched);
+        }
     }
     monitor_refs_.erase(monitor_it);
 }
@@ -1786,16 +1884,20 @@ void ActorSystem::terminate_actor_chain_unsafe(
                         .target = monitor_it->second.target});
                 }
             }
-            monitor_refs_.erase(ref);
+            drop_monitor_unsafe(ref);
         }
 
+        /// Its watchers, found through the index, in the order they began watching.
         std::vector<MonitorSubscription> down_watchers;
         std::vector<MonitorRef> down_refs;
-        for (const auto& [ref, subscription] : monitor_refs_) {
-            if (subscription.kind != MonitorSubscription::Kind::LocalProcess) continue;
-            if (subscription.target != pid) continue;
-            down_watchers.push_back(subscription);
-            down_refs.push_back(ref);
+        if (auto watched = local_monitors_by_target_.find(pid);
+            watched != local_monitors_by_target_.end()) {
+            down_refs.assign(watched->second.begin(), watched->second.end());
+            std::sort(down_refs.begin(), down_refs.end());
+            for (const auto ref : down_refs) {
+                auto monitor_it = monitor_refs_.find(ref);
+                if (monitor_it != monitor_refs_.end()) down_watchers.push_back(monitor_it->second);
+            }
         }
 
         for (const auto ref : down_refs) {
@@ -1977,6 +2079,8 @@ NodeTransport::RemoteDownReasonKind ActorSystem::encode_remote_down_reason(
             return NodeTransport::RemoteDownReasonKind::Custom;
         case ExitReason::Kind::NoProc:
             return NodeTransport::RemoteDownReasonKind::NoProc;
+        case ExitReason::Kind::MailboxFull:
+            return NodeTransport::RemoteDownReasonKind::MailboxFull;
     }
     return NodeTransport::RemoteDownReasonKind::Error;
 }
@@ -2014,6 +2118,9 @@ ActorSystem::ExitReason ActorSystem::decode_remote_down_reason(
             break;
         case NodeTransport::RemoteDownReasonKind::NoProc:
             reason.kind = ExitReason::Kind::NoProc;
+            break;
+        case NodeTransport::RemoteDownReasonKind::MailboxFull:
+            reason.kind = ExitReason::Kind::MailboxFull;
             break;
     }
     return reason;

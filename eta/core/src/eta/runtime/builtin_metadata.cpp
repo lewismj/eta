@@ -146,13 +146,14 @@ namespace {
     if (name == "%actor-self") return "(%actor-self)";
     if (name == "%actor-pid?") return "(%actor-pid? value)";
     if (name == "%actor-alive?") return "(%actor-alive? pid)";
-    if (name == "%actor-spawn") return "(%actor-spawn thunk ['link] ['monitor] ['link-to pid] ['monitor-by pid])";
+    if (name == "%actor-spawn") return "(%actor-spawn thunk ['link] ['monitor] ['link-to pid] ['monitor-by pid] ['mailbox-limit n] ['on-full 'refuse|'stop])";
     if (name == "%actor-send") return "(%actor-send pid payload)";
     if (name == "%actor-send-checked") return "(%actor-send-checked pid payload)";
     if (name == "%actor-receive") return "(%actor-receive matcher timeout)";
     if (name == "%actor-mailbox-len") return "(%actor-mailbox-len)";
     if (name == "%actor-process-info") return "(%actor-process-info pid [key])";
     if (name == "%actor-trap-exit!") return "(%actor-trap-exit! enabled?)";
+    if (name == "%actor-set-mailbox-limit!") return "(%actor-set-mailbox-limit! limit [on-full])";
     if (name == "%actor-link") return "(%actor-link pid)";
     if (name == "%actor-unlink") return "(%actor-unlink pid)";
     if (name == "%actor-monitor") return "(%actor-monitor pid)";
@@ -195,6 +196,7 @@ namespace {
     if (name == "%actor-mailbox-len") return "Return queued message count for current actor.";
     if (name == "%actor-process-info") return "Return actor process metadata or one keyed field.";
     if (name == "%actor-trap-exit!") return "Enable or disable trapped linked exits for current actor.";
+    if (name == "%actor-set-mailbox-limit!") return "Limit the current actor's mailbox (#f or 0: none); on full 'refuse (default) or 'stop.";
     if (name == "%actor-link") return "Create a bidirectional link with another actor PID.";
     if (name == "%actor-unlink") return "Remove a link with another actor PID.";
     if (name == "%actor-monitor") return "Create a monitor for one actor PID and return monitor ref.";

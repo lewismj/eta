@@ -162,6 +162,56 @@
                 (assert-equal 'error (car (car (cdr (cdr exit-msg)))))
                 (assert-equal "fast" (car (cdr (car (cdr (cdr exit-msg)))))))))
           (make-test
+            "a mailbox limit refuses messages past it, and takes them again once read"
+            (lambda ()
+              ;; In a new actor, whose mailbox starts empty.
+              (let ((parent (self)))
+                (spawn
+                  (lambda ()
+                    (let* ((me (self))
+                           (limited (set-mailbox-limit! 2))
+                           (a (send/checked me 'limit-a))
+                           (b (send/checked me 'limit-b))
+                           (c (send/checked me 'limit-c))
+                           (got-a (receive-match (lambda (m) (eq? m 'limit-a)) 1000))
+                           (d (send/checked me 'limit-d))
+                           (got-b (receive-match (lambda (m) (eq? m 'limit-b)) 1000))
+                           (got-d (receive-match (lambda (m) (eq? m 'limit-d)) 1000))
+                           (lost (receive-match (lambda (m) (eq? m 'limit-c)) 0)))
+                      (send parent (list 'limit-result limited a b c got-a d got-b got-d lost)))))
+                (let ((result
+                        (receive-match
+                          (lambda (m) (and (pair? m) (eq? (car m) 'limit-result)))
+                          3000)))
+                  (assert-true (pair? result))
+                  (assert-equal
+                    '(limit-result #t ok ok mailbox-full limit-a ok limit-b limit-d #f)
+                    result)))))
+          (make-test
+            "with 'stop, a message to a full mailbox ends the actor with reason mailbox-full"
+            (lambda ()
+              (let* ((started
+                       (spawn
+                         (lambda () (receive-match (lambda (m) (eq? m 'never-sent)) 'wait))
+                         'monitor
+                         'mailbox-limit
+                         3
+                         'on-full
+                         'stop))
+                     (child (car started))
+                     (ref (cdr started)))
+                (assert-equal 'ok (send/checked child 1))
+                (assert-equal 'ok (send/checked child 2))
+                (assert-equal 'ok (send/checked child 3))
+                (assert-equal 'mailbox-full (send/checked child 4))
+                (let ((down
+                        (receive-match
+                          (lambda (m)
+                            (and (pair? m) (eq? (car m) 'DOWN) (equal? (car (cdr m)) ref)))
+                          2000)))
+                  (assert-true (pair? down))
+                  (assert-equal 'mailbox-full (car (cdr (cdr (cdr (cdr down))))))))))
+          (make-test
             "send and receive preserve fifo order"
             (lambda ()
               (let ((me (self)))

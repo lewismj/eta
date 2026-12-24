@@ -190,6 +190,8 @@
     ;; the reason instead of taking the caller down, then exits with it.
     (defun %run-server (starter callbacks init-arg opts)
       (when (%plist-get opts 'trap-exit #f) (trap-exit! #t))
+      (let ((limit (%plist-get opts 'mailbox-limit #f)))
+        (when limit (set-mailbox-limit! limit (%plist-get opts 'on-full 'refuse))))
       (let* ((name (%plist-get opts 'name #f))
              (failed
                (lambda (reason state)
@@ -293,7 +295,8 @@
     ;; when 'init returns (stop reason) or something else, fails with an
     ;; error, the name is taken ((already-registered name)), or 'init takes
     ;; longer than 'timeout ms (default 5000; the server is then killed).
-    ;; Options: 'name, 'trap-exit, 'timeout.
+    ;; Options: 'name, 'trap-exit, 'timeout, 'mailbox-limit and 'on-full
+    ;; (see `set-mailbox-limit!`).
     ;;@example
     ;; (gen-server-start/checked counter 0 '(name counter))
     (defun gen-server-start/checked (callbacks init-arg opts)

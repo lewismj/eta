@@ -688,6 +688,195 @@ BOOST_AUTO_TEST_CASE(spawn_links_and_monitors_before_the_actor_runs) {
     }
 }
 
+/**
+ * A mailbox at its limit refuses messages, and takes them again once read;
+ * EXIT and DOWN get in even when it is full.
+ */
+BOOST_AUTO_TEST_CASE(mailbox_limit_refuses_messages_but_not_signals) {
+    using eta::runtime::actor::ActorSystem;
+    using eta::runtime::actor::MailboxFullAction;
+    using eta::runtime::actor::SpawnOptions;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        auto main_pid = system.register_current_thread_actor();
+        BOOST_REQUIRE(main_pid.has_value());
+        system.set_scheduler_mode(mode);
+        BOOST_REQUIRE(system.set_trap_exit(*main_pid, true));
+        system.set_crash_reporter([](const ActorSystem::CrashReport&) {});
+        BOOST_REQUIRE(system.set_mailbox_limit(*main_pid, 3, MailboxFullAction::Refuse));
+
+        const auto status = [](ActorSystem::SendStatus s) { return static_cast<int>(s); };
+        for (std::uint8_t i = 0; i < 3; ++i) {
+            BOOST_TEST(
+                status(system.send_checked(*main_pid, {i}))
+                == status(ActorSystem::SendStatus::Delivered));
+        }
+        BOOST_TEST(
+            status(system.send_checked(*main_pid, {9}))
+            == status(ActorSystem::SendStatus::MailboxFull));
+
+        /// Full, but an actor that fails at once still reaches it twice.
+        SpawnOptions options;
+        options.link_to = *main_pid;
+        options.monitor_by = *main_pid;
+        auto pid = system.spawn(
+            [&system](const eta::runtime::types::Pid&) { system.fail_current_actor("full", ""); },
+            options);
+        BOOST_REQUIRE(pid.has_value());
+
+        int payloads = 0;
+        int signals = 0;
+        for (int i = 0; i < 5; ++i) {
+            auto message = system.receive(*main_pid, std::chrono::milliseconds(2000));
+            BOOST_REQUIRE(message.has_value());
+            if (message->kind == ActorSystem::Message::Kind::Payload) {
+                BOOST_TEST(message->payload.size() == 1u);
+                BOOST_TEST(message->payload[0] < 3);
+                ++payloads;
+            } else {
+                ++signals;
+            }
+        }
+        BOOST_TEST(payloads == 3);
+        BOOST_TEST(signals == 2);
+
+        /// Read, so there is room again.
+        BOOST_TEST(
+            status(system.send_checked(*main_pid, {4}))
+            == status(ActorSystem::SendStatus::Delivered));
+        BOOST_REQUIRE(system.receive(*main_pid, std::chrono::milliseconds(1000)).has_value());
+
+        /// No limit: anything goes.
+        BOOST_REQUIRE(system.set_mailbox_limit(*main_pid, 0, MailboxFullAction::Refuse));
+        for (std::uint8_t i = 0; i < 10; ++i) {
+            BOOST_TEST(
+                status(system.send_checked(*main_pid, {i}))
+                == status(ActorSystem::SendStatus::Delivered));
+        }
+        for (int i = 0; i < 10; ++i) {
+            BOOST_REQUIRE(system.receive(*main_pid, std::chrono::milliseconds(1000)).has_value());
+        }
+        system.shutdown();
+    }
+}
+
+/// With 'stop, a message to a full mailbox ends its actor with reason mailbox-full.
+BOOST_AUTO_TEST_CASE(mailbox_limit_stop_ends_the_flooded_actor) {
+    using eta::runtime::actor::ActorSystem;
+    using eta::runtime::actor::MailboxFullAction;
+    using eta::runtime::actor::SpawnOptions;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        auto main_pid = system.register_current_thread_actor();
+        BOOST_REQUIRE(main_pid.has_value());
+        system.set_scheduler_mode(mode);
+
+        std::promise<void> gate;
+        auto opened = gate.get_future().share();
+        std::uint64_t ref = 0;
+        SpawnOptions options;
+        options.monitor_by = *main_pid;
+        options.monitor_ref_out = &ref;
+        options.mailbox_limit = 2;
+        options.on_full = MailboxFullAction::Stop;
+        /// Never reads its mailbox.
+        auto pid = system.spawn(
+            [opened](const eta::runtime::types::Pid&) { opened.wait(); },
+            options);
+        BOOST_REQUIRE(pid.has_value());
+
+        const auto status = [](ActorSystem::SendStatus s) { return static_cast<int>(s); };
+        BOOST_TEST(
+            status(system.send_checked(*pid, {1})) == status(ActorSystem::SendStatus::Delivered));
+        BOOST_TEST(
+            status(system.send_checked(*pid, {2})) == status(ActorSystem::SendStatus::Delivered));
+        BOOST_TEST(
+            status(system.send_checked(*pid, {3})) == status(ActorSystem::SendStatus::MailboxFull));
+
+        auto down = system.receive(*main_pid, std::chrono::milliseconds(2000));
+        BOOST_REQUIRE(down.has_value());
+        BOOST_TEST(
+            static_cast<int>(down->kind)
+            == static_cast<int>(ActorSystem::Message::Kind::DownSignal));
+        BOOST_TEST(down->monitor_ref == ref);
+        BOOST_TEST(
+            static_cast<int>(down->reason.kind)
+            == static_cast<int>(ActorSystem::ExitReason::Kind::MailboxFull));
+        BOOST_TEST(
+            status(system.send_checked(*pid, {4})) != status(ActorSystem::SendStatus::Delivered));
+
+        gate.set_value();
+        system.shutdown();
+    }
+}
+
+/**
+ * An exit tells exactly the monitors still watching it, found by target:
+ * not one removed by demonitor, not one whose watcher has exited.
+ */
+BOOST_AUTO_TEST_CASE(exit_reaches_only_the_monitors_still_watching) {
+    using eta::runtime::actor::ActorSystem;
+
+    for (const auto mode :
+         {ActorSystem::SchedulerMode::Pool, ActorSystem::SchedulerMode::ThreadPerActor}) {
+        ActorSystem system;
+        auto main_pid = system.register_current_thread_actor();
+        BOOST_REQUIRE(main_pid.has_value());
+        system.set_scheduler_mode(mode);
+
+        std::promise<void> gate;
+        auto opened = gate.get_future().share();
+        auto target = system.spawn([opened](const eta::runtime::types::Pid&) { opened.wait(); });
+        BOOST_REQUIRE(target.has_value());
+
+        auto first = system.monitor(*main_pid, *target);
+        auto second = system.monitor(*main_pid, *target);
+        auto dropped = system.monitor(*main_pid, *target);
+        BOOST_REQUIRE(first.has_value());
+        BOOST_REQUIRE(second.has_value());
+        BOOST_REQUIRE(dropped.has_value());
+        BOOST_REQUIRE(system.demonitor(*main_pid, *dropped, false));
+
+        /// A watcher that monitors the target and exits at once.
+        auto watcher = system.spawn([&system, t = *target](const eta::runtime::types::Pid& self) {
+            (void)system.monitor(self, t);
+        });
+        BOOST_REQUIRE(watcher.has_value());
+        BOOST_REQUIRE(wait_until([&] { return !system.pid_exists(*watcher); }));
+
+        /// Many monitors on other targets do not matter.
+        std::vector<eta::runtime::types::Pid> others;
+        for (int i = 0; i < 200; ++i) {
+            auto other = system.spawn([opened](const eta::runtime::types::Pid&) { opened.wait(); });
+            BOOST_REQUIRE(other.has_value());
+            BOOST_REQUIRE(system.monitor(*main_pid, *other).has_value());
+            others.push_back(*other);
+        }
+
+        BOOST_REQUIRE(system.signal_exit(std::nullopt, *target, {}, true));
+        std::vector<std::uint64_t> refs;
+        for (int i = 0; i < 2; ++i) {
+            auto down = system.receive(*main_pid, std::chrono::milliseconds(2000));
+            BOOST_REQUIRE(down.has_value());
+            BOOST_REQUIRE(
+                static_cast<int>(down->kind)
+                == static_cast<int>(ActorSystem::Message::Kind::DownSignal));
+            BOOST_TEST((down->pid == *target));
+            refs.push_back(down->monitor_ref);
+        }
+        BOOST_TEST(refs[0] == *first);
+        BOOST_TEST(refs[1] == *second);
+        BOOST_TEST(!system.receive(*main_pid, std::chrono::milliseconds(100)).has_value());
+
+        gate.set_value();
+        system.shutdown();
+    }
+}
+
 /// A killed actor is not reported as a crash, even if its code then fails.
 BOOST_AUTO_TEST_CASE(killed_actor_is_not_reported_as_a_crash) {
     using eta::runtime::actor::ActorSystem;

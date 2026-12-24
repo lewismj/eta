@@ -11,6 +11,7 @@
     send/checked
     !
     trap-exit!
+    set-mailbox-limit!
     link
     unlink
     monitor
@@ -64,6 +65,23 @@
 
     (define ! send)
     (define trap-exit! %actor-trap-exit!)
+
+    ;;@doc (set-mailbox-limit! limit [on-full])
+    ;;@category Actor
+    ;;@module std.actor
+    ;; Limit the calling actor's mailbox to `limit` messages (#f or 0: no
+    ;; limit, the default). A message sent to it when full is dropped;
+    ;; `on-full` says what else: 'refuse (the default: `send/checked` gives
+    ;; 'mailbox-full) or 'stop (the actor exits with reason 'mailbox-full,
+    ;; so its supervisor can restart it). EXIT and DOWN always get in and do
+    ;; not count. To set it before an actor runs: (spawn thunk 'mailbox-limit
+    ;; n 'on-full 'stop).
+    ;;@example
+    ;; (set-mailbox-limit! 10000 'stop)
+    (defun set-mailbox-limit! (limit . rest)
+      (if (null? rest)
+        (%actor-set-mailbox-limit! limit)
+        (%actor-set-mailbox-limit! limit (car rest))))
     (define link %actor-link)
     (define unlink %actor-unlink)
     (define monitor %actor-monitor)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -34,6 +35,8 @@ public:
             Custom,
             /// The target was not running when the monitor was set up.
             NoProc,
+            /// A message came to a full mailbox whose limit says stop.
+            MailboxFull,
         };
 
         Kind kind{Kind::Normal};
@@ -117,11 +120,31 @@ public:
     [[nodiscard]] std::size_t size() const;
     void close();
 
+    /**
+     * @brief Payload messages counted against a mailbox limit: those queued,
+     * and those an actor system has reserved room for and is about to push.
+     */
+    [[nodiscard]] std::size_t payload_count() const noexcept {
+        return payloads_.load(std::memory_order_acquire);
+    }
+
+    /// Count one payload message before it is pushed; it is uncounted when it leaves the queue.
+    void reserve_payload() noexcept { payloads_.fetch_add(1, std::memory_order_acq_rel); }
+
+    /// Undo reserve_payload for a message that was not pushed.
+    void release_payload() noexcept { payloads_.fetch_sub(1, std::memory_order_acq_rel); }
+
 private:
     mutable std::mutex mutex_{};
     std::condition_variable ready_{};
     std::deque<Message> queue_{};
     bool closed_{false};
+    std::atomic<std::size_t> payloads_{0};
+
+    /// A message left the queue.
+    void uncount(const Message& message) noexcept {
+        if (message.kind == Message::Kind::Payload) release_payload();
+    }
 };
 
 } // namespace eta::runtime::actor

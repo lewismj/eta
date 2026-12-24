@@ -64,6 +64,7 @@ public:
         Custom,
         /// Added after Custom so older values keep their numbers on the wire.
         NoProc,
+        MailboxFull,
     };
 
     struct RemoteDownSignal {
