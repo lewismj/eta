@@ -46,6 +46,22 @@ if(ETA_ENABLE_ASAN)
     message(STATUS "AddressSanitizer enabled")
 endif()
 
+# ThreadSanitizer, for the actor tests in CI (Clang on Linux). Like ASan it
+# instruments the whole build, nng included, so races inside it show too.
+#   cmake -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DETA_ENABLE_TSAN=ON
+option(ETA_ENABLE_TSAN "Build with ThreadSanitizer" OFF)
+if(ETA_ENABLE_TSAN)
+    if(MSVC)
+        message(FATAL_ERROR "ETA_ENABLE_TSAN needs Clang or GCC; MSVC has no ThreadSanitizer")
+    endif()
+    if(ETA_ENABLE_ASAN)
+        message(FATAL_ERROR "ETA_ENABLE_TSAN and ETA_ENABLE_ASAN cannot be used together")
+    endif()
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
+    message(STATUS "ThreadSanitizer enabled")
+endif()
+
 # Benchmark counters: instructions executed and objects allocated, read by
 # eta_vm_bench. Off in every shipped build; a benchmark build turns it on:
 #   cmake -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DETA_BENCH_COUNTERS=ON

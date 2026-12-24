@@ -105,6 +105,16 @@ endif()
 if(NOT TARGET nng)
     message(FATAL_ERROR "nng fetch FAILED — nng is a required dependency")
 endif()
+# Another nng.h in a folder on the include path (vcpkg's, which also holds
+# Boost) is searched before the fetched one and need not match the library
+# that is linked.
+foreach(_eta_dir IN LISTS Boost_INCLUDE_DIRS)
+    if(EXISTS "${_eta_dir}/nng/nng.h")
+        message(FATAL_ERROR
+            "${_eta_dir}/nng/nng.h would be compiled instead of the fetched nng 2.1. "
+            "Remove that nng (with vcpkg: vcpkg remove nng).")
+    endif()
+endforeach()
 
 # ── Eigen (always required for stats primitives) ──────────────────────────
 message(STATUS "Fetching Eigen 5.0.0 (header-only) ...")

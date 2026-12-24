@@ -12,7 +12,6 @@
 #include <vector>
 
 #include <nng/nng.h>
-#include <nng/protocol/pair0/pair.h>
 
 #include "eta/runtime/memory/heap.h"
 #include "eta/runtime/nanbox.h"
@@ -27,7 +26,7 @@ struct ScopedNngSocket {
 
     ~ScopedNngSocket() {
         if (open) {
-            nng_close(socket);
+            nng_socket_close(socket);
         }
     }
 };

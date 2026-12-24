@@ -25,7 +25,7 @@
     ;; REP echo server Uses `endpoint`.
     ;;@example
     ;; (display endpoint)
-    (define endpoint "tcp://*:5555")
+    (define endpoint "tcp://:5555")
 
     (define sock (nng-socket 'rep))
     (nng-listen sock endpoint)

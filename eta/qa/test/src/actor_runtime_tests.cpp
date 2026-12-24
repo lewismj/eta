@@ -788,6 +788,116 @@ BOOST_AUTO_TEST_CASE(actor_long_native_call_does_not_hold_up_other_actors) {
     BOOST_TEST(harness.as_int(result) == 1);
 }
 
+// ---------------------------------------------------------------------------
+// Guards for the VM plan: budget and kill checks happen only at safepoints
+// (calls, returns, backward jumps), so these keep them honest.
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(actor_in_a_tight_loop_is_killed_promptly) {
+    ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+    ScopedEnvVar schedulers("ETA_ACTOR_SCHEDULERS", "1");
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.guard.kill_loop
+  (import std.actor std.time)
+  (define spinner (spawn (lambda () (let loop ((i 0)) (loop (+ i 1))))))
+  (define ref (monitor spinner))
+  (time:sleep-ms 50)
+  (kill spinner)
+  (define msg (receive-after 1000))
+  (define result
+    (if (and (pair? msg) (eq? (car msg) 'DOWN) (eq? (car (cdr (cdr (cdr (cdr msg))))) 'killed)) 1 0)))
+)eta");
+    BOOST_TEST(harness.as_int(result) == 1);
+}
+
+BOOST_AUTO_TEST_CASE(actors_in_tight_loops_share_one_scheduler_thread) {
+    ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+    ScopedEnvVar schedulers("ETA_ACTOR_SCHEDULERS", "1");
+    // Only the budget may move a spinner off the thread, not stall handoff.
+    ScopedEnvVar stall_threshold("ETA_ACTOR_STALL_THRESHOLD_MS", "60000");
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.guard.fair_loops
+  (import std.actor std.time)
+  (define me (self))
+  (define a (spawn (lambda () (let loop ((i 0)) (loop (+ i 1))))))
+  (define b (spawn (lambda () (let loop ((i 0)) (loop (+ i 1))))))
+  (time:sleep-ms 50)
+  (spawn (lambda () (send me 'quick)))
+  (define answer (receive-after 1000))
+  (kill a)
+  (kill b)
+  (define result (if (eq? answer 'quick) 1 0)))
+)eta");
+    BOOST_TEST(harness.as_int(result) == 1);
+}
+
+BOOST_AUTO_TEST_CASE(long_straight_line_code_is_charged_per_instruction_and_yields) {
+    ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+    ScopedEnvVar schedulers("ETA_ACTOR_SCHEDULERS", "1");
+    ScopedEnvVar stall_threshold("ETA_ACTOR_STALL_THRESHOLD_MS", "60000");
+
+    // One loop body of 2000 straight-line statements: a single safepoint
+    // (the backward jump) per 2000 of them.
+    constexpr int kStatements = 2000;
+    constexpr int kIterations = 50;
+    std::string body;
+    for (int i = 0; i < kStatements; ++i) body += "(set! x (+ x 1))\n";
+    const std::string source = R"eta(
+(module actor.runtime.guard.straight_line
+  (import std.actor std.time)
+  (define me (self))
+  (defun run (n)
+    (let ((x 0))
+      (let loop ((k 0))
+        (if (< k n)
+          (begin
+)eta" + body + R"eta(
+            (loop (+ k 1)))
+          x))))
+  ;; Reductions count each instruction, not each safepoint.
+  (spawn (lambda ()
+           (let ((before (process-info (self) 'reductions)))
+             (run )eta" + std::to_string(kIterations) + R"eta()
+             (send me (- (process-info (self) 'reductions) before)))))
+  (define charged (receive-after 5000))
+  ;; A spinner of the same code still lets a quick actor in.
+  (define spinner (spawn (lambda () (let loop () (run 1000000) (loop)))))
+  (time:sleep-ms 50)
+  (spawn (lambda () (send me 'quick)))
+  (define answer (receive-after 1000))
+  (kill spinner)
+  (define result
+    (if (and (number? charged) (>= charged )eta" + std::to_string(kStatements * kIterations) + R"eta() (eq? answer 'quick)) 1 0)))
+)eta";
+    ActorHarness harness;
+    auto result = harness.run_module(source);
+    BOOST_TEST(harness.as_int(result) == 1);
+}
+
+BOOST_AUTO_TEST_CASE(actor_killed_in_a_slow_native_call_is_reported_at_once) {
+    ScopedEnvVar scheduler_mode("ETA_ACTOR_SCHEDULER", "pool");
+    ScopedEnvVar schedulers("ETA_ACTOR_SCHEDULERS", "1");
+    ScopedEnvVar stall_threshold("ETA_ACTOR_STALL_THRESHOLD_MS", "10");
+    ActorHarness harness;
+    auto result = harness.run_module(R"eta(
+(module actor.runtime.guard.kill_native
+  (import std.actor std.time)
+  (define sleeper (spawn (lambda () (time:sleep-ms 3000) 'woke)))
+  (define ref (monitor sleeper))
+  (time:sleep-ms 100)
+  (define start (time:monotonic-ms))
+  (kill sleeper)
+  ;; DOWN comes now, not when the native call returns.
+  (define msg (receive-after 1000))
+  (define waited (- (time:monotonic-ms) start))
+  (define result
+    (if (and (pair? msg) (eq? (car msg) 'DOWN) (< waited 1000)) 1 0)))
+)eta");
+    BOOST_TEST(harness.as_int(result) == 1);
+}
+
 BOOST_AUTO_TEST_CASE(actor_spawned_closure_blackjack_like_round_kernel_runs_across_schedulers) {
     constexpr std::array<std::string_view, 3> kSchedulerModes{
         "thread-per-actor",

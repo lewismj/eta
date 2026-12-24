@@ -1,6 +1,6 @@
 # Plan: actor improvements
 
-Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23, step 3 written 2026-12-24, step 4 written 2026-12-24; steps 5, 7 (all but TLS, see 7), 8 and 9 done 2026-12-24. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
+Status: agreed 2026-12-23; steps 1 and 2 written 2026-12-23, step 3 written 2026-12-24, step 4 written 2026-12-24; steps 5, 7, 8 and 9 done 2026-12-24; step 6 (but the soak) and step 10 written 2026-12-24, to be tested. Goal: actors that can run for months in one process. Parity with BEAM is not a goal.
 Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 
 ## Rules
@@ -57,14 +57,14 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 
 ## 6. Quality gates
 
-- A ThreadSanitizer build of the actor tests in CI on Linux, clean or with each suppression explained.
+- A ThreadSanitizer build of the actor tests in CI on Linux, clean or with each suppression explained. Written 2026-12-24: `ETA_ENABLE_TSAN` (Clang/GCC, not with ASan), job `linux-tsan-actors` (Clang 19, RelWithDebInfo) runs the scheduler, runtime and distribution suites; suppressions go in `.github/tsan-suppressions.txt`, empty so far.
 - (Skip for now) A nightly soak: spawn, crash, restart, kill and timeouts for an hour, with flat memory and thread counts.
-- Guards for the VM plan: kill and fair sharing during a tight loop, long straight-line code and a slow native call.
+- Guards for the VM plan: kill and fair sharing during a tight loop, long straight-line code and a slow native call. Written 2026-12-24 in `actor_runtime_tests.cpp`, one scheduler each: a looping actor is killed promptly; two looping actors leave a third a turn; a 2000-statement loop body is charged at least one reduction per statement and still yields; an actor in a 3 s native call gets DOWN at once when killed.
 - Update the stale pages: `reference/supervisor.md` (old socket design) and the shared-heap note in `next-steps.md`. Done 2026-12-24: the supervisor page describes the actor supervisor, and next-steps says each actor has its own heap.
 
 ## 7. Nodes (before use beyond one machine)
 
-- TLS, once mbedTLS is vetted; until then remote tcp stays opt-in. Vetted 2026-12-24, not adopted: NNG (1.11, and its current docs) supports mbedTLS 2.28 and 3.6 only, not 4.x, and 3.6 LTS gets fixes only until March 2027. NNG 2.1 supports Mbed TLS 4.0: TLS moves to step 10, after the NNG upgrade. Until then remote tcp stays opt-in and the docs say there is no encryption.
+- TLS, once mbedTLS is vetted; until then remote tcp stays opt-in. Vetted 2026-12-24, not adopted: NNG (1.11, and its current docs) supports mbedTLS 2.28 and 3.6 only, not 4.x, and 3.6 LTS gets fixes only until March 2027. NNG 2.1 supports Mbed TLS 4.0: TLS moves to step 10, after the NNG upgrade. Done in step 10 (2026-12-24): `tls+tcp://` with mutual TLS.
 - A bounded send queue per peer, so a slow node cannot hold a scheduler thread. Done 2026-12-24: a writer thread and queue per connection, `'send-queue-bytes` (default 64 MiB), `'peer-busy` for messages over it, control frames always queued, flush on disconnect and shutdown.
 - Reconnect with backoff, then links between nodes. Links done 2026-12-24: Link, Unlink and Exit frames (feature flag 6); exits, noproc and noconnection pass along a link as locally. Reconnect done 2026-12-24: `'reconnect #t` on node-connect, backoff 100 ms doubling to 30 s with jitter, stopped by disconnect-node; lost monitors and links are not restored.
 - Closures between nodes: checked 2026-12-24, nothing to fix. No closure bytecode leaves a process: the closure serializer feeds only actor VMs and spawn-thread in the same process (same build, same builtin slots); messages refuse closures, and agents start named entry points. If remote spawn of a closure is ever added, link its builtins by name as .etac format 11 does.
@@ -74,7 +74,7 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - After each step's release, and in full once step 7 is done: say what actors now do in `README.md` (the actors bullet and its links), the site's home and docs pages (`site/src/pages/index.astro`, `site/src/pages/docs/index.astro`, `site/src/pages/docs/tools.astro`), `docs/stdlib.md` and `docs/cookbook/concurrency.md`.
 - New pages (tracing, mailbox limits, nodes over TLS) are linked from those places; `site/scripts/check-links.mjs` passes.
 - Claims stay accurate: say what is measured (spawn, round trip, soak) and what is not yet done.
-- Done 2026-12-24 for steps 1 to 5 and 9: README actors bullet and links, site home card and docs index (new "Actor tracing" entry), `docs/stdlib.md`, and a tracing section in `docs/cookbook/concurrency.md`. Only the measured scheduler figure is claimed; no TLS is said plainly. To redo for step 7: the nodes sentence in each of those places. Redone 2026-12-24 after step 7: links, send queues and reconnect claimed; no TLS stated.
+- Done 2026-12-24 for steps 1 to 5 and 9: README actors bullet and links, site home card and docs index (new "Actor tracing" entry), `docs/stdlib.md`, and a tracing section in `docs/cookbook/concurrency.md`. Only the measured scheduler figure is claimed; no TLS is said plainly. To redo for step 7: the nodes sentence in each of those places. Redone 2026-12-24 after step 7: links, send queues and reconnect claimed; no TLS stated. Redone 2026-12-24 for step 10: mutual TLS claimed in the README, site home card, `docs/stdlib.md`, the node pages and the message-passing guide.
 
 ## 9. Messaging that scales with cores
 
@@ -91,6 +91,7 @@ Evidence: source review and two small scripts on 0.4.7; no load or soak run yet.
 - Vet Mbed TLS 4.1 LTS (release cadence, support dates) and check that NNG 2.1 builds and passes its TLS tests with it; WolfSSL is out (GPLv3).
 - Then TLS between nodes (the step 7 item): `tls+tcp://` endpoints, certificates and keys as node options, and plain tcp beyond loopback stays opt-in.
 - Done when every actor, node and net test passes on Windows and Linux, and two nodes on different machines talk over TLS.
+- Written 2026-12-24. Mbed TLS: 4.1 is the first 4.x LTS (March 2026, supported to March 2029); 4.1.2 came out 16 November 2026 with 3.6.8 and 4.3.0, the third such release this year. Apache-2.0. Fetched from its release tarball (pinned SHA-256), static, linked into nng only. Port: `nng_init` once per module (`eta/runtime/nng_init.h`), `nng_socket_close`, `nng_recvmsg` for `NNG_FLAG_ALLOC`, `nng_sub0_socket_subscribe`, TCP options set on the dialer or listener, `NNG_OPT_BOUND_PORT`, the 2.x HTTP server and client API in the UI server and its tests, borrowed strings from `nng_stream_get_string`, `NNG_ESTOPPED` ends accept loops, `winpipe://` for spawn on Windows, `tcp://:port` for all interfaces. TLS: `tls+tcp://`, `'tls-cert`, `'tls-key`, `'tls-ca`, mutual (both sides verify against the CA, the dialler checks the host name); tests use fixtures in `eta/qa/test/fixtures/tls`. Left: the two-machine check, and a third-party notices file for the release bundle (none exists; Mbed TLS is Apache-2.0).
 
 ## Not planned
 

@@ -2,6 +2,9 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cstdlib>
+#include <stdexcept>
+
+#include <eta/runtime/nng_init.h>
 
 namespace {
 
@@ -12,6 +15,8 @@ struct TestEnvironmentFixture {
 #else
         unsetenv("ETA_MODULE_PATH");
 #endif
+        // Several suites call nng directly, before any runtime code would.
+        if (eta::runtime::ensure_nng_initialized() != 0) throw std::runtime_error("nng_init failed");
     }
 };
 

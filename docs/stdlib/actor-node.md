@@ -9,7 +9,7 @@ look up and monitor each other across them.
 
 A node is one Eta process with a name and a cookie. It may listen on any
 number of endpoints and connect to any number of peers; every connection is
-a byte stream (`tcp://` or `ipc://`) carrying the [node protocol](../guide/reference/node-protocol.md).
+a byte stream (`tcp://`, `tls+tcp://` or `ipc://`) carrying the [node protocol](../guide/reference/node-protocol.md).
 PIDs carry their node, so `send`, `monitor` and `link` work on remote PIDs
 unchanged. Related modules:
 
@@ -55,6 +55,8 @@ drops the message; use `whereis-on` first when that matters.
 | `'allow-version-mismatch #t` | Accept peers of another runtime release. |
 | `'max-frame-bytes n` | Largest frame accepted from a peer, default 256 MiB. |
 | `'send-queue-bytes n` | Bytes of messages queued for one peer before sends to it give `'peer-busy`, default 64 MiB (`ETA_NODE_SEND_QUEUE_BYTES`). Each peer has its own writer thread, so a slow peer never holds up the sender; one that takes longer than four ticks to accept a frame is disconnected. |
+| `'tls-cert path`, `'tls-key path` | This node's certificate (with any intermediates) and private key, PEM files, for `tls+tcp://` (see Security). |
+| `'tls-ca path` | The CA that peers' certificates must chain to, a PEM file. |
 | `'reconnect #t` | `node-connect` only. When the connection is lost later (not by `disconnect-node`), dial the endpoint again: after 100 ms, doubling to 30 s, with jitter, until connected. Each loss gives `nodedown` and each return `nodeup`; monitors and links broken by the loss are not restored, so set them up again on `nodeup`. `disconnect-node` stops it. |
 
 Identity can be set again with the same name and cookie (for a second
@@ -101,11 +103,25 @@ collide.
 
 ## Security
 
-There is no transport encryption in this build. The cookie authenticates
-peers but travels in clear, so plain tcp is accepted only on loopback
-addresses (`127.*`, `localhost`, `::1`) and `ipc://`. To use other
-addresses, pass `'insecure #t` (or set `ETA_NODE_INSECURE=1`), and only on
-a network you trust, or tunnel the port (SSH, WireGuard). TLS is planned.
+Between machines, use `tls+tcp://`. It is mutual TLS: each node presents its
+certificate and checks the peer's against the CA given by `'tls-ca`, so a
+node needs `'tls-cert`, `'tls-key` and `'tls-ca` on both sides. A
+connecting node also checks that the listener's certificate names the host
+it dialled: a DNS name, or an IP address in the certificate's subject
+alternative names. The cookie is still checked once the TLS session is up.
+TLS comes from nng with Mbed TLS 4.1; TLS 1.0 and 1.1 are not offered.
+
+```scheme
+(node-listen "tls+tcp://10.0.0.5:7010" 'name "alpha" 'cookie-file "cookie"
+             'tls-cert "alpha.pem" 'tls-key "alpha.key" 'tls-ca "ca.pem")
+(node-connect "tls+tcp://10.0.0.5:7010" 'name "beta" 'cookie-file "cookie"
+              'tls-cert "beta.pem" 'tls-key "beta.key" 'tls-ca "ca.pem")
+```
+
+The cookie travels in clear over plain tcp, so plain tcp is accepted only on
+loopback addresses (`127.*`, `localhost`, `::1`) and `ipc://`. To use other
+addresses without TLS, pass `'insecure #t` (or set `ETA_NODE_INSECURE=1`),
+and only on a network you trust.
 
 ## Example
 

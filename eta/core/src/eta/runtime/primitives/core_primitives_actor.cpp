@@ -208,6 +208,8 @@ std::expected<std::int64_t, RuntimeError> decode_positive_int_option(
  *   'max-frame-bytes n                 largest frame accepted from a peer
  *   'send-queue-bytes n                queued bytes to a peer before sends are refused
  *   'reconnect #t                      node-connect only: dial again when the connection is lost
+ *   'tls-cert path / 'tls-key path     this node's certificate and key (PEM), for tls+tcp://
+ *   'tls-ca path                       CA that peers' certificates must chain to (PEM)
  */
 std::expected<NodeOptions, RuntimeError> decode_node_options(
     Heap& heap,
@@ -276,6 +278,18 @@ std::expected<NodeOptions, RuntimeError> decode_node_options(
         }
         if (*key == "fingerprint") {
             options.settings.fingerprint = std::move(*value);
+            continue;
+        }
+        if (*key == "tls-cert") {
+            options.settings.tls_cert_file = std::move(*value);
+            continue;
+        }
+        if (*key == "tls-key") {
+            options.settings.tls_key_file = std::move(*value);
+            continue;
+        }
+        if (*key == "tls-ca") {
+            options.settings.tls_ca_file = std::move(*value);
             continue;
         }
 

@@ -74,9 +74,22 @@
   again, after 100 ms and doubling to 30 s with jitter, until it is back;
   `disconnect-node` stops it. Each loss still gives `nodedown`, and each
   return `nodeup`.
+- Nodes talk over mutual TLS: `tls+tcp://` endpoints, with node options
+  `'tls-cert`, `'tls-key` and `'tls-ca` (PEM files). Each node presents its
+  certificate and checks the peer's against the CA, and a connecting node
+  checks that the listener's certificate names the host it dialled. TLS is
+  allowed beyond loopback without `'insecure`.
 
 ### Changed
 
+- nng is 2.1 (was 1.11), built with Mbed TLS 4.1 (an LTS release, supported
+  to March 2029). For `std.net` users:
+  - "All interfaces" is an empty host, `tcp://:5555`; `tcp://*:5555` is no
+    longer accepted.
+  - On Windows, `ipc://` is now a Unix domain socket at that file path; use
+    `winpipe://name` for a named pipe, which is what `ipc://name` was.
+    `spawn` uses `winpipe://` on Windows, so it behaves as before.
+  - A received message larger than 1 GiB is refused (nng's default).
 - In a `ui:tile`, a heatmap is as high as its tile, however many rows it has.
 - A long path in `ui:text` goes on to a second line, a slider at the edge of a
   column keeps its whole knob, and controls in a full panel keep their height.

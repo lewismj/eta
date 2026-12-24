@@ -62,6 +62,11 @@
               (assert-false (node-listen "tcp://0.0.0.0:0"))
               (assert-false (node-connect "tcp://192.0.2.1:9"))))
           (make-test
+            "tls+tcp needs a certificate, key and CA"
+            (lambda ()
+              (assert-false (node-listen "tls+tcp://127.0.0.1:0"))
+              (assert-false (node-connect "tls+tcp://192.0.2.1:9"))))
+          (make-test
             "node-listen accepts the transport options"
             (lambda ()
               (assert-true

@@ -262,8 +262,8 @@ processes report `DOWN` with reason `'noconnection`, and rejected cookie
 handshakes report node monitor `nodedown` with reason `'bad-cookie`.
 
 Peers must share the cookie, runtime release and (optional) fingerprint;
-plain tcp beyond loopback needs `'insecure #t` because nothing is encrypted
-yet. Details: [`std.actor.node`](../stdlib/actor-node.md) and the
+between machines use `tls+tcp://` (mutual TLS), since plain tcp beyond
+loopback carries the cookie in clear and needs `'insecure #t`. Details: [`std.actor.node`](../stdlib/actor-node.md) and the
 [node protocol](node-protocol.md).
 
 To run code on another node, start an agent there and use `spawn-on`

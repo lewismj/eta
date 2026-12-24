@@ -99,12 +99,13 @@ An **endpoint** is a URL string specifying the transport and address:
 | Transport | Format | Description |
 |-----------|--------|-------------|
 | `tcp://` | `tcp://<host>:<port>` | TCP/IP — works across machines |
-| `ipc://` | `ipc:///tmp/<name>.sock` (Unix) or `ipc://\\.\pipe\<name>` (Windows) | IPC — fastest local communication; named pipes on Windows |
+| `ipc://` | `ipc:///tmp/<name>.sock` | IPC — fastest local communication; a Unix domain socket (on Windows too, at that file path) |
+| `winpipe://` | `winpipe://<name>` | Windows named pipe `\\.\pipe\<name>` (Windows only) |
 | `inproc://` | `inproc://<name>` | In-process — zero-copy between threads |
 
-When **listening**, use `*` as the host to bind all interfaces:
+When **listening**, leave the host empty to bind all interfaces (`*` is no longer accepted):
 ```scheme
-(nng-listen sock "tcp://*:5555")    ; bind to port 5555 on all interfaces
+(nng-listen sock "tcp://:5555")    ; bind to port 5555 on all interfaces
 ```
 
 When **dialing**, specify the actual host:
@@ -153,7 +154,7 @@ in the background.
 
 ```scheme
 (define sock (nng-socket 'rep))
-(nng-listen sock "tcp://*:5555")       ; listen on all interfaces, port 5555
+(nng-listen sock "tcp://:5555")       ; listen on all interfaces, port 5555
 (nng-listen sock "ipc:///tmp/eta.sock")  ; Unix domain socket
 ```
 
@@ -524,7 +525,7 @@ Use `guard` (or `catch`) around socket operations that may fail:
 | Transport | Bandwidth | Latency | Scope | Notes |
 |-----------|-----------|---------|-------|-------|
 | `inproc://` | Highest | ~0 µs | Same process | Zero-copy (no serialization needed for same-process thread actors) |
-| `ipc://` | High | ~1–10 µs | Same machine | Unix domain sockets (Linux/macOS) or named pipes (Windows) |
+| `ipc://` | High | ~1–10 µs | Same machine | Unix domain sockets (`winpipe://` for named pipes on Windows) |
 | `tcp://` | Medium | ~50–500 µs | Any network | Works across machines; requires explicit IP/port routing |
 
 ---

@@ -16,12 +16,12 @@
 #include <vector>
 
 #include <nng/nng.h>
-#include <nng/protocol/pair0/pair.h>
 
 #include "eta/interpreter/module_path.h"
 #include "eta/nng/nng_factory.h"
 #include "eta/nng/nng_socket_ptr.h"
 #include "eta/runtime/factory.h"
+#include "eta/runtime/nng_init.h"
 #include "eta/nng/process_mgr.h"
 #include "eta/nng/spawn_capture_format.h"
 #include "eta/runtime/vm/bytecode_serializer.h"
@@ -144,7 +144,9 @@ bool SessionActorRuntime::install_mailbox(runtime::memory::heap::Heap& heap,
                                           const std::string& endpoint) {
     NngSocketPtr sp;
     sp.protocol = NngProtocol::Pair;
-    int rv = nng_pair0_open(&sp.socket);
+    int rv = eta::runtime::ensure_nng_initialized();
+    if (rv == 0) rv = nng_pair0_open(&sp.socket);
+    if (rv == 0) track_pipe_events(sp.socket);
     if (rv != 0) return false;
 
     nng_socket_set_ms(sp.socket, NNG_OPT_RECVTIMEO, 1000);

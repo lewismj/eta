@@ -1,0 +1,205 @@
+# Plan: numerics and std.torch
+
+Status: merged 2026-12-24 from the numerics update plan (proposed 2026-12-24) and the std.torch extensions plan (proposed 2026-12-23), because each needs parts of the other. Nothing built yet. Target: 0.5.0, with the actor work, CUDA included (step 13): users with an NVIDIA GPU expect std.torch to use it.
+
+Goals:
+
+- **Numerics:** the special functions, random numbers, distributions and solvers quant work needs, with derivatives for all of them from `std.aad`.
+- **Torch:** enough of `std.torch` to train a real network outside the dense-net mould: sparse inputs, free parameters, integer and boolean tensors, schedules and checkpoints.
+
+## Why and current state
+
+### Numerics (checked on 0.4.7)
+
+The core already links Eigen (`runtime/stats_math.h`) and Boost 1.88, so Boost.Math, which is header-only, adds no dependency. `std.random` today is pure Eta: Park–Miller "minimal standard" (period 2^31 - 2) with Box–Muller normals, used only by its own tests.
+
+### Torch (checked 2026-12-23)
+
+`std.torch` (the `eta-torch` sidecar, `stdlib/native/torch`) covers dense nets built from `nn/linear` and `nn/sequential`, MSE / L1 / cross-entropy and SGD / Adam over a module. That is enough for the cookbook and the risk workbench, but not for training a real network outside that mould.
+
+The driving case is tiki's NNUE trainer (`tiki/training`, PyTorch). The plan for tiki is an Eta app that first runs the existing tools and later trains in Eta. The second stage needs everything below. Each addition is general (any sparse-input net, any training loop with schedules and checkpoints), so it is specified here for std.torch and not for tiki. The tiki port itself is not part of this plan.
+
+What the tiki trainer uses, for reference (`tiki/training/tiki_nnue`): `EmbeddingBag` / `F.embedding_bag` over 22528 sparse inputs (at most 32 active), free parameters of any shape (`[32, 32, 32]` per-bucket layers), `clamp`, `gather`, `bmm`, indexing by a tensor of bucket numbers, `cat`, `sigmoid`, `pow`, `mean`, integer tensors with `>>`, `&`, `^`, `%`, `where`, `cumsum`, `any`, boolean mask selection, in-place clamping and copying under `no_grad`, Adam, a learning-rate schedule, checkpoints with optimiser state, and fixed-size binary records read straight into tensors. All in float32, on CUDA.
+
+- About 80 primitives in `torch_primitives.h` (981 lines).
+- Every tensor is float64: the constructors and `list_to_tensor` hard-code `kFloat64`, and `tensor_to_list` converts back through double. There is no integer or boolean tensor.
+- Only 7 primitives catch `c10::Error`. A shape mismatch in `t+`, `matmul`, `cat` and the rest escapes the primitive as a C++ exception.
+- Binary operators take two tensors; a number is not accepted in place of one.
+- `optim/adam` and `optim/sgd` take a module and use its `parameters()`, so a tensor made trainable with `requires-grad!` cannot be optimised.
+- `torch/save` / `torch/load` handle one tensor. No optimiser state.
+- Tensors are Eta heap objects freed when the GC finalises them. The binding does not tell the heap how much memory a tensor holds, so a training loop making thousands of temporaries per step can fill GPU memory long before the Eta heap is under pressure.
+- Releases build libtorch with `-TorchBackend cpu` (the default in `scripts/build-release.ps1` and `.sh`). CUDA builds exist (`cu126`, `cu128`, `cu130`, about 2 GB) but only from source.
+
+## Rules
+
+- No `std.numerics`. The rule for where a name goes:
+  - `std.math` takes numbers or functions and gives numbers: elementary and special functions, root finding, integration, 1-D minimisation.
+  - `std.random` makes random and quasi-random numbers: generators, streams, uniform, normal and integer draws, Sobol sequences.
+  - `std.stats` is about data and probability: samples, regression, tests, distributions. `stats:sample` draws from a distribution using a `std.random` generator.
+  - `std.aad` keeps only the differentiation drivers and helpers; the new derivatives live in the tape, so callers never import anything extra to differentiate.
+  - `std.torch` names are the exports listed below; the primitives keep the `torch/`, `nn/`, `optim/` prefixes.
+- Existing exports keep their names and signatures; anything re-implemented on Boost must give the same results to within 1e-12 relative, or the release notes say why not.
+- One deliberate break: `random:new` gets a new default generator, so a seed gives a different stream than in 0.4.7. `(random:new seed 'minstd)` replays the old streams exactly, and the release notes say so. Torch has none: float64 stays the default dtype.
+- Each step starts with tests and is its own commit. Numerics steps: reference values, and a finite-difference `check-grad` for every new tape op. Torch steps: tests in `stdlib/tests/torch.test.eta` and `eta/qa/test/src/torch_tests.cpp`, and rows in `docs/stdlib/torch.md` and `docs/guide/reference/torch.md`.
+
+## Order
+
+Steps are ordered so that each comes after what it needs:
+
+- 1 (torch dtypes) before 3, whose bulk fills write float32 tensors.
+- 2 (special functions) before 3 (inverse-CDF normals) and 6 (distributions).
+- 5 (fact tables as data) before 6 and 8.
+- 9 to 12 are what a training loop needs; 13 (CUDA) can run beside them on a local CUDA build, and 11 is measured on it.
+- 14 proves both halves together; 15 documents them.
+
+## 1. Torch: errors, dtypes, scalars
+
+- One wrapper for every primitive that turns `c10::Error` (and `std::exception`) into a `RuntimeError` naming the primitive. Registration goes through it, so no primitive can be added without it.
+- Dtypes as symbols: `float32`, `float64`, `int64`, `int32`, `int16`, `uint8`, `bool`. `(dtype t)`, `(to-dtype t dtype)`, and an optional dtype argument on `tensor`, `zeros`, `ones`, `randn`, `arange`, `from-list`.
+- `(set-default-dtype! dtype)` for floating constructors and new modules (`torch::set_default_dtype`). The default stays float64, so existing code and the workbench do not change. Training code sets float32 once.
+- `to-list` and `item` return fixnums for integer tensors and booleans for bool tensors.
+- Every binary operator accepts a number for either argument (broadcast scalar).
+
+## 2. Special functions in std.math, with tape ops
+
+- Add `erf`, `erfc`, `erf-inv`, `norm-cdf`, `norm-pdf`, `norm-inv`, `log1p`, `expm1`, `tanh`, `sinh`, `cosh`, `lgamma`, `gamma-fn`, `digamma`, `beta-fn`, and the regularised incomplete gamma and beta functions.
+- `gamma-fn` and `beta-fn` rather than `gamma` and `beta`, so the distribution names stay free and common user names are not taken.
+- New `TapeOp`s in `types/tape.h`: `Erf`, `Erfc`, `NormCdf`, `Log1p`, `Expm1`, `Tanh`, `Lgamma`, each with its backward rule. These functions are tape-aware the same way `exp` and `atan` already are.
+- The AD-aware special functions are also builtins, like `exp`, so code that does not import `std.math` can still differentiate through them (decided 2026-12-24).
+- Test: `grad` of a Black–Scholes price gives delta and vega that match the closed forms.
+
+## 3. A proper std.random
+
+- **Native generators** in the core (C++ primitives), held as opaque generator objects:
+  - `'philox`, the default: Philox4x32-10, counter-based. A generator is a key (from the seed) plus a counter, so it can skip ahead to any position in O(1) and give any number of independent streams.
+  - `'xoshiro`: xoshiro256**, the fastest sequential choice, with `jump` for 2^128 non-overlapping sub-streams. Use Boost.Random's if 1.88 provides it, otherwise our own (about 40 lines).
+  - `'minstd`: the 0.4.7 generator, kept so old seeds replay.
+- **Streams for actors and pools**: `(random:new seed 'stream k)` gives stream `k` of `seed`; `(random:split g n)` gives `n` independent generators; `(random:skip! g n)` moves ahead `n` draws. A Monte Carlo job that seeds from `(seed, job-id)` gives the same result whichever worker or node runs it.
+- **Draws**: `random:uniform!` (53-bit doubles on (0, 1)), `random:integer!` (unbiased, Lemire's method), `random:normal!` by inverse CDF (`norm-inv` from step 2, so it pairs correctly with Sobol points and antithetics), with `'ziggurat` as a faster option. `random:sign!` stays.
+- **Bulk fills**: `random:uniform-vector!`, `random:normal-vector!` and `random:integer-vector!` fill a flonum vector in one native call; optional `'antithetic #t` fills the second half with the negated first half. The same fills write into a `std.torch` tensor of a floating dtype (step 1), so a GPU Monte Carlo can use the same streams (decided 2026-12-24).
+- **Quasi-random**: `(random:sobol dims)` with the Joe–Kuo direction numbers (new-joe-kuo-6, up to 21 201 dimensions), skipping the first point by default, with optional random digital shift or Owen scrambling for error estimates; `random:sobol-next!` and `random:sobol-vector!`.
+- **Path construction**: `(random:brownian-bridge times normals)` turns independent normals into Brownian increments ordered so Sobol's best dimensions drive the largest scales.
+- **State**: `random:state` and `random:from-state` work for every kind and give a plain list, so a state can be saved, sent to another actor or written to a file.
+- **Secure bytes**: `random:secure-bytes n` from the operating system (`BCryptGenRandom`, `getrandom`), for ids and keys; the module header says which functions are for simulation and which for secrets.
+- Tests: Random123 known-answer vectors for Philox; reference outputs for xoshiro256**; the first Sobol points against the Joe–Kuo reference; identical streams on Windows and Linux; streams from `'stream k` and `split` do not overlap; Kolmogorov–Smirnov on a million normals; saved and restored states continue the same stream; a tensor fill equals the vector fill from the same state. Run PractRand (or TestU01 BigCrush) by hand once and record the result here.
+- Performance, recorded: normals per second from `random:normal!` in a loop and from `random:normal-vector!`; the bulk fill should be at least 20 times faster.
+
+## 4. Torch: tensor operations
+
+Element-wise and comparison:
+
+- `clamp` (min and max, either may be `#f`), `tpow`, `square`, `remainder`, `floor-divide`.
+- `t=`, `t<`, `t<=`, `t>`, `t>=` returning bool tensors.
+- `logical-and`, `logical-or`, `logical-not`.
+- `bit-and`, `bit-or`, `bit-xor`, `shift-left`, `shift-right` on integer tensors.
+- `where` (condition, a, b).
+
+Indexing and shape:
+
+- `index-select` (dim, index tensor), `gather` (dim, index tensor), `index` (a tensor of indices on dim 0, i.e. `t[i]` with `i` a tensor), `masked-select` (bool mask).
+- `narrow` (dim, start, length), `contiguous`, `flatten`, `expand`, `stack`, `bmm`.
+- `cumsum`, `tany` and `tall` (whole tensor or per dim), `randperm`.
+
+## 5. Fact tables as data in std.stats
+
+Fact tables already work as input in part: the multivariate functions take a table plus column indices, and `runtime/stats_extract.h` copies a column into an Eigen vector. This step makes that uniform, so steps 6 and 8 are built on it.
+
+- **Columns by name.** Every function that takes data accepts `(ft 'price)` or `(ft '(price volume))`, by symbol, string or index. Names are resolved once, in `stats_extract.h`; an unknown name raises an error listing the table's columns. Index forms keep working.
+- **Named results.** Regression results key coefficients, standard errors, t-statistics and p-values by column name, e.g. `(stats:ols-multi ft 'ret '(mkt smb hml))`; covariance and correlation matrices carry their row and column labels.
+- **Grouped statistics.** `(stats:aggregate ft 'desk '((mean pnl) (stddev pnl) (count)))` returns a fact table with one row per group, built on `fact-table-group-by`. Several key columns are allowed.
+- **Missing values.** One option on every function: `'missing` is `'error` (the default), `'skip`, or `'pairwise` for covariances and correlations. Missing means `#f`, NaN or a non-number, and the reference page says so.
+- **Results as columns.** Fact tables have a fixed number of columns, so functions that give one value per row (rolling statistics, ranks) return vectors, and `stats:with-columns` builds a new table with them added.
+- **Not in scope:** a formula language, joins, pivots and reshaping (they belong to `std.fact_table`, or DuckDB for large data), and changes to how fact tables store values.
+- **Measure the copy.** Columns hold boxed values, so each call copies and unboxes. Record the time for the mean of a 10-million-row column against the same data in a flonum vector; if the copy dominates, propose cached unboxed numeric columns as a separate core change.
+- Tests: every data-taking export called with a list, a vector, a table and index, and a table and name, giving equal results; each `'missing` mode; `stats:aggregate` against hand-computed group results.
+
+## 6. Distributions in std.stats
+
+- Fitting from data: `(stats:fit 'normal ft 'ret)` (maximum likelihood, or method of moments where that is the standard), taking any data form from step 5.
+- One generic API: `(stats:dist 'normal mu sigma)`, then `stats:pdf`, `stats:cdf`, `stats:quantile`, `stats:dist-mean`, `stats:dist-variance`, and `stats:sample` / `stats:sample-vector!` with a `std.random` generator.
+- Families: normal, lognormal, Student-t, chi-squared, F, gamma, beta, exponential, Poisson, binomial, non-central t and chi-squared, skew-normal; multivariate normal through a Cholesky factor from `std.linalg`.
+- Sampling uses inverse CDF where it is cheap and accurate, and Boost.Random's or standard rejection methods (gamma, Poisson, binomial) otherwise.
+- `stats:t-cdf`, `stats:t-quantile` and `stats:normal-quantile` stay, re-implemented on Boost.
+- `stats:cdf` of normal and lognormal is tape-aware (it goes through `NormCdf`), so prices built on it differentiate.
+
+## 7. Solvers in std.math
+
+- `find-root` (Brent, TOMS748; Newton when a derivative is given), `integrate` (Gauss–Kronrod, tanh-sinh for end-point singularities), `minimize-1d` (Brent). Each takes an Eta closure and an options alist (tolerance, maximum iterations) and raises a clear error when it does not converge.
+- Implicit-function adjoint for `find-root`: on a tape, the root's derivative is `-(∂f/∂θ)/(∂f/∂x)` at the solution, so the iterations are not taped. Same for `minimize-1d` at an interior minimum.
+- Test: implied volatility from `find-root`, and its derivative with respect to the price, against the closed form 1/vega.
+
+## 8. Data statistics in std.stats
+
+- Skewness, kurtosis, Jarque–Bera, Kolmogorov–Smirnov (one and two sample), chi-squared goodness of fit.
+- Rolling and exponentially weighted mean, variance, covariance and correlation for time series, returning vectors (step 5), e.g. `(stats:rolling-stddev ft 'ret 20)`.
+
+## 9. Torch: sparse inputs, free parameters, optimisers
+
+- `(embedding-bag weight indices offsets mode)`, functional, as `F::embedding_bag`: `mode` is `sum`, `mean` or `max`. A module form is not needed once free parameters exist.
+- `(parameter tensor)`: a leaf tensor with `requires_grad`, for parameters of any shape. Initialisers in place: `normal!`, `uniform!`, `fill!`, `zero!`.
+- `optim/adam`, `optim/adamw`, `optim/sgd` also accept a list of tensors (a module still works). Options as keyword arguments: `betas`, `eps`, `weight-decay`, `momentum`.
+- `(optim-lr opt)` and `(set-optim-lr! opt lr)`. Schedules (step drops, cosine) are then plain Eta in `std.torch` or the app, not native code.
+
+## 10. Torch: no-grad and in-place updates
+
+- In-place operations that run under `torch::NoGradGuard` inside the primitive: `clamp!`, `copy!`, `add!`, `mul!`, plus the initialisers of step 9. These cover weight clipping after each step.
+- `(with-no-grad thunk)` for validation and export. libtorch's grad mode is thread-local and an actor may run on more than one scheduler thread, so the primitive guard is not enough here: the binding keeps a per-VM flag that every primitive reads, constructing the guard for that call. `with-no-grad` sets and restores the flag with `dynamic-wind`.
+
+## 11. Torch: memory pressure
+
+- Each tensor reports its storage size to the heap when it is boxed, and the finaliser subtracts it, so the GC runs on tensor memory as well as Eta objects. Device memory counts separately from host memory, with its own threshold.
+- `(tensor-free! t)` releases a tensor's storage at once (later use is an error), for loops that want to be explicit.
+- Measure first: a loop of 10,000 steps of a 3-layer net on CUDA, peak device memory before and after. The step is done when peak memory is flat.
+
+## 12. Torch: binary data in, checkpoints out
+
+- `(tensor-from-file path byte-offset rows row-bytes)` returns a `uint8` tensor `[rows, row-bytes]`, read with one `pread`/`ReadFile` into pinned host memory when CUDA is present. `(view-dtype t dtype)` reinterprets the bytes of a contiguous tensor (as `Tensor::view(dtype)`), so a record's fields come out as `narrow` + `contiguous` + `view-dtype`. `(to-device t device #:non-blocking #t)` for the copy.
+- `(tensor-from-bytevector bv dtype shape)` for data already in Eta.
+- `(save-tensors alist path)` and `(load-tensors path)`: named tensors in one file (`torch::serialize::OutputArchive`). `(optim-save opt path)` and `(optim-load! opt path)` for optimiser state. Together these make a resumable checkpoint.
+- Importing PyTorch checkpoints: try `torch::pickle_load` on a `state_dict` saved by Python. If that does not read the zip format reliably, document a one-off Python script that writes `save-tensors`' format. Optimiser state is not imported; a port starts from imported weights with a new optimiser.
+
+## 13. Torch: CUDA
+
+Users with an NVIDIA GPU expect std.torch to use it, so CUDA is part of 0.5.0, not an optional extra.
+
+- **Why not in the bundle.** A GitHub release file must be under 2 GiB. The 0.4.7 Windows bundle is 161 MB with the CPU libtorch (0.24 GB zipped); the CUDA libtorch 2.11.0 zips alone are 2.03 GB (cu130, Windows), 2.85 GB (cu128, Windows) and 3.75 GB (cu128, Linux), measured 2026-12-24. A bundle with CUDA cannot be one release file.
+- **Decided 2026-12-24: reference libtorch, do not ship it.** Nothing of libtorch CUDA goes into the repo or a release file; the install command fetches it from download.pytorch.org.
+  - The release bundle stays as it is, with the CPU sidecar and libtorch, so `std.torch` works everywhere out of the box.
+  - A second torch sidecar, built against the CUDA libtorch, is published as its own small release file per platform, without libtorch.
+  - `eta torch install-cuda` downloads that sidecar and the matching CUDA libtorch from download.pytorch.org (version and SHA-256 pinned per release) into the install, after saying how large it is. The Windows installer, if there is one by then, offers the same as a checkbox when it finds an NVIDIA driver.
+  - When the CUDA sidecar is installed and a driver is present (`nvcuda.dll`, `libcuda.so.1`), `std.torch` loads it instead of the CPU one; otherwise the CPU one, with no error. `ETA_TORCH_DEVICE=cpu` forces CPU. Apps need no `eta.toml` change.
+  - The default device is CUDA when it is in use: new tensors and modules go there unless a device is given. `(torch:device)` says which is in use, and `eta doctor` (or `eta --version`) reports it.
+- **Pick one CUDA version** (cu128 or cu130) from the driver versions it needs and the GPUs it supports; record the choice and why here.
+- **Builds:** the CUDA sidecar needs the CUDA toolkit at configure time, as well as the libtorch download, so the release workflow gets a job per platform for it (Windows MSVC, Linux Clang).
+- **Licence:** we publish only our sidecar; libtorch and the CUDA libraries come from download.pytorch.org under their own terms, which the install command links to.
+- `(cuda-synchronize)` for timing, `(cuda-memory)` (allocated and reserved bytes) for the app's display, and `manual-seed` seeding CUDA too.
+- Built and tested on Windows (MSVC) and Linux (Clang).
+
+## 14. Proof
+
+- A cookbook example, `cookbook/ml/sparse-net.eta`: a small sparse-input net (embedding-bag, a per-bucket layer picked by `index`, CReLU by `clamp`) trained on generated data on CPU and, when present, CUDA, with a checkpoint and resume. It uses every torch step.
+- A fixture test: a fixed small net's forward value and gradients, computed by PyTorch once and stored in `stdlib/tests/fixtures/`, matched to 1e-6 in float32.
+- Speed check: steps per second of the example against the same net in PyTorch, same device and batch size. The aim is within 10%; at batch sizes of 16k the per-primitive call cost should not matter, so a larger gap is a bug to find (copies, sync points, dtype conversions).
+- A Monte Carlo pricer that joins the two halves: paths drawn from `std.random` streams (Sobol with a Brownian bridge, and pseudo-random) straight into a tensor, priced on the tensor, with AAD greeks from `std.aad` checked against the closed forms.
+
+## 15. Docs and examples
+
+- Update `docs/stdlib` for `std.math`, `std.random`, `std.stats`, `std.aad` and `std.torch`, with a short "which module" note giving the rule above.
+- Cookbook examples: factor regression and per-desk statistics on a fact table loaded from CSV; Black–Scholes price, AAD greeks and an implied-volatility solve; a Monte Carlo pricer run on an actor pool with per-job streams, comparing pseudo-random and Sobol with a Brownian bridge.
+- Release notes: the new exports, the new default generator and `'minstd`, the Boost-backed versions of the existing `stats:t-*` functions, and the new torch dtypes, operations, optimiser options and checkpoints.
+
+## Size
+
+The numerics steps are mostly new functions over Boost.Math and Eigen; step 3 (generators, Sobol, streams) and step 5 (names in every data function) are the largest. The torch steps add roughly 60 to 80 primitives, most a few lines each over libtorch; steps 10, 11 and 13 need the most care.
+
+## Out of scope
+
+- Mixed precision and autocast, multi-GPU, `torch.compile`, custom CUDA kernels, new module types beyond what free parameters make unnecessary, and the tiki trainer port itself.
+- A formula language, joins, pivots and reshaping in `std.stats` (step 5).
+
+## Open questions
+
+- Should torch's own random draws (`randn` and the others) be able to take a `std.random` generator, so one seed drives both? libtorch uses Philox on CUDA too. Decide in step 3.
+- Should the torch default dtype become float32 in a later minor release, with float64 opt-in?
+- Can tensors be sent between actors (a reader actor filling the next buffer while another trains)? If not, the reader sends file ranges or bytevectors and the trainer makes the tensors; `tensor-from-file` is a single read, so this may not matter.
+- With CUDA the default device (step 13) and float64 the default dtype (step 1), new GPU code runs in float64, which most consumer GPUs run many times slower than float32. Should float32 become the default when the device is CUDA, or warn once? Decide in step 13.

@@ -68,7 +68,7 @@ concrete reasons:
 | **Build** | Single `FetchContent` CMake target | Two repos; DLL copying on Windows |
 | **Global context** | None — sockets are standalone | `zmq_ctx_t` per process |
 | **Thread safety** | Sockets thread-safe by default | One socket per thread |
-| **Windows IPC** | First-class (`ipc://` via named pipes) | Not supported; must use TCP loopback |
+| **Windows IPC** | First-class (`winpipe://` named pipes, or `ipc://` Unix domain sockets) | Not supported; must use TCP loopback |
 | **Async I/O** | Built-in `nng_aio` (completion-based) | `zmq_poll` (readiness-based) |
 
 The absence of a global context object is particularly important: there
@@ -166,7 +166,7 @@ use `(import std.actor)` with `spawn`, `send`, and `receive` over PIDs.
 
 `spawn` does three things atomically:
 1. Creates a PAIR socket in the parent and listens on an auto-assigned
-   IPC endpoint (Unix domain socket on Linux/macOS, named pipe on Windows).
+   IPC endpoint (Unix domain socket on Linux/macOS, `winpipe://` named pipe on Windows).
 2. Launches a child `etai` process with the endpoint passed via `--mailbox`.
 3. Returns the parent-side socket as the handle for all subsequent
    `send!` / `recv!` calls.
@@ -286,7 +286,7 @@ local IPC to TCP is a one-line endpoint change:
 (nng-listen sock "ipc:///tmp/eta-worker.sock")
 
 ;; TCP (any host on the network)
-(nng-listen sock "tcp://*:6000")
+(nng-listen sock "tcp://:6000")
 (nng-dial   sock "tcp://10.0.0.5:6000")
 ```
 
@@ -301,7 +301,7 @@ Eta code on both sides is identical.
 ### In scope
 
 - All ten nng socket protocols across IPC, TCP, and inproc transports
-- Linux, macOS, and Windows (IPC via named pipes on Windows)
+- Linux, macOS, and Windows (IPC via `winpipe://` named pipes on Windows)
 - `spawn` for local child processes; `current-mailbox` in the child
 - **`spawn-thread` for in-process actor threads** — serializes a thunk
   (bytecode + upvalues) into a fresh VM thread; same `send!`/`recv!` API

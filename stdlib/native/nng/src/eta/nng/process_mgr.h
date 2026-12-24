@@ -42,9 +42,9 @@
 #endif
 
 #include <nng/nng.h>
-#include <nng/protocol/pair0/pair.h>
 
 #include <eta/runtime/nanbox.h>
+#include <eta/runtime/nng_init.h>
 #include <eta/runtime/error.h>
 #include <eta/runtime/factory.h>
 #include <eta/runtime/memory/heap.h>
@@ -462,7 +462,8 @@ inline ProcessManager::~ProcessManager() {
 inline std::string ProcessManager::next_endpoint() {
     int counter = spawn_counter_.fetch_add(1);
 #ifdef _WIN32
-    return "ipc://eta-" + std::to_string(static_cast<int>(GetCurrentProcessId()))
+    // A named pipe: nng 2 ipc:// on Windows is AF_UNIX, a file in the cwd.
+    return "winpipe://eta-" + std::to_string(static_cast<int>(GetCurrentProcessId()))
            + "-" + std::to_string(counter);
 #else
     return "ipc:///tmp/eta-" + std::to_string(static_cast<int>(::getpid()))
@@ -500,11 +501,13 @@ ProcessManager::spawn(const std::string& module_path,
     /// 2. Create parent-side PAIR socket and listen
     NngSocketPtr sp;
     sp.protocol = NngProtocol::Pair;
-    int rv = nng_pair0_open(&sp.socket);
+    int rv = eta::runtime::ensure_nng_initialized();
+    if (rv == 0) rv = nng_pair0_open(&sp.socket);
+    if (rv == 0) track_pipe_events(sp.socket);
     if (rv != 0) {
         return std::unexpected(RuntimeError{VMError{
             RuntimeErrorCode::InternalError,
-            "spawn: nng_pair0_open failed: " + std::string(nng_strerror(rv))}});
+            "spawn: nng_pair0_open failed: " + std::string(nng_strerror(static_cast<nng_err>(rv)))}});
     }
 
     /// Default recv timeout (1 s) so recv! on the parent doesn't block forever
@@ -515,7 +518,7 @@ ProcessManager::spawn(const std::string& module_path,
         return std::unexpected(RuntimeError{VMError{
             RuntimeErrorCode::InternalError,
             "spawn: nng_listen failed on " + endpoint + ": " +
-            std::string(nng_strerror(rv))}});
+            std::string(nng_strerror(static_cast<nng_err>(rv)))}});
     }
     sp.listening = true;
 
@@ -740,12 +743,14 @@ ProcessManager::spawn_thread_with(const std::string& module_path,
     /// 2. Create parent-side PAIR socket and listen
     NngSocketPtr sp;
     sp.protocol = NngProtocol::Pair;
-    int rv = nng_pair0_open(&sp.socket);
+    int rv = eta::runtime::ensure_nng_initialized();
+    if (rv == 0) rv = nng_pair0_open(&sp.socket);
+    if (rv == 0) track_pipe_events(sp.socket);
     if (rv != 0) {
         return std::unexpected(RuntimeError{VMError{
             RuntimeErrorCode::InternalError,
             "spawn-thread-with: nng_pair0_open failed: " +
-            std::string(nng_strerror(rv))}});
+            std::string(nng_strerror(static_cast<nng_err>(rv)))}});
     }
     nng_socket_set_ms(sp.socket, NNG_OPT_RECVTIMEO, 1000);
 
@@ -754,7 +759,7 @@ ProcessManager::spawn_thread_with(const std::string& module_path,
         return std::unexpected(RuntimeError{VMError{
             RuntimeErrorCode::InternalError,
             "spawn-thread-with: nng_listen failed on " + endpoint + ": " +
-            std::string(nng_strerror(rv))}});
+            std::string(nng_strerror(static_cast<nng_err>(rv)))}});
     }
     sp.listening = true;
     sp.endpoint_hint = endpoint;  ///< store endpoint for supervision down-messages
@@ -808,12 +813,14 @@ ProcessManager::spawn_thread(SerializedClosure sc, Heap& heap, InternTable& /*in
     /// 2. Create parent-side PAIR socket and listen
     NngSocketPtr sp;
     sp.protocol = NngProtocol::Pair;
-    int rv = nng_pair0_open(&sp.socket);
+    int rv = eta::runtime::ensure_nng_initialized();
+    if (rv == 0) rv = nng_pair0_open(&sp.socket);
+    if (rv == 0) track_pipe_events(sp.socket);
     if (rv != 0) {
         return std::unexpected(RuntimeError{VMError{
             RuntimeErrorCode::InternalError,
             "spawn-thread: nng_pair0_open failed: " +
-            std::string(nng_strerror(rv))}});
+            std::string(nng_strerror(static_cast<nng_err>(rv)))}});
     }
     nng_socket_set_ms(sp.socket, NNG_OPT_RECVTIMEO, 1000);
 
@@ -822,7 +829,7 @@ ProcessManager::spawn_thread(SerializedClosure sc, Heap& heap, InternTable& /*in
         return std::unexpected(RuntimeError{VMError{
             RuntimeErrorCode::InternalError,
             "spawn-thread: nng_listen failed on " + endpoint + ": " +
-            std::string(nng_strerror(rv))}});
+            std::string(nng_strerror(static_cast<nng_err>(rv)))}});
     }
     sp.listening = true;
     sp.endpoint_hint = endpoint;
@@ -914,7 +921,7 @@ inline bool ProcessManager::terminate_thread_by_index(int index) {
                     sp->monitor_state->heartbeat->stop.store(true, std::memory_order_release);
                 }
             }
-            nng_close(sp->socket);
+            nng_socket_close(sp->socket);
             sp->closed = true;
             attempted = true;
         }

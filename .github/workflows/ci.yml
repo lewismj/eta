@@ -7,6 +7,7 @@ name: ci
 #   linux-gc-torture Release, GCC; gc_rooting_tests + cookbook, ETA_GC_TORTURE=20
 #   linux-fuzz-smoke Clang + libFuzzer/ASan; every fuzz target, seeds + 20k fixed-seed runs
 #                    (long time-boxed runs live in fuzz.yml, started by hand)
+#   linux-tsan-actors Clang + ThreadSanitizer; the actor scheduler, runtime and node tests
 #   windows-release  Release, MSVC
 
 on:
@@ -279,6 +280,81 @@ jobs:
             build/fuzz-out/artifacts
             build/fuzz-out/*.log
           if-no-files-found: ignore
+
+  # The actor tests under ThreadSanitizer: the scheduler, mailboxes, tracing
+  # and the node transport are all multi-threaded. Must stay clean; any
+  # suppression goes in .github/tsan-suppressions.txt with the reason beside it.
+  tsan:
+    name: linux-tsan-actors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build uuid-dev libssl-dev ccache \
+            clang-19 clang-tools-19 libclang-rt-19-dev
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-linux-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: vcpkg-linux-
+
+      - name: Install Boost via vcpkg
+        env:
+          X_VCPKG_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git /tmp/vcpkg
+          /tmp/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          /tmp/vcpkg/vcpkg install boost-test:x64-linux boost-unordered:x64-linux
+
+      - name: Cache libtorch download
+        uses: actions/cache@v4
+        with:
+          path: build/_libtorch_dl
+          key: libtorch-linux-cpu-${{ env.ETA_LIBTORCH_VER }}
+
+      - name: Cache compiler output
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: linux-tsan
+          max-size: 2G
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DETA_ENABLE_TSAN=ON \
+            -DCMAKE_C_COMPILER=clang-19 \
+            -DCMAKE_CXX_COMPILER=clang++-19 \
+            -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=/usr/bin/clang-scan-deps-19 \
+            -DCMAKE_TOOLCHAIN_FILE=/tmp/vcpkg/scripts/buildsystems/vcpkg.cmake \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build the core tests
+        run: cmake --build build --target eta_core_test
+
+      - name: Actor tests under ThreadSanitizer
+        env:
+          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1 suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt
+        run: |
+          test_bin=$(find build -name eta_core_test -type f -perm -u+x | head -n 1)
+          for suite in actor_scheduler_tests actor_runtime_tests actor_distribution_tests; do
+            "$test_bin" --run_test=$suite --log_level=test_suite
+          done
 
   windows:
     name: windows-release

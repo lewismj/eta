@@ -25,7 +25,7 @@
 #include <vector>
 
 #include <nng/nng.h>
-#include <nng/supplemental/http/http.h>
+#include <nng/http.h>
 
 #include <eta/runtime/builtin_env.h>
 #include <eta/runtime/core_primitives.h>
@@ -850,14 +850,14 @@ BOOST_AUTO_TEST_CASE(another_person_never_gets_the_session) {
     SessionServer s(options);
     std::uint64_t ann = 0;
     {
-        WsClient client(s.at.port, s.query(kKeyA), "X-Test-User: ann\r\n");
+        WsClient client(s.at.port, s.query(kKeyA), {{"X-Test-User", "ann"}});
         BOOST_REQUIRE(client.connected());
         ann = s.next();
         BOOST_TEST(s.server.session_user(ann).value() == "ann");
         BOOST_TEST(s.server.session_send(ann, ui::make_notice("page", "ann's"), true));
         BOOST_TEST(text_of(client.read_frame()) == "ann's");
     }
-    WsClient bob(s.at.port, s.query(kKeyA), "X-Test-User: bob\r\n");
+    WsClient bob(s.at.port, s.query(kKeyA), {{"X-Test-User", "bob"}});
     BOOST_REQUIRE(bob.connected());
     BOOST_REQUIRE(s.wait([&] { return !s.server.session_away_ms(ann).has_value(); }));
     std::uint64_t id = ann;

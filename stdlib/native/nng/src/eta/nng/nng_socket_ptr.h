@@ -82,7 +82,7 @@ namespace eta::nng {
     /**
      * RAII wrapper around nng_socket.
      * Stored as ObjectKind::NngSocket in the Eta heap.
-     * The destructor calls nng_close() automatically when the GC
+     * The destructor calls nng_socket_close() automatically when the GC
      * deallocates the entry.
      *
      * pending_msgs holds messages received during nng-poll that have
@@ -118,7 +118,7 @@ namespace eta::nng {
                     monitor_state->heartbeat->stop.store(true, std::memory_order_release);
             }
             if (!closed) {
-                nng_close(socket);
+                nng_socket_close(socket);
             }
         }
 
@@ -143,7 +143,7 @@ namespace eta::nng {
                     monitor_state->closing_normally.store(true, std::memory_order_release);
                     if (monitor_state->heartbeat) monitor_state->heartbeat->stop.store(true);
                 }
-                if (!closed) nng_close(socket);
+                if (!closed) nng_socket_close(socket);
                 socket = o.socket;
                 protocol = o.protocol;
                 listening = o.listening;
@@ -175,6 +175,16 @@ namespace eta::nng {
             case NngProtocol::Bus:        return os << "NngProtocol::Bus";
             default:                      return os << "NngProtocol::Unknown";
         }
+    }
+
+    /**
+     * Have nng track pipe events on @p socket from the start. nng 2 reports
+     * a pipe's events only if the socket had a pipe callback when the pipe was
+     * added, and `monitor` registers its callback later, when peers may
+     * already be connected. Call right after opening a socket.
+     */
+    inline void track_pipe_events(nng_socket socket) {
+        (void)nng_pipe_notify(socket, NNG_PIPE_EV_ADD_PRE, [](nng_pipe, nng_pipe_ev, void*) {}, nullptr);
     }
 
 } ///< namespace eta::nng

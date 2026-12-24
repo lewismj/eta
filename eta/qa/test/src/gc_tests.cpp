@@ -1028,8 +1028,8 @@ BOOST_AUTO_TEST_CASE(non_heap_roots_ignored) {
 
 /**
  * Verifies that an unreachable NngSocket heap entry is swept by GC and its
- * type-erased destructor (which calls nng_close) is invoked.  closed=true
- * prevents nng_close from being called on an uninitialised socket handle.
+ * type-erased destructor (which calls nng_socket_close) is invoked.  closed=true
+ * prevents nng_socket_close from being called on an uninitialised socket handle.
  */
 BOOST_AUTO_TEST_CASE(nng_socket_unreachable_swept) {
     Heap heap(1ull << 20);
@@ -1037,7 +1037,7 @@ BOOST_AUTO_TEST_CASE(nng_socket_unreachable_swept) {
     std::vector<LispVal> roots;
 
     eta::nng::NngSocketPtr sp{};
-    sp.closed = true; ///< guard: do not call nng_close on an uninitialised fd
+    sp.closed = true; ///< guard: do not call nng_socket_close on an uninitialised fd
     auto sock_val = expect_ok(eta::nng::factory::make_nng_socket(heap, std::move(sp)));
     const auto sock_id = static_cast<ObjectId>(payload(sock_val));
 
@@ -1200,7 +1200,7 @@ BOOST_AUTO_TEST_CASE(mixed_type_with_nng_and_tensor_leaves) {
     auto vec          = expect_ok(make_vector(heap, {closure}));
     roots.push_back(vec);
 
-    /// --- Unreachable NngSocket leaf (closed=true: avoid nng_close on uninitialised fd) ---
+    /// --- Unreachable NngSocket leaf (closed=true: avoid nng_socket_close on uninitialised fd) ---
     {
         eta::nng::NngSocketPtr sp{};
         sp.closed = true;

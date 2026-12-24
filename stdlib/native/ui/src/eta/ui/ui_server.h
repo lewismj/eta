@@ -39,7 +39,9 @@
  */
 
 #include <nng/nng.h>
-#include <nng/supplemental/http/http.h>
+#include <nng/http.h>
+
+#include <eta/runtime/nng_init.h>
 
 #include <algorithm>
 #include <atomic>
@@ -377,6 +379,9 @@ inline bool open_in_browser(const std::string& url) {
     return std::system(cmd.c_str()) == 0;
 }
 
+/// nng 2 returns both int and nng_err; the codes are the same.
+inline const char* nng_text(int rv) { return nng_strerror(static_cast<nng_err>(rv)); }
+
 /// Ask a previous run of the same app (listening on `host`:`port`, same
 /// token) to quit, so this process can take over the port and the open page
 /// reconnects. Returns true if the request was delivered.
@@ -566,6 +571,9 @@ public:
         std::mt19937 rng(std::random_device{}());
         std::uniform_int_distribution<int> dist(20000, 59999);
 
+        if (const int r = eta::runtime::ensure_nng_initialized(); r != 0) {
+            return std::unexpected(std::string("ui: nng: ") + nng_text(r));
+        }
         const std::string listen_host = url_host(*host);
         int rv = NNG_EADDRINUSE;
         const auto try_listen = [this, &listen_host](int port) -> int {
@@ -574,7 +582,7 @@ public:
             int r = nng_stream_listener_alloc(&l, ws_url.c_str());
             if (r != 0) return r;
             // Client messages are small; allow up to 16 MiB just in case.
-            nng_stream_listener_set_size(l, "ws:rxframe-max", static_cast<std::size_t>(16) << 20);
+            nng_stream_listener_set_size(l, NNG_OPT_WS_RECVMAXFRAME, static_cast<std::size_t>(16) << 20);
             r = nng_stream_listener_listen(l);
             if (r == 0) {
                 listener_ = l;
@@ -590,7 +598,7 @@ public:
             rv = try_listen(port);
             if (rv != 0) {
                 return std::unexpected("ui: cannot listen on " + *host + " port "
-                                       + std::to_string(port) + ": " + nng_strerror(rv));
+                                       + std::to_string(port) + ": " + nng_text(rv));
             }
         } else if (preferred_port > 0) {
             port = preferred_port;
@@ -609,7 +617,7 @@ public:
             if (rv != 0 && rv != NNG_EADDRINUSE && rv != NNG_EPERM) break;
         }
         if (listener_ == nullptr) {
-            return std::unexpected("ui: cannot listen on " + *host + ": " + nng_strerror(rv));
+            return std::unexpected("ui: cannot listen on " + *host + ": " + nng_text(rv));
         }
         port_ = port;
 
@@ -618,28 +626,28 @@ public:
         const std::string http_url = "http://" + listen_host + ":" + std::to_string(port_);
         nng_url* parsed = nullptr;
         if ((rv = nng_url_parse(&parsed, http_url.c_str())) != 0) {
-            return fail_start(std::string("ui: bad url: ") + nng_strerror(rv));
+            return fail_start(std::string("ui: bad url: ") + nng_text(rv));
         }
         rv = nng_http_server_hold(&http_, parsed);
         nng_url_free(parsed);
-        if (rv != 0) return fail_start(std::string("ui: http server: ") + nng_strerror(rv));
+        if (rv != 0) return fail_start(std::string("ui: http server: ") + nng_text(rv));
 
         nng_http_handler* files = nullptr;
         if ((rv = nng_http_handler_alloc(&files, "/", &UiServer::on_http_file)) != 0) {
-            return fail_start(std::string("ui: http handler: ") + nng_strerror(rv));
+            return fail_start(std::string("ui: http handler: ") + nng_text(rv));
         }
         nng_http_handler_set_tree(files);
         nng_http_handler_set_data(files, this, nullptr);
         if ((rv = nng_http_server_add_handler(http_, files)) != 0) {
             nng_http_handler_free(files);
-            return fail_start(std::string("ui: add handler: ") + nng_strerror(rv));
+            return fail_start(std::string("ui: add handler: ") + nng_text(rv));
         }
         if ((rv = nng_http_server_start(http_)) != 0) {
-            return fail_start(std::string("ui: http start: ") + nng_strerror(rv));
+            return fail_start(std::string("ui: http start: ") + nng_text(rv));
         }
 
         if ((rv = nng_aio_alloc(&accept_aio_, &UiServer::on_accept, this)) != 0) {
-            return fail_start(std::string("ui: aio: ") + nng_strerror(rv));
+            return fail_start(std::string("ui: aio: ") + nng_text(rv));
         }
         // Before the first browser can be accepted.
         serve_ = std::move(serve);
@@ -1206,7 +1214,7 @@ private:
         if (aio == nullptr || listener == nullptr) return;  // stopping
 
         const int rv = nng_aio_result(aio);
-        if (rv == NNG_ECLOSED || rv == NNG_ECANCELED) return;
+        if (rv == NNG_ECLOSED || rv == NNG_ECANCELED || rv == NNG_ESTOPPED) return;
         if (rv == 0) {
             auto* stream = static_cast<nng_stream*>(nng_aio_get_output(aio, 0));
             self->admit(stream);
@@ -1223,15 +1231,15 @@ private:
             std::lock_guard lock(mu_);
             serve = serve_;
         }
-        char* uri = nullptr;
-        if (nng_stream_get_string(stream, "ws:request-uri", &uri) == 0 && uri != nullptr) {
+        // nng owns the strings it returns here; they live as long as the stream.
+        const char* uri = nullptr;
+        if (nng_stream_get_string(stream, NNG_OPT_WS_REQUEST_URI, &uri) == 0 && uri != nullptr) {
             const std::string_view u(uri);
             authorised = u.find("t=" + token_) != std::string_view::npos;
             if (serve) {
                 session_key = std::string(query_value(u, "s"));
                 authorised = authorised && is_session_key(session_key);
             }
-            nng_strfree(uri);
         }
         if (!authorised) {
             nng_stream_close(stream);
@@ -1251,12 +1259,11 @@ private:
 
         if (serve) {
             std::string user;
-            char* value = nullptr;
+            const char* value = nullptr;
             if (!serve->user_header.empty()
-                && nng_stream_get_string(stream, ("ws:request-header:" + serve->user_header).c_str(),
+                && nng_stream_get_string(stream, (NNG_OPT_WS_HEADER + serve->user_header).c_str(),
                                          &value) == 0 && value != nullptr) {
                 user = value;
-                nng_strfree(value);
             }
             nng_aio_set_timeout(client->tx_aio, kSessionSendTimeoutMs);
             admit_to_session(client, session_key, user);
@@ -1278,34 +1285,23 @@ private:
                    + ",\"clients\":" + std::to_string(count) + "}");
     }
 
-    static void on_http_file(nng_aio* aio) {
-        auto* req = static_cast<nng_http_req*>(nng_aio_get_input(aio, 0));
-        auto* handler = static_cast<nng_http_handler*>(nng_aio_get_input(aio, 1));
-        auto* self = static_cast<UiServer*>(nng_http_handler_get_data(handler));
+    static void on_http_file(nng_http* conn, void* data, nng_aio* aio) {
+        auto* self = static_cast<UiServer*>(data);
 
-        std::string path(nng_http_req_get_uri(req));
+        std::string path(nng_http_get_uri(conn));
         if (const auto q = path.find_first_of("?#"); q != std::string::npos) path.erase(q);
 
-        nng_http_res* res = nullptr;
         const auto body = self->load_file(path);
         if (!body) {
-            if (nng_http_res_alloc_error(&res, NNG_HTTP_STATUS_NOT_FOUND) != 0) {
-                nng_aio_finish(aio, NNG_ENOMEM);
-                return;
-            }
-            nng_aio_set_output(aio, 0, res);
-            nng_aio_finish(aio, 0);
+            nng_http_set_status(conn, NNG_HTTP_STATUS_NOT_FOUND, nullptr);
+            nng_aio_finish(aio, nng_http_server_error(self->http_, conn));
             return;
         }
-        if (nng_http_res_alloc(&res) != 0) {
-            nng_aio_finish(aio, NNG_ENOMEM);
-            return;
-        }
-        nng_http_res_set_header(res, "Content-Type", std::string(body->second).c_str());
-        nng_http_res_set_header(res, "Cache-Control", "no-cache");
-        nng_http_res_copy_data(res, body->first.data(), body->first.size());
-        nng_aio_set_output(aio, 0, res);
-        nng_aio_finish(aio, 0);
+        nng_err rv = nng_http_set_header(conn, "Content-Type", std::string(body->second).c_str());
+        if (rv == 0) rv = nng_http_set_header(conn, "Cache-Control", "no-cache");
+        if (rv == 0) rv = nng_http_copy_body(conn, body->first.data(), body->first.size());
+        if (rv == 0) nng_http_set_status(conn, NNG_HTTP_STATUS_OK, nullptr);
+        nng_aio_finish(aio, rv);
     }
 
     /// Resolve a request path against the web root. Unknown paths without an

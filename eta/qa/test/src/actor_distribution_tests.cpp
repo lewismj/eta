@@ -519,8 +519,11 @@ BOOST_AUTO_TEST_CASE(endpoint_policy_rejects_unsupported_and_insecure_endpoints)
 
     BOOST_TEST(!system.node_listen("inproc://x", &error));
     BOOST_TEST(contains(error, "inproc"));
+    // tls+tcp needs this node's certificate, key and CA, beyond loopback too.
     BOOST_TEST(!system.node_listen("tls+tcp://127.0.0.1:0", &error));
-    BOOST_TEST(contains(error, "TLS"));
+    BOOST_TEST(contains(error, "'tls-cert"));
+    BOOST_TEST(!system.node_connect("tls+tcp://192.0.2.1:9", &error));
+    BOOST_TEST(contains(error, "'tls-cert"));
     BOOST_TEST(!system.node_listen("udp://127.0.0.1:0", &error));
     BOOST_TEST(!system.node_listen("tcp://127.0.0.1", &error));
     BOOST_TEST(!system.node_listen("127.0.0.1:9000", &error));
@@ -545,6 +548,97 @@ BOOST_AUTO_TEST_CASE(connect_to_a_closed_port_fails_with_a_message) {
     BOOST_REQUIRE(system.configure_node("eta@lonely", "c", &error));
     BOOST_TEST(!system.node_connect("tcp://127.0.0.1:1", &error));
     BOOST_TEST(!error.empty());
+}
+
+// ---------------------------------------------------------------------------
+// TLS (fixtures/tls: a test CA and node certificates for 127.0.0.1)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+[[nodiscard]] NodeTransport::Settings tls_settings(std::string_view name, std::string_view ca = "ca.pem") {
+    const fs::path dir = fs::path(ETA_TEST_FIXTURES_DIR) / "tls";
+    NodeTransport::Settings settings;
+    settings.tls_cert_file = (dir / (std::string(name) + ".pem")).string();
+    settings.tls_key_file = (dir / (std::string(name) + ".key")).string();
+    settings.tls_ca_file = (dir / ca).string();
+    return settings;
+}
+
+}  // namespace
+
+BOOST_AUTO_TEST_CASE(nodes_with_certificates_from_one_ca_talk_over_tls) {
+    NodePair pair;
+    pair.server.apply_node_settings(tls_settings("node"));
+    pair.client.apply_node_settings(tls_settings("node"));
+    std::string error;
+    std::string endpoint;
+    BOOST_REQUIRE_MESSAGE(pair.server.node_listen("tls+tcp://127.0.0.1:0", &error, &endpoint), error);
+    BOOST_TEST(endpoint.rfind("tls+tcp://127.0.0.1:", 0) == 0u);
+    BOOST_REQUIRE_MESSAGE(pair.client.node_connect(endpoint, &error), error);
+    BOOST_REQUIRE(wait_until([&] {
+        return pair.server.connected_nodes().size() == 1u && pair.client.connected_nodes().size() == 1u;
+    }));
+
+    Codec codec;
+    BOOST_TEST(static_cast<int>(pair.client.send_checked(pair.server_pid, codec.fixnum(41)))
+               == static_cast<int>(ActorSystem::SendStatus::Delivered));
+    auto there = pair.server.receive(pair.server_pid, std::chrono::milliseconds(3000));
+    BOOST_REQUIRE(there.has_value());
+    BOOST_TEST((codec.as_fixnum(there->payload) == 41));
+    BOOST_TEST(static_cast<int>(pair.server.send_checked(pair.client_pid, codec.fixnum(42)))
+               == static_cast<int>(ActorSystem::SendStatus::Delivered));
+    auto back = pair.client.receive(pair.client_pid, std::chrono::milliseconds(3000));
+    BOOST_REQUIRE(back.has_value());
+    BOOST_TEST((codec.as_fixnum(back->payload) == 42));
+}
+
+BOOST_AUTO_TEST_CASE(a_tls_node_refuses_a_peer_whose_certificate_is_from_another_ca) {
+    // The client's certificate is from another CA: the server refuses it.
+    {
+        NodePair pair;
+        pair.server.apply_node_settings(tls_settings("node"));
+        pair.client.apply_node_settings(tls_settings("other"));
+        std::string error;
+        std::string endpoint;
+        BOOST_REQUIRE_MESSAGE(pair.server.node_listen("tls+tcp://127.0.0.1:0", &error, &endpoint), error);
+        BOOST_TEST(!pair.client.node_connect(endpoint, &error));
+        BOOST_TEST(pair.server.connected_nodes().empty());
+        BOOST_TEST(pair.client.connected_nodes().empty());
+    }
+    // The server's certificate is from another CA: the client refuses it.
+    {
+        NodePair pair;
+        pair.server.apply_node_settings(tls_settings("other"));
+        pair.client.apply_node_settings(tls_settings("node"));
+        std::string error;
+        std::string endpoint;
+        BOOST_REQUIRE_MESSAGE(pair.server.node_listen("tls+tcp://127.0.0.1:0", &error, &endpoint), error);
+        BOOST_TEST(!pair.client.node_connect(endpoint, &error));
+        BOOST_TEST(pair.server.connected_nodes().empty());
+        BOOST_TEST(pair.client.connected_nodes().empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_plain_tcp_peer_cannot_join_a_tls_listener) {
+    NodePair pair;
+    pair.server.apply_node_settings(tls_settings("node"));
+    std::string error;
+    std::string endpoint;
+    BOOST_REQUIRE_MESSAGE(pair.server.node_listen("tls+tcp://127.0.0.1:0", &error, &endpoint), error);
+    const std::string plain = "tcp://" + endpoint.substr(std::string_view("tls+tcp://").size());
+    BOOST_TEST(!pair.client.node_connect(plain, &error));
+    BOOST_TEST(pair.server.connected_nodes().empty());
+}
+
+BOOST_AUTO_TEST_CASE(a_missing_tls_file_is_named_in_the_error) {
+    NodePair pair;
+    auto settings = tls_settings("node");
+    settings.tls_key_file = (fs::path(ETA_TEST_FIXTURES_DIR) / "tls" / "missing.key").string();
+    pair.server.apply_node_settings(settings);
+    std::string error;
+    BOOST_TEST(!pair.server.node_listen("tls+tcp://127.0.0.1:0", &error));
+    BOOST_TEST(contains(error, "missing.key"));
 }
 
 // ---------------------------------------------------------------------------

@@ -95,7 +95,7 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 ### Concurrency and networking
 
 - [std.actor](stdlib/actor.md) - PID/mailbox actors on a multi-core scheduler: spawn, send, selective receive, links, monitors, bounded mailboxes, process info, scheduler stats and crash reports.
-- [std.actor.node](stdlib/actor-node.md) - Distributed actor nodes: multi-peer connections, named send, remote whereis, node monitors, links across nodes, per-peer send queues and reconnect.
+- [std.actor.node](stdlib/actor-node.md) - Distributed actor nodes: multi-peer connections, named send, remote whereis, node monitors, links across nodes, per-peer send queues, reconnect and mutual TLS.
 - [std.actor.agent](stdlib/actor-agent.md) - Spawn actors on other nodes through named entry points.
 - [std.actor.pool](stdlib/actor-pool.md) - Worker pools over local actors, connected nodes and launched agent processes.
 - [std.actor.gen_server](stdlib/actor-gen-server.md) - OTP-style server behaviour on top of `std.actor`.

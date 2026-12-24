@@ -28,21 +28,12 @@
 #include <vector>
 
 #include <nng/nng.h>
-#include <nng/protocol/pair0/pair.h>
-#include <nng/protocol/reqrep0/req.h>
-#include <nng/protocol/reqrep0/rep.h>
-#include <nng/protocol/pubsub0/pub.h>
-#include <nng/protocol/pubsub0/sub.h>
-#include <nng/protocol/pipeline0/push.h>
-#include <nng/protocol/pipeline0/pull.h>
-#include <nng/protocol/survey0/survey.h>
-#include <nng/protocol/survey0/respond.h>
-#include <nng/protocol/bus0/bus.h>
 
 #include <eta/runtime/builtin_env.h>
 #include <eta/runtime/memory/heap.h>
 #include <eta/runtime/memory/intern_table.h>
 #include <eta/runtime/nanbox.h>
+#include <eta/runtime/nng_init.h>
 #include <eta/runtime/error.h>
 #include <eta/runtime/ad_error.h>
 #include <eta/runtime/factory.h>
@@ -69,11 +60,22 @@ using Args = std::span<const LispVal>;
 
 /// Helpers
 
+/// A message from nng_recvmsg, freed when it goes out of scope.
+struct ReceivedMsg {
+    nng_msg* msg = nullptr;
+    ReceivedMsg() = default;
+    ReceivedMsg(const ReceivedMsg&) = delete;
+    ReceivedMsg& operator=(const ReceivedMsg&) = delete;
+    ~ReceivedMsg() { if (msg) nng_msg_free(msg); }
+    [[nodiscard]] const void* body() const { return nng_msg_body(msg); }
+    [[nodiscard]] size_t size() const { return nng_msg_len(msg); }
+};
+
 /// Build a nng-error runtime error from an nng return code.
 inline std::unexpected<RuntimeError> nng_error(int rv) {
     return std::unexpected(
         RuntimeError{VMError{RuntimeErrorCode::InternalError,
-            "nng-error: " + std::string(nng_strerror(rv))}});
+            "nng-error: " + std::string(nng_strerror(static_cast<nng_err>(rv)))}});
 }
 
 /// Get an NngSocketPtr from a LispVal. Returns nullptr if wrong type.
@@ -181,6 +183,7 @@ inline const char* protocol_name(NngProtocol p) noexcept {
 
 /// Open a new nng socket for the given protocol. Returns 0 on success.
 inline int open_socket(nng_socket& sock, NngProtocol proto) {
+    if (int rv = eta::runtime::ensure_nng_initialized(); rv != 0) return rv;
     switch (proto) {
         case NngProtocol::Pair:       return nng_pair0_open(&sock);
         case NngProtocol::Req:        return nng_req0_open(&sock);
@@ -601,6 +604,7 @@ inline void register_nng_primitives(
             sp.protocol = *proto;
             int rv = open_socket(sp.socket, *proto);
             if (rv != 0) return nng_error(rv);
+            track_pipe_events(sp.socket);
 
             /// Set default recv timeout of 1000 ms to avoid blocking the VM forever.
             nng_socket_set_ms(sp.socket, NNG_OPT_RECVTIMEO, 1000);
@@ -678,7 +682,7 @@ inline void register_nng_primitives(
             }
             if (!sp->closed) {
                 /**
-                 * Signal closing_normally before nng_close to suppress
+                 * Signal closing_normally before nng_socket_close to suppress
                  * spurious disconnect notifications via monitor_pipe_cb.
                  */
                 if (sp->monitor_state) {
@@ -686,7 +690,7 @@ inline void register_nng_primitives(
                     if (sp->monitor_state->heartbeat)
                         sp->monitor_state->heartbeat->stop.store(true, std::memory_order_release);
                 }
-                nng_close(sp->socket);
+                nng_socket_close(sp->socket);
                 sp->socket = NNG_SOCKET_INITIALIZER;
                 sp->closed = true;
             }
@@ -870,9 +874,8 @@ inline void register_nng_primitives(
             constexpr int MAX_HB_SKIP = 16;
             int hb_skipped = 0;
         recv_loop:
-            void* buf = nullptr;
-            size_t sz = 0;
-            int rv = nng_recv(sp->socket, &buf, &sz, flags | NNG_FLAG_ALLOC);
+            ReceivedMsg msg;
+            int rv = nng_recvmsg(sp->socket, &msg.msg, flags);
 
             if (wait_mode && rv != 0) {
                 nng_socket_set_ms(sp->socket, NNG_OPT_RECVTIMEO, saved_timeout);
@@ -883,10 +886,11 @@ inline void register_nng_primitives(
                 if (wait_mode) nng_socket_set_ms(sp->socket, NNG_OPT_RECVTIMEO, saved_timeout);
                 return nng_error(rv);
             }
+            const void* buf = msg.body();
+            const size_t sz = msg.size();
 
             /// Transparent heartbeat handling
             if (is_heartbeat_ping(static_cast<const uint8_t*>(buf), sz)) {
-                nng_free(buf, sz);
                 auto pong = make_heartbeat_pong();
                 nng_send(sp->socket, pong.data(), pong.size(), NNG_FLAG_NONBLOCK);
                 if (++hb_skipped < MAX_HB_SKIP) goto recv_loop;
@@ -894,7 +898,6 @@ inline void register_nng_primitives(
                 return nanbox::False;
             }
             if (is_heartbeat_pong(static_cast<const uint8_t*>(buf), sz)) {
-                nng_free(buf, sz);
                 if (sp->monitor_state && sp->monitor_state->heartbeat)
                     sp->monitor_state->heartbeat->last_pong_epoch_ms.store(current_epoch_ms());
                 if (++hb_skipped < MAX_HB_SKIP) goto recv_loop;
@@ -916,7 +919,6 @@ inline void register_nng_primitives(
                 std::string_view sv(static_cast<const char*>(buf), sz);
                 result = deserialize_value(sv, heap, intern);
             }
-            nng_free(buf, sz);
             if (!result) {
                 return std::unexpected(result.error());
             }
@@ -984,13 +986,11 @@ inline void register_nng_primitives(
                     }
 
                     /// Try non-blocking recv
-                    void* buf = nullptr;
-                    size_t sz = 0;
-                    int rv = nng_recv(sp->socket, &buf, &sz, NNG_FLAG_NONBLOCK | NNG_FLAG_ALLOC);
+                    ReceivedMsg msg;
+                    int rv = nng_recvmsg(sp->socket, &msg.msg, NNG_FLAG_NONBLOCK);
                     if (rv == 0) {
-                        std::vector<uint8_t> data(static_cast<uint8_t*>(buf),
-                                                   static_cast<uint8_t*>(buf) + sz);
-                        nng_free(buf, sz);
+                        const auto* bytes = static_cast<const uint8_t*>(msg.body());
+                        std::vector<uint8_t> data(bytes, bytes + msg.size());
                         sp->pending_msgs.push_back(std::move(data));
 
                         bool already = false;
@@ -1049,8 +1049,7 @@ inline void register_nng_primitives(
                 if (sv) topic = std::string(*sv);
             }
 
-            int rv = nng_socket_set(sp->socket, NNG_OPT_SUB_SUBSCRIBE,
-                                    topic.c_str(), topic.size());
+            int rv = nng_sub0_socket_subscribe(sp->socket, topic.data(), topic.size());
             if (rv != 0) return nng_error(rv);
             return nanbox::True;
         });

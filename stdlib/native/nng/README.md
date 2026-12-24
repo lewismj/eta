@@ -54,7 +54,7 @@ Option symbols for `nng-set-option`: `'recv-timeout` `'send-timeout`
 ```eta
 ;; Echo server skeleton
 (let ((sock (nng-socket 'rep)))
-  (nng-listen sock "tcp://*:5555")
+  (nng-listen sock "tcp://:5555")
   (let ((msg (recv! sock 'wait)))
     (send! sock msg 'wait))
   (nng-close sock))
@@ -169,7 +169,7 @@ before the deadline.
 
 ```eta
 (import std.net)
-(survey "tcp://*:5557" '(status?) 1000)
+(survey "tcp://:5557" '(status?) 1000)
 ; => '((ok worker-1) (ok worker-2))   ; order may vary
 ```
 

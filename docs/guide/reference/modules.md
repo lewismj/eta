@@ -924,7 +924,7 @@ communication patterns and endpoint management.
          (lambda (msg) (println msg)))
 
 ;; Scatter-gather query
-(survey "tcp://*:5557" '(status?) 1000)
+(survey "tcp://:5557" '(status?) 1000)
 ```
 
 > **Full documentation:**

@@ -16,11 +16,12 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <utility>
 #include <thread>
 #include <vector>
 
 #include <nng/nng.h>
-#include <nng/supplemental/http/http.h>
+#include <nng/http.h>
 
 #include <eta/ui/ui_server.h>
 #include <eta/util/json.h>
@@ -139,13 +140,14 @@ inline ParsedUrl parse_url(const std::string& url) {
 /// Minimal blocking WebSocket client built on NNG's stream API.
 class WsClient {
 public:
-    /// `headers`: extra request headers, each "Name: value\r\n".
-    WsClient(int port, const std::string& query, const std::string& headers = {}) {
+    /// `headers`: extra request headers, as name and value.
+    WsClient(int port, const std::string& query,
+             const std::vector<std::pair<std::string, std::string>>& headers = {}) {
         const std::string url = "ws://127.0.0.1:" + std::to_string(port) + "/ws" + query;
         BOOST_REQUIRE_EQUAL(nng_stream_dialer_alloc(&dialer_, url.c_str()), 0);
-        if (!headers.empty()) {
+        for (const auto& [name, value] : headers) {
             BOOST_REQUIRE_EQUAL(nng_stream_dialer_set_string(
-                dialer_, NNG_OPT_WS_REQUEST_HEADERS, headers.c_str()), 0);
+                dialer_, (NNG_OPT_WS_HEADER + name).c_str(), value.c_str()), 0);
         }
         BOOST_REQUIRE_EQUAL(nng_aio_alloc(&aio_, nullptr, nullptr), 0);
         nng_aio_set_timeout(aio_, 3000);
@@ -212,30 +214,34 @@ private:
 };
 
 inline std::optional<std::string> http_get(int port, const std::string& path, int* status) {
-    const std::string url = "http://127.0.0.1:" + std::to_string(port) + path;
+    const std::string url = "http://127.0.0.1:" + std::to_string(port);
     nng_url* u = nullptr;
     if (nng_url_parse(&u, url.c_str()) != 0) return std::nullopt;
     nng_http_client* client = nullptr;
-    nng_http_req* req = nullptr;
-    nng_http_res* res = nullptr;
     nng_aio* aio = nullptr;
+    nng_http* conn = nullptr;
     std::optional<std::string> body;
-    if (nng_http_client_alloc(&client, u) == 0 && nng_http_req_alloc(&req, u) == 0
-        && nng_http_res_alloc(&res) == 0 && nng_aio_alloc(&aio, nullptr, nullptr) == 0) {
+    if (nng_http_client_alloc(&client, u) == 0 && nng_aio_alloc(&aio, nullptr, nullptr) == 0) {
         nng_aio_set_timeout(aio, 3000);
-        nng_http_client_transact(client, req, res, aio);
+        nng_http_client_connect(client, aio);
         nng_aio_wait(aio);
         if (nng_aio_result(aio) == 0) {
-            *status = nng_http_res_get_status(res);
-            void* data = nullptr;
-            std::size_t size = 0;
-            nng_http_res_get_data(res, &data, &size);
-            body = std::string(static_cast<const char*>(data), size);
+            conn = static_cast<nng_http*>(nng_aio_get_output(aio, 0));
+            if (nng_http_set_uri(conn, path.c_str(), nullptr) == 0) {
+                nng_http_transact(conn, aio);
+                nng_aio_wait(aio);
+                if (nng_aio_result(aio) == 0) {
+                    *status = nng_http_get_status(conn);
+                    void* data = nullptr;
+                    std::size_t size = 0;
+                    nng_http_get_body(conn, &data, &size);
+                    body = std::string(static_cast<const char*>(data), size);
+                }
+            }
         }
     }
+    if (conn) nng_http_close(conn);
     if (aio) nng_aio_free(aio);
-    if (res) nng_http_res_free(res);
-    if (req) nng_http_req_free(req);
     if (client) nng_http_client_free(client);
     nng_url_free(u);
     return body;

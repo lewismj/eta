@@ -10,6 +10,8 @@
 #include <cstring>
 #include <deque>
 #include <expected>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,6 +27,7 @@
 #include <nng/nng.h>
 
 #include "eta/runtime/actor/node_protocol.h"
+#include "eta/runtime/nng_init.h"
 
 #ifndef ETA_RUNTIME_VERSION
 #define ETA_RUNTIME_VERSION "0.0.0-unknown"
@@ -70,9 +73,11 @@ constexpr int kSilenceTicks = 4;
 }
 
 struct ParsedEndpoint {
-    std::string scheme{};  ///< "tcp", "tcp4", "tcp6", "ipc"
+    std::string scheme{};  ///< "tcp", "tcp4", "tcp6", "tls+tcp", "tls+tcp4", "tls+tcp6", "ipc"
     std::string host{};    ///< tcp only, brackets removed
     std::string port{};    ///< tcp only
+
+    [[nodiscard]] bool tls() const { return scheme.rfind("tls+", 0) == 0; }
 };
 
 /**
@@ -82,7 +87,7 @@ struct ParsedEndpoint {
 [[nodiscard]] std::expected<ParsedEndpoint, std::string> parse_endpoint(std::string_view endpoint) {
     const auto sep = endpoint.find("://");
     if (sep == std::string_view::npos) {
-        return std::unexpected("endpoint must look like tcp://host:port or ipc://name");
+        return std::unexpected("endpoint must look like tcp://host:port, tls+tcp://host:port or ipc://name");
     }
     ParsedEndpoint out;
     out.scheme = lower(endpoint.substr(0, sep));
@@ -92,13 +97,11 @@ struct ParsedEndpoint {
         if (rest.empty()) return std::unexpected("ipc endpoint needs a name");
         return out;
     }
-    if (out.scheme == "tls+tcp" || out.scheme == "tls+tcp4" || out.scheme == "tls+tcp6") {
-        return std::unexpected("TLS transport is not available in this build");
-    }
     if (out.scheme == "inproc") {
         return std::unexpected("inproc:// is not supported for nodes; use tcp://127.0.0.1:0 or ipc://");
     }
-    if (out.scheme != "tcp" && out.scheme != "tcp4" && out.scheme != "tcp6") {
+    const std::string_view base = out.tls() ? std::string_view(out.scheme).substr(4) : out.scheme;
+    if (base != "tcp" && base != "tcp4" && base != "tcp6") {
         return std::unexpected("unsupported endpoint scheme '" + out.scheme + "'");
     }
 
@@ -119,6 +122,11 @@ struct ParsedEndpoint {
     return out;
 }
 
+[[nodiscard]] std::string nng_error(int rv) {
+    // nng 2 returns both int and nng_err; the codes are the same.
+    return std::string(nng_strerror(static_cast<nng_err>(rv)));
+}
+
 [[nodiscard]] bool is_loopback_host(std::string_view host) {
     const auto h = lower(host);
     if (h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1") return true;
@@ -127,21 +135,73 @@ struct ParsedEndpoint {
 
 /**
  * @brief Refuse plain TCP beyond this machine unless explicitly allowed:
- *        the cookie would travel in clear and nothing is encrypted.
+ *        the cookie would travel in clear. TLS and ipc:// are always allowed.
  */
 [[nodiscard]] std::optional<std::string> check_endpoint_policy(
     const ParsedEndpoint& endpoint,
     bool allow_insecure_remote) {
-    if (endpoint.scheme == "ipc") return std::nullopt;
+    if (endpoint.scheme == "ipc" || endpoint.tls()) return std::nullopt;
     if (is_loopback_host(endpoint.host)) return std::nullopt;
     if (allow_insecure_remote || env_flag("ETA_NODE_INSECURE")) return std::nullopt;
     return "plain tcp to non-loopback host '" + endpoint.host
-        + "' is refused: nothing is encrypted in this build. Use a loopback address, "
-          "ipc://, or allow it explicitly with 'insecure #t or ETA_NODE_INSECURE=1 on a trusted network";
+        + "' is refused: it is not encrypted. Use tls+tcp://, a loopback address or ipc://, "
+          "or allow it explicitly with 'insecure #t or ETA_NODE_INSECURE=1 on a trusted network";
 }
 
-[[nodiscard]] std::string nng_error(int rv) {
-    return std::string(nng_strerror(rv));
+struct TlsFiles {
+    std::string cert{};
+    std::string key{};
+    std::string ca{};
+};
+
+struct TlsConfigFree {
+    void operator()(nng_tls_config* config) const { nng_tls_config_free(config); }
+};
+using TlsConfig = std::unique_ptr<nng_tls_config, TlsConfigFree>;
+
+[[nodiscard]] std::expected<std::string, std::string> read_pem(const std::string& path, std::string_view what) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::unexpected("cannot read the TLS " + std::string(what) + " file '" + path + "'");
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+/**
+ * @brief Mutual TLS: present this node's certificate and require the peer's,
+ *        checked against the CA. A dialler also checks that the server's
+ *        certificate names `server_name` (the endpoint's host).
+ */
+[[nodiscard]] std::expected<TlsConfig, std::string> make_tls_config(
+    const TlsFiles& files,
+    nng_tls_mode mode,
+    const std::string& server_name) {
+    if (files.cert.empty() || files.key.empty() || files.ca.empty()) {
+        return std::unexpected("tls+tcp:// needs 'tls-cert, 'tls-key and 'tls-ca");
+    }
+    auto cert = read_pem(files.cert, "certificate");
+    if (!cert) return std::unexpected(cert.error());
+    auto key = read_pem(files.key, "key");
+    if (!key) return std::unexpected(key.error());
+    auto ca = read_pem(files.ca, "CA");
+    if (!ca) return std::unexpected(ca.error());
+
+    nng_tls_config* raw = nullptr;
+    if (int rv = nng_tls_config_alloc(&raw, mode); rv != 0) return std::unexpected(nng_error(rv));
+    TlsConfig config(raw);
+    if (int rv = nng_tls_config_ca_chain(config.get(), ca->c_str(), nullptr); rv != 0) {
+        return std::unexpected("TLS CA '" + files.ca + "': " + nng_error(rv));
+    }
+    if (int rv = nng_tls_config_own_cert(config.get(), cert->c_str(), key->c_str(), nullptr); rv != 0) {
+        return std::unexpected("TLS certificate '" + files.cert + "' or key '" + files.key + "': " + nng_error(rv));
+    }
+    if (int rv = nng_tls_config_auth_mode(config.get(), NNG_TLS_AUTH_MODE_REQUIRED); rv != 0) {
+        return std::unexpected(nng_error(rv));
+    }
+    if (mode == NNG_TLS_MODE_CLIENT) {
+        if (int rv = nng_tls_config_server_name(config.get(), server_name.c_str()); rv != 0) {
+            return std::unexpected(nng_error(rv));
+        }
+    }
+    return config;
 }
 
 /// Owning wrapper for an nng aio.
@@ -243,10 +303,16 @@ int stream_read_frame(
     return out;
 }
 
-void tune_stream(nng_stream* stream) {
-    // Not every transport has these options (ipc does not); failures are fine.
-    (void)nng_stream_set_bool(stream, NNG_OPT_TCP_NODELAY, true);
-    (void)nng_stream_set_bool(stream, NNG_OPT_TCP_KEEPALIVE, true);
+// Streams take these from their dialer or listener. Not every transport has
+// them (ipc does not); failures are fine.
+void tune(nng_stream_dialer* dialer) {
+    (void)nng_stream_dialer_set_bool(dialer, NNG_OPT_TCP_NODELAY, true);
+    (void)nng_stream_dialer_set_bool(dialer, NNG_OPT_TCP_KEEPALIVE, true);
+}
+
+void tune(nng_stream_listener* listener) {
+    (void)nng_stream_listener_set_bool(listener, NNG_OPT_TCP_NODELAY, true);
+    (void)nng_stream_listener_set_bool(listener, NNG_OPT_TCP_KEEPALIVE, true);
 }
 
 [[nodiscard]] std::string describe_status(proto::HandshakeStatus status, const std::string& detail) {
@@ -374,6 +440,9 @@ public:
         if (settings.max_send_queue_bytes.has_value() && *settings.max_send_queue_bytes > 0) {
             max_send_queue_bytes_ = *settings.max_send_queue_bytes;
         }
+        if (settings.tls_cert_file.has_value()) tls_files_.cert = *settings.tls_cert_file;
+        if (settings.tls_key_file.has_value()) tls_files_.key = *settings.tls_key_file;
+        if (settings.tls_ca_file.has_value()) tls_files_.ca = *settings.tls_ca_file;
         ++settings_generation_;
         ticker_cv_.notify_all();
     }
@@ -398,6 +467,8 @@ public:
 
         auto parsed = parse_endpoint(endpoint);
         if (!parsed) return fail(parsed.error());
+        if (int rv = ensure_nng_initialized(); rv != 0) return fail(nng_error(rv));
+        TlsFiles tls_files;
         {
             std::lock_guard lock(mutex_);
             if (shutting_down_) return fail("transport is shut down");
@@ -405,12 +476,21 @@ public:
             if (auto refused = check_endpoint_policy(*parsed, allow_insecure_remote_)) {
                 return fail(*refused);
             }
+            tls_files = tls_files_;
         }
 
         auto listener = std::make_shared<Listener>();
         if (int rv = nng_stream_listener_alloc(&listener->listener, endpoint.c_str()); rv != 0) {
             listener->listener = nullptr;
             return fail(nng_error(rv));
+        }
+        tune(listener->listener);
+        if (parsed->tls()) {
+            auto config = make_tls_config(tls_files, NNG_TLS_MODE_SERVER, {});
+            if (!config) return fail(config.error());
+            if (int rv = nng_stream_listener_set_tls(listener->listener, config->get()); rv != 0) {
+                return fail(nng_error(rv));
+            }
         }
         if (int rv = nng_stream_listener_listen(listener->listener); rv != 0) {
             return fail(nng_error(rv));
@@ -420,7 +500,7 @@ public:
         listener->bound_endpoint = endpoint;
         if (parsed->scheme != "ipc") {
             int port = 0;
-            if (nng_stream_listener_get_int(listener->listener, NNG_OPT_TCP_BOUND_PORT, &port) == 0
+            if (nng_stream_listener_get_int(listener->listener, NNG_OPT_BOUND_PORT, &port) == 0
                 && port > 0) {
                 const bool v6 = parsed->host.find(':') != std::string::npos;
                 listener->bound_endpoint = parsed->scheme + "://"
@@ -459,8 +539,10 @@ public:
 
         auto parsed = parse_endpoint(endpoint);
         if (!parsed) return fail(parsed.error());
+        if (int rv = ensure_nng_initialized(); rv != 0) return fail(nng_error(rv));
 
         proto::Hello hello;
+        TlsFiles tls_files;
         std::size_t max_frame = 0;
         bool allow_mismatch = false;
         {
@@ -479,11 +561,21 @@ public:
             hello.fingerprint = fingerprint_;
             max_frame = max_frame_bytes_;
             allow_mismatch = allow_version_mismatch_;
+            tls_files = tls_files_;
         }
 
         nng_stream_dialer* dialer = nullptr;
         if (int rv = nng_stream_dialer_alloc(&dialer, endpoint.c_str()); rv != 0) {
             return fail(nng_error(rv));
+        }
+        tune(dialer);
+        if (parsed->tls()) {
+            auto config = make_tls_config(tls_files, NNG_TLS_MODE_CLIENT, parsed->host);
+            int rv = config ? nng_stream_dialer_set_tls(dialer, config->get()) : 0;
+            if (!config || rv != 0) {
+                nng_stream_dialer_free(dialer);
+                return fail(config ? nng_error(rv) : config.error());
+            }
         }
         Aio dial_aio;
         if (!dial_aio.init()) {
@@ -501,7 +593,6 @@ public:
         auto* stream = static_cast<nng_stream*>(nng_aio_get_output(dial_aio.aio, 0));
         nng_stream_dialer_free(dialer);
         if (!stream) return fail("dial produced no stream");
-        tune_stream(stream);
 
         auto connection = std::make_shared<Connection>();
         connection->stream = stream;
@@ -1108,7 +1199,7 @@ private:
             nng_stream_listener_accept(listener->listener, listener->accept_aio.aio);
             nng_aio_wait(listener->accept_aio.aio);
             const int rv = nng_aio_result(listener->accept_aio.aio);
-            if (rv == NNG_ECLOSED || rv == NNG_ECANCELED) break;
+            if (rv == NNG_ECLOSED || rv == NNG_ECANCELED || rv == NNG_ESTOPPED) break;
             {
                 std::lock_guard lock(mutex_);
                 if (shutting_down_) {
@@ -1125,7 +1216,6 @@ private:
             }
             auto* stream = static_cast<nng_stream*>(nng_aio_get_output(listener->accept_aio.aio, 0));
             if (!stream) continue;
-            tune_stream(stream);
 
             auto connection = std::make_shared<Connection>();
             connection->stream = stream;
@@ -1453,6 +1543,7 @@ private:
     bool allow_version_mismatch_{false};
     std::size_t max_frame_bytes_{kDefaultMaxFrameBytes};
     std::size_t max_send_queue_bytes_{kDefaultMaxSendQueueBytes};
+    TlsFiles tls_files_{};
     bool shutting_down_{false};
     std::uint64_t settings_generation_{0};
     std::atomic<bool> shutdown_called_{false};

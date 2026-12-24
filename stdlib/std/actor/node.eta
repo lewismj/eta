@@ -1,8 +1,10 @@
 ;;; std/actor/node.eta - Distributed actor node transport helpers.
 ;;;
 ;;; A node listens on any number of endpoints and connects to any number of
-;;; peers. Endpoints are tcp://host:port or ipc://name; plain tcp beyond
-;;; loopback is refused unless 'insecure #t is given (nothing is encrypted).
+;;; peers. Endpoints are tcp://host:port, tls+tcp://host:port or ipc://name.
+;;; tls+tcp uses mutual TLS: each node shows its certificate and checks the
+;;; peer's against the CA. Plain tcp beyond loopback is refused unless
+;;; 'insecure #t is given (it is not encrypted).
 ;;;
 ;;; Options of node-listen / node-connect (key value pairs):
 ;;;   'name n 'cookie c      node identity; give both, before the first peer
@@ -14,6 +16,9 @@
 ;;;   'max-frame-bytes n     largest frame accepted from a peer
 ;;;   'send-queue-bytes n    bytes queued for one peer before sends give 'peer-busy
 ;;;   'reconnect #t          node-connect only: dial again, with backoff, when lost
+;;;   'tls-cert path         this node's certificate (PEM), for tls+tcp
+;;;   'tls-key path          its private key (PEM)
+;;;   'tls-ca path           the CA that peers' certificates must chain to (PEM)
 
 (module std.actor.node
   (export node-name

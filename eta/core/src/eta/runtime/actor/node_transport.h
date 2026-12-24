@@ -38,9 +38,14 @@ namespace eta::runtime::actor {
  * send-queue limit; control frames (monitors, DOWN, whereis) always go in.
  * A peer that takes longer than four ticks to accept a frame is closed.
  *
+ * Encryption: tls+tcp:// endpoints use mutual TLS. Each node presents its
+ * own certificate and checks the peer's against the configured CA, so both
+ * sides need tls_cert_file, tls_key_file and tls_ca_file. A dialler checks
+ * the server's certificate against the endpoint's host. The cookie is still
+ * checked once the TLS session is up.
+ *
  * Plain tcp:// is accepted only for loopback hosts unless insecure remote
- * connections are allowed (ETA_NODE_INSECURE=1 or allow_insecure_remote):
- * there is no transport encryption in this build.
+ * connections are allowed (ETA_NODE_INSECURE=1 or allow_insecure_remote).
  */
 class NodeTransport {
 public:
@@ -134,6 +139,12 @@ public:
         /// Bytes of actor messages a peer's queue may hold before sends to it
         /// are refused. A message is always taken when the queue is empty.
         std::optional<std::size_t> max_send_queue_bytes{};
+        /// PEM files for tls+tcp:// endpoints: this node's certificate (with
+        /// any intermediates), its private key, and the CA that peers'
+        /// certificates must chain to.
+        std::optional<std::string> tls_cert_file{};
+        std::optional<std::string> tls_key_file{};
+        std::optional<std::string> tls_ca_file{};
     };
 
     enum class SendResultCode : std::uint8_t {

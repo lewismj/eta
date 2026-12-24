@@ -160,7 +160,7 @@
     ;; terminates the collection loop.
     ;;
     ;; Example:
-    ;;   (survey "tcp://*:5557" '(status?) 1000)
+    ;;   (survey "tcp://:5557" '(status?) 1000)
     ;;    '((ok worker-2) (ok worker-1))   ; order may vary
     (defun survey (endpoint question timeout-ms)
       (with-socket

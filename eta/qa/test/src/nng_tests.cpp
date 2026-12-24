@@ -13,16 +13,6 @@
 #include <thread>
 
 #include <nng/nng.h>
-#include <nng/protocol/pair0/pair.h>
-#include <nng/protocol/pubsub0/pub.h>
-#include <nng/protocol/pubsub0/sub.h>
-#include <nng/protocol/pipeline0/push.h>
-#include <nng/protocol/pipeline0/pull.h>
-#include <nng/protocol/reqrep0/req.h>
-#include <nng/protocol/reqrep0/rep.h>
-#include <nng/protocol/survey0/survey.h>
-#include <nng/protocol/survey0/respond.h>
-#include <nng/protocol/bus0/bus.h>
 
 #include <eta/nng/nng_socket_ptr.h>
 #include <eta/nng/nng_factory.h>
@@ -425,7 +415,7 @@ BOOST_AUTO_TEST_CASE(pair_socket_open_close) {
     int rv = nng_pair0_open(&sock);
     BOOST_REQUIRE_EQUAL(rv, 0);
 
-    rv = nng_close(sock);
+    rv = nng_socket_close(sock);
     BOOST_TEST(rv == 0);
 }
 
@@ -1180,7 +1170,7 @@ BOOST_AUTO_TEST_CASE(nng_listen_invalid_endpoint) {
 
 BOOST_AUTO_TEST_CASE(nng_listen_wrong_socket_type) {
     NngEnv e;
-    auto res = e.try_call("nng-listen", {e.fixnum(1), e.str("tcp://*:9000")});
+    auto res = e.try_call("nng-listen", {e.fixnum(1), e.str("tcp://:9000")});
     BOOST_TEST(!res.has_value());
 }
 
@@ -2694,12 +2684,12 @@ static ProcessManager::ThreadWorkerFn make_simple_worker(SimpleThreadTask task) 
             nng_socket_set_ms(child, NNG_OPT_RECVTIMEO, 2000);
             nng_socket_set_ms(child, NNG_OPT_SENDTIMEO, 2000);
             if (nng_dial(child, endpoint.c_str(), nullptr, 0) != 0) {
-                nng_close(child);
+                nng_socket_close(child);
                 alive->store(false);
                 return;
             }
             task(child);
-            nng_close(child);
+            nng_socket_close(child);
         } catch (...) {}
         alive->store(false, std::memory_order_release);
     };
@@ -2835,10 +2825,9 @@ BOOST_AUTO_TEST_CASE(thread_alive_while_running) {
     NngEnvWithThread e;
     e.proc_mgr.set_worker_factory(
         make_simple_worker([](nng_socket s) {
-            void* buf = nullptr; size_t sz = 0;
+            nng_msg* msg = nullptr;
             nng_socket_set_ms(s, NNG_OPT_RECVTIMEO, 500);
-            nng_recv(s, &buf, &sz, NNG_FLAG_ALLOC);
-            if (buf) nng_free(buf, sz);
+            if (nng_recvmsg(s, &msg, 0) == 0) nng_msg_free(msg);
         }));
 
     auto res = e.try_call("spawn-thread-with", {e.str("test.eta"), e.sym("loop-fn")});
@@ -2876,7 +2865,7 @@ BOOST_AUTO_TEST_CASE(thread_join_waits_for_completion) {
                 nng_dial(s, endpoint.c_str(), nullptr, 0);
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 thread_ran.store(true);
-                nng_close(s);
+                nng_socket_close(s);
             } catch (...) {}
             alive->store(false, std::memory_order_release);
         });
@@ -2916,10 +2905,9 @@ BOOST_AUTO_TEST_CASE(spawn_thread_send_recv_round_trip) {
     /// Echo worker: recv one message, send it back
     e.proc_mgr.set_worker_factory(
         make_simple_worker([](nng_socket s) {
-            void* buf = nullptr; size_t sz = 0;
-            if (nng_recv(s, &buf, &sz, NNG_FLAG_ALLOC) == 0) {
-                nng_send(s, buf, sz, NNG_FLAG_ALLOC);
-            }
+            nng_msg* msg = nullptr;
+            // nng_sendmsg takes the message only when it succeeds.
+            if (nng_recvmsg(s, &msg, 0) == 0 && nng_sendmsg(s, msg, 0) != 0) nng_msg_free(msg);
         }));
 
     auto res = e.try_call("spawn-thread-with", {e.str("test.eta"), e.sym("echo-fn")});
@@ -2955,10 +2943,9 @@ BOOST_AUTO_TEST_CASE(list_threads_returns_metadata) {
     NngEnvWithThread e;
     e.proc_mgr.set_worker_factory(
         make_simple_worker([](nng_socket s) {
-            void* buf = nullptr; size_t sz = 0;
+            nng_msg* msg = nullptr;
             nng_socket_set_ms(s, NNG_OPT_RECVTIMEO, 300);
-            nng_recv(s, &buf, &sz, NNG_FLAG_ALLOC);
-            if (buf) nng_free(buf, sz);
+            if (nng_recvmsg(s, &msg, 0) == 0) nng_msg_free(msg);
         }));
 
     auto res = e.try_call("spawn-thread-with",
@@ -2984,11 +2971,9 @@ BOOST_AUTO_TEST_CASE(stress_test_multiple_threads) {
     NngEnvWithThread e;
     e.proc_mgr.set_worker_factory(
         make_simple_worker([](nng_socket s) {
-            void* buf = nullptr; size_t sz = 0;
+            nng_msg* msg = nullptr;
             nng_socket_set_ms(s, NNG_OPT_RECVTIMEO, 3000);
-            if (nng_recv(s, &buf, &sz, NNG_FLAG_ALLOC) == 0) {
-                nng_send(s, buf, sz, NNG_FLAG_ALLOC);
-            }
+            if (nng_recvmsg(s, &msg, 0) == 0 && nng_sendmsg(s, msg, 0) != 0) nng_msg_free(msg);
         }));
 
     std::vector<LispVal> sockets;

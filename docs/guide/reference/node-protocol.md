@@ -11,13 +11,13 @@ How two Eta nodes talk. The implementation is
 
 | Decision | Why |
 | --- | --- |
-| One byte stream per peer (nng stream API over `tcp://` or `ipc://`), frames prefixed by a u32 length. | Version 1 used one nng `pair0` socket, which holds one peer. Streams give any number of peers, each with its own handshake, liveness and close. |
+| One byte stream per peer (nng stream API over `tcp://`, `tls+tcp://` or `ipc://`), frames prefixed by a u32 length. | Version 1 used one nng `pair0` socket, which holds one peer. Streams give any number of peers, each with its own handshake, liveness and close. |
 | Random 46-bit node id per process. | Ids travel in every PID. A per-process counter gave every process id 1, so a PID from another process looked local. 46 bits keep ids immediate fixnums in Eta. |
 | Explicit handshake checks: cookie, protocol version, features, runtime release, application fingerprint, duplicate id/name. | Fail at connect time with a reason rather than later with undecodable messages. |
 | Tick frames and a silence timeout of four ticks. | TCP keepalive takes minutes to notice a dead peer; a cluster needs seconds. |
 | Named send and remote whereis in the protocol. | Agents and services are found by name on a node; PIDs are not known in advance. |
 | No closure shipping; remote spawn is a named entry point served by an agent (`std.actor.agent`). | Another process has not loaded the code a closure refers to. Entry points are explicit and auditable. |
-| Plain tcp only on loopback unless allowed. | Nothing is encrypted yet and the cookie travels in clear. TLS needs mbedTLS in nng, a dependency still to be vetted. |
+| `tls+tcp://` is mutual TLS (nng with Mbed TLS 4.1); plain tcp only on loopback unless allowed. | Plain tcp carries the cookie in clear. Each side checks the other's certificate against one CA, so only nodes given a certificate by it can connect; the cookie is still checked inside. |
 
 ## Framing
 
@@ -46,6 +46,9 @@ connection.
 | 8 | WhereisRequest | u64 request id, string name |
 | 9 | WhereisReply | u64 request id, u8 found, pid |
 | 10 | Tick | (empty) |
+| 11 | LinkRequest | pid from, pid to |
+| 12 | UnlinkRequest | pid from, pid to |
+| 13 | ExitSignal | pid from, pid to, u8 reason kind, bytes reason payload |
 
 Payloads are values in the binary wire format (`wire_format.h`, magic
 `0xEA`): numbers, strings, symbols (by name), lists, vectors, bytevectors,
@@ -54,7 +57,7 @@ values). A receiver rebuilds hash tables with its own hashing, since symbol
 hashes depend on the interning process.
 
 Feature flags: RemoteSend 1, RemoteMonitor 2, NamedSend 4, Whereis 8,
-Tick 16, HashMapWire 32. Version 2 requires all of them.
+Tick 16, HashMapWire 32, RemoteLink 64. Version 2 requires all of them.
 
 ## Handshake
 
@@ -82,13 +85,11 @@ receives nothing for four of the slower of the two intervals is closed (so
 nodes with different `tick-ms` settings do not drop each other) and its node
 reported down with reason `'noconnection`, as is a closed or failed stream.
 On loss, pending remote whereis calls to that node fail at once, monitors of
-its processes get `DOWN` with `'noconnection`, and node monitors get
-`nodedown`.
+its processes get `DOWN` with `'noconnection`, links to them break with
+`'noconnection`, and node monitors get `nodedown`.
 
 ## Not in version 2
 
-- Encryption (TLS) and peer certificates.
 - Relaying: nodes talk only to peers they are connected to; there is no
   automatic full mesh.
-- Global names (a cluster-wide registry) and distributed links across
-  nodes (monitors only).
+- Global names (a cluster-wide registry).
