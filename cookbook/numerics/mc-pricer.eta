@@ -18,7 +18,7 @@
 ;;; Run:  etai cookbook/numerics/mc-pricer.eta
 
 (module mc-pricer
-  (import std.core std.io std.math std.random std.aad (except std.torch grad))
+  (import std.core std.io std.collections std.math std.random std.aad (except std.torch grad))
   (begin
 
     (define spot 100.0)
@@ -58,23 +58,23 @@
         v))
 
     ;; One path: the next Sobol point as normals, then its increments by the
-    ;; bridge, consed onto acc (so the whole list comes out reversed).
-    (defun cons-sobol-path (s acc)
+    ;; bridge, as a tensor of time-steps values.
+    (defun sobol-path (s)
       (let ((u (random:sobol-next! s)) (z (make-vector time-steps 0.0)))
         (let fill ((i 0))
           (when (< i time-steps)
             (vector-set! z i (norm-inv (vector-ref u i)))
             (fill (+ i 1))))
-        (let ((dw (random:brownian-bridge times z)))
-          (let push ((i 0) (acc acc))
-            (if (= i time-steps) acc (push (+ i 1) (cons (vector-ref dw i) acc)))))))
+        (tensor (vector->list (random:brownian-bridge times z)) 'float64)))
 
+    ;; A tensor per path, stacked into paths x time-steps: the numbers live in
+    ;; libtorch, so the Eta heap holds one handle per path, not every number.
     (defun sobol-increments (seed)
       (let ((s (random:sobol time-steps 'owen seed)))
         (let loop ((p 0) (acc '()))
           (if (= p paths)
-            (reshape (tensor (reverse acc) 'float64) (list paths time-steps))
-            (loop (+ p 1) (cons-sobol-path s acc))))))
+            (stack (reverse acc) 0)
+            (loop (+ p 1) (cons (sobol-path s) acc))))))
 
     ;; -- Price and pathwise greeks on the tensor ---------------------------
     ;; S(T) = S0 exp((r - sigma^2/2) T + sigma W(T)), W(T) the sum of a row.
