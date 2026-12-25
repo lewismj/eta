@@ -107,7 +107,7 @@ Done 2026-12-24, all tests pass. Still to do: PractRand by hand, and the stream 
 
 ## 4. Torch: tensor operations
 
-Written 2026-12-24, awaiting build and tests. As planned, with these choices:
+Done 2026-12-24, all tests pass. As planned, with these choices:
 
 - `clamp`, `square`, `remainder` and `flatten` are already std.math, core and std.collections names, so std.torch exports `tclamp`, `tsquare`, `tremainder` and `tflatten`, like `tabs` (the primitives are `torch/clamp` and so on). `tpow`, `tany` and `tall` as planned.
 - Element-wise, comparison, logical and bitwise operators all take a number for either argument, as `t+` does; `where` takes numbers for both values; `tclamp` takes a number, a tensor or `#f` for each bound.
@@ -130,6 +130,16 @@ Indexing and shape:
 - `cumsum`, `tany` and `tall` (whole tensor or per dim), `randperm`.
 
 ## 5. Fact tables as data in std.stats
+
+Written 2026-12-24, awaiting build and tests; the copy is not yet measured (`eta/qa/bench/eta/stats-column.eta`). As planned, with these choices:
+
+- **Calls.** A table comes first, then one column per data argument; a function over several series takes a list of columns (or a list of sequences). Numeric parameters follow the data, then `'missing`. `'pairwise` is accepted only by `stats:covariance`, `stats:correlation`, `stats:cov-matrix` and `stats:cor-matrix`.
+- **Missing values.** One-series functions and the t-test handle each series on its own; covariance, correlation, `stats:ols`, `stats:spearman` and `stats:ols-multi` drop the whole row (listwise); the matrices with `'pairwise` use the rows each pair has. NaN is now missing, so it is an error by default (it used to give NaN).
+- **Rows.** Only live rows are read; the old `column_to_eigen` read deleted rows too.
+- **Keyed results** only when every column of an argument is given by name; index and sequence calls return the same lists as before. Vectors give `((name . v) ...)`, matrices `((row . ((col . v) ...)) ...)`, `stats:ols-multi` keys `intercept` and the predictor names.
+- **`stats:aggregate`** groups by itself, in one pass over the live rows, rather than through `fact-table-group-by` (whose groups are row lists to read again); groups come in first-seen order. Ops: `count sum mean variance stddev sem min max median`; result columns `op-column` and `count`; a statistic a group has too few values for is `#f`.
+- **`stats:with-columns`** takes an alist `((name . list-or-vector) ...)`; each must have one value per live row, and a name already in the table is an error.
+- Added `stats:count` (the number of values used, after `'skip`). `stats:ranks` still returns a vector.
 
 Fact tables already work as input in part: the multivariate functions take a table plus column indices, and `runtime/stats_extract.h` copies a column into an Eigen vector. This step makes that uniform, so steps 6 and 8 are built on it.
 

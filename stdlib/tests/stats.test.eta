@@ -2,7 +2,7 @@
 
 ;; eta-lint:disable-file=ETA501
 (module stats.tests
-  (import std.test std.stats std.core)
+  (import std.test std.stats std.core std.fact_table std.collections)
   (begin
 
     ;;@doc (xs)
@@ -12,6 +12,34 @@
     ;;@example
     ;; (display xs)
     (define xs '(2.0 4.0 4.0 4.0 5.0 5.0 7.0 9.0)) ;; mean=5; squared deviations sum to 32
+
+    ;; The same data as lists and as a table with columns x and y.
+    (define xs5 '(1.0 2.0 4.0 7.0 11.0))
+    (define ys5 '(2.0 3.0 5.0 9.0 10.0))
+    (define ft5 (make-fact-table 'x 'y))
+    (fact-table-insert! ft5 1.0 2.0)
+    (fact-table-insert! ft5 2.0 3.0)
+    (fact-table-insert! ft5 4.0 5.0)
+    (fact-table-insert! ft5 7.0 9.0)
+    (fact-table-insert! ft5 11.0 10.0)
+
+    ;; f called with a list, a vector, a table and index, a table and a
+    ;; name (symbol and string) gives one result.
+    (defun %same-for-every-form (f)
+      (let ((expected (f xs5)))
+        (assert-equal expected (f (list->vector xs5)))
+        (assert-equal expected (f ft5 0))
+        (assert-equal expected (f ft5 'x))
+        (assert-equal expected (f ft5 "x"))))
+
+    (defun %same-for-every-pair-form (f)
+      (let ((expected (f xs5 ys5)))
+        (assert-equal expected (f (list->vector xs5) (list->vector ys5)))
+        (assert-equal expected (f ft5 0 1))
+        (assert-equal expected (f ft5 'x 'y))))
+
+    ;; The values of an alist keyed by name.
+    (defun %values (alist) (map cdr alist))
 
     (define suite
       (make-group
@@ -154,6 +182,91 @@
               (make-test
                 "summary has ci-95 entry"
                 (lambda ()
-                  (let ((s (stats:summary xs))) (assert-true (pair? (cadr (assoc 'ci-95 s))))))))))))
+                  (let ((s (stats:summary xs))) (assert-true (pair? (cadr (assoc 'ci-95 s)))))))))
+
+          ;; ── fact tables as data ───────────────────────────────────
+          (make-group
+            "fact tables as data"
+            (list
+              (make-test
+                "one-series functions take a list, a vector, or a table and a column"
+                (lambda ()
+                  (for-each %same-for-every-form
+                    (list stats:mean stats:variance stats:stddev stats:sem stats:count stats:median
+                          stats:ranks stats:summary))
+                  (%same-for-every-form (lambda args (apply stats:percentile (append args '(0.3)))))
+                  (%same-for-every-form (lambda args (apply stats:ci (append args '(0.9)))))))
+              (make-test
+                "two-series functions take lists, vectors, or a table and two columns"
+                (lambda ()
+                  (for-each %same-for-every-pair-form
+                    (list stats:covariance stats:correlation stats:spearman stats:t-test stats:ols))))
+              (make-test
+                "several series: a list of sequences, or a table and columns; names key the result"
+                (lambda ()
+                  (for-each
+                    (lambda (f)
+                      (let ((expected (f (list xs5 ys5))))
+                        (assert-equal expected (f (list (list->vector xs5) (list->vector ys5))))
+                        (assert-equal expected (f ft5 '(0 1)))
+                        (assert-equal expected (%values (f ft5 '(x y))))))
+                    (list stats:mean-vec stats:var-vec))
+                  (assert-equal (stats:quantile-vec (list xs5 ys5) 0.3)
+                                (%values (stats:quantile-vec ft5 '(x y) 0.3)))
+                  (assert-equal (stats:cov-matrix (list xs5 ys5)) (stats:cov-matrix ft5 '(0 1)))
+                  (assert-equal (map %values (%values (stats:cor-matrix ft5 '(x y))))
+                                (stats:cor-matrix (list xs5 ys5)))
+                  (assert-equal (stats:covariance xs5 ys5)
+                                (cdr (assq 'y (cdr (assq 'x (stats:cov-matrix ft5 '(x y)))))))
+                  (let ((by-seq (stats:ols-multi-coefficients (stats:ols-multi ys5 (list xs5))))
+                        (by-name (stats:ols-multi-coefficients (stats:ols-multi ft5 'y '(x)))))
+                    (assert-equal by-seq (stats:ols-multi-coefficients (stats:ols-multi ft5 1 '(0))))
+                    (assert-equal '(intercept x) (map car by-name))
+                    (assert-equal by-seq (%values by-name)))))
+              (make-test
+                "an unknown column is an error naming the table's columns"
+                (lambda ()
+                  (let* ((p (catch 'runtime.error (stats:mean ft5 'price)))
+                         (msg (car (cdr (cdr p)))))
+                    (assert-equal 'runtime-error (car p))
+                    (assert-equal "stats:mean: no column price; the table's columns are x, y" msg))))
+              (make-test
+                "missing values: an error by default, left out with 'skip"
+                (lambda ()
+                  (let ((gappy (list 1.0 #f 3.0 'n/a)))
+                    (assert-equal 'runtime-error (car (catch 'runtime.error (stats:mean gappy))))
+                    (assert-equal 2.0 (stats:mean gappy 'missing 'skip))
+                    (assert-equal 2 (stats:count gappy 'missing 'skip))
+                    (assert-equal 2.0 (stats:median gappy 'missing 'skip))
+                    (assert-equal (stats:covariance '(1.0 3.0 4.0) '(2.0 6.0 8.0))
+                                  (stats:covariance '(1.0 2.0 3.0 4.0) '(2.0 #f 6.0 8.0) 'missing 'skip))
+                    (assert-equal 'runtime-error
+                                  (car (catch 'runtime.error (stats:mean gappy 'missing 'pairwise)))))))
+              (make-test
+                "'pairwise uses the rows each pair has"
+                (lambda ()
+                  (let ((m (stats:cov-matrix (list '(1.0 2.0 3.0 4.0) '(2.0 #f 7.0 8.0) '(1.0 5.0 #f 2.0))
+                                             'missing 'pairwise)))
+                    (assert-equal (stats:covariance '(1.0 3.0 4.0) '(2.0 7.0 8.0)) (list-ref (car m) 1))
+                    (assert-equal (stats:covariance '(1.0 2.0 4.0) '(1.0 5.0 2.0)) (list-ref (car m) 2)))))
+              (make-test
+                "aggregate gives one row per group"
+                (lambda ()
+                  (let ((trades (make-fact-table 'desk 'pnl)))
+                    (fact-table-insert! trades 'rates 1.0)
+                    (fact-table-insert! trades 'fx 2.0)
+                    (fact-table-insert! trades 'rates 3.0)
+                    (fact-table-insert! trades 'fx 6.0)
+                    (fact-table-insert! trades 'credit 5.0)
+                    (let ((g (stats:aggregate trades 'desk '((mean pnl) (stddev pnl) (count)))))
+                      (assert-equal 3 (fact-table-row-count g))
+                      (assert-equal '(rates 2.0 1.4142135623730951 2) (fact-table-row g 0))
+                      (assert-equal '(credit 5.0 #f 1) (fact-table-row g 2))))))
+              (make-test
+                "with-columns adds a column of per-row results"
+                (lambda ()
+                  (let ((w (stats:with-columns ft5 (list (cons 'x-rank (stats:ranks ft5 'x))))))
+                    (assert-equal '(11.0 10.0 4.0) (fact-table-row w 4))
+                    (assert-equal 5 (fact-table-row-count w))))))))))
 
     (print-tap (run suite))))

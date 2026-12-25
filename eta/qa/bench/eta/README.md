@@ -53,3 +53,7 @@ The stdlib suite's time is reported by `eta_test` itself.
 `random-normals.eta` is not a VM benchmark: it reports the normals per second
 std.random gives one at a time and in bulk
 (`etai --path stdlib eta/qa/bench/eta/random-normals.eta`).
+
+`stats-column.eta` times `stats:mean` of a 10-million-row fact-table column
+against the same numbers in a flonum vector, the cost of reading a column
+(`etai --path stdlib eta/qa/bench/eta/stats-column.eta`).

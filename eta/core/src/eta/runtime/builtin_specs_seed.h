@@ -375,19 +375,22 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("term-variant-hash",       2, false);
 
     /// Statistics builtins (must match core_primitives.h registration order)
-    r("%stats-mean",             1, false);
-    r("%stats-variance",         1, false);
-    r("%stats-stddev",           1, false);
-    r("%stats-sem",              1, false);
-    r("%stats-percentile",       2, false);
-    r("%stats-covariance",       2, false);
-    r("%stats-correlation",      2, false);
+    r("%stats-mean",             1, true);
+    r("%stats-variance",         1, true);
+    r("%stats-stddev",           1, true);
+    r("%stats-sem",              1, true);
+    r("%stats-count",            1, true);
+    r("%stats-percentile",       2, true);
+    r("%stats-covariance",       2, true);
+    r("%stats-correlation",      2, true);
     r("%stats-t-cdf",            2, false);
     r("%stats-t-quantile",       2, false);
     r("%stats-normal-quantile",  1, false);
-    r("%stats-ci",               2, false);
-    r("%stats-t-test-2",         2, false);
-    r("%stats-ols",              2, false);
+    r("%stats-ci",               2, true);
+    r("%stats-t-test-2",         2, true);
+    r("%stats-ols",              2, true);
+    r("%stats-aggregate",        3, true);
+    r("%stats-with-columns",     2, false);
 
     /// Random numbers (std.random exports them; core_primitives_random.cpp)
     r("%random-new",             1, true);
@@ -728,8 +731,8 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%linalg-times",       2, false);
     r("%linalg-gram",        2, false);
     r("%linalg-cumsum",      1, false);
-    r("%linalg-ranks",       1, false);
-    r("%linalg-spearman",    2, false);
+    r("%linalg-ranks",       1, true);
+    r("%linalg-spearman",    2, true);
 
     /**
      * log_primitives.h  (must match registration order exactly)

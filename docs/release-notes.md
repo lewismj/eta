@@ -115,8 +115,32 @@
   system. `fill-uniform!` and `fill-normal!` in `std.torch` write the same
   draws into a tensor. Building from source needs Boost.Random
   (`boost-random`), which `boost-math` already brings.
+- `std.stats` takes a fact table and column names: `(stats:mean trades 'pnl)`,
+  `(stats:covariance trades 'pnl 'size)`, `(stats:ols-multi factors 'ret
+  '(mkt smb hml))`, with columns by name (symbol or string) or index, for
+  every function that takes data. Named columns key the result:
+  `stats:mean-vec`, `stats:var-vec` and `stats:quantile-vec` give an alist,
+  the matrices an alist of alists, and `stats:ols-multi` its coefficients,
+  standard errors, t statistics and p-values keyed `intercept` and the
+  predictor names. An unknown column is an error listing the table's
+  columns.
+- `std.stats` option `'missing`: `'error` (the default), `'skip`, or for
+  covariance and correlation `'pairwise`. A missing value is `#f`, NaN or
+  anything not a number.
+- `stats:count`, `stats:aggregate` (grouped statistics, one row per group)
+  and `stats:with-columns` (a table with columns added).
 
 ### Changed
+
+- `std.stats`: NaN is a missing value, so it is an error unless
+  `'missing 'skip` is given; before, it went into the sum and the result was
+  NaN. `stats:ranks` and `stats:spearman`, which refused NaN with their own
+  message, now do the same.
+- `std.stats` functions over a fact table read only its live rows; before,
+  the column functions (`stats:mean-vec`, `stats:cov-matrix`,
+  `stats:ols-multi` and the rest) also read deleted ones.
+- `stats:median` and `stats:summary` take a table and column as well as a
+  sequence, so they take more than one argument.
 
 - `random:new` makes a Philox generator, so a seed gives other numbers than
   in 0.4.7. `(random:new seed 'minstd)` gives the old stream exactly, normals

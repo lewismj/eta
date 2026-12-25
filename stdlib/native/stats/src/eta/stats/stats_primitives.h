@@ -11,11 +11,11 @@
  *   - Column-wise quantiles
  *   - Multi-variate OLS regression (via QR decomposition)
  *
- * Every primitive accepts either:
- *   (a) a list of numeric sequences (each a list, vector, etc.), or
- *   (b) a fact-table + a list of column indices.
- *
- * (stats section).  All primitives capture Heap& by reference for allocation.
+ * Every primitive reads its data with stats::read_inputs (stats_extract.h):
+ *   (a) a list of numeric sequences (each a list or vector), or
+ *   (b) a fact table and a list of columns, by name or index,
+ * then the option 'missing 'error | 'skip (| 'pairwise for the matrices).
+ * Results are keyed by column name when the columns were given by name.
  */
 
 #include "eta/runtime/primitive_runtime.h"
@@ -52,45 +52,6 @@ using Args = std::span<const LispVal>;
 
 inline RuntimeError stats_error(const std::string& msg) {
     return RuntimeError{VMError{RuntimeErrorCode::TypeError, msg}};
-}
-
-/// Extract a FactTable* from a LispVal, or return a type error.
-inline std::expected<types::FactTable*, RuntimeError>
-get_fact_table(Heap& heap, LispVal v, const char* who) {
-    if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject)
-        return std::unexpected(stats_error(std::string(who) + ": argument must be a fact-table"));
-    auto* ft = heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(v));
-    if (!ft)
-        return std::unexpected(stats_error(std::string(who) + ": argument must be a fact-table"));
-    return ft;
-}
-
-inline std::expected<std::vector<std::size_t>, RuntimeError>
-list_to_col_indices(Heap& heap, LispVal lst, const char* who) {
-    std::vector<std::size_t> result;
-    LispVal cur = lst;
-    while (cur != Nil) {
-        if (!ops::is_boxed(cur) || ops::tag(cur) != Tag::HeapObject)
-            return std::unexpected(stats_error(std::string(who) + ": expected a list of column indices"));
-        auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(cur));
-        if (!cons)
-            return std::unexpected(stats_error(std::string(who) + ": expected a list of column indices"));
-        auto nv = classify_numeric(cons->car, heap);
-        if (!nv.is_valid() || !nv.is_fixnum() || nv.int_val < 0)
-            return std::unexpected(stats_error(std::string(who) + ": column index must be a non-negative integer"));
-        result.push_back(static_cast<std::size_t>(nv.int_val));
-        cur = cons->cdr;
-    }
-    return result;
-}
-
-/**
- * Extract a FactTable column as an Eigen::VectorXd.
- * Delegates to the shared stats::column_to_eigen from stats_extract.h.
- */
-inline std::expected<Eigen::VectorXd, RuntimeError>
-column_to_eigen(types::FactTable& ft, std::size_t col, Heap& heap, const char* who) {
-    return stats::column_to_eigen(ft, col, heap, who);
 }
 
 /// Convert an Eigen::VectorXd to an Eta list of flonums (built in reverse).
@@ -144,268 +105,182 @@ make_alist_pair(Heap& heap, InternTable& intern_table, const char* key, LispVal 
     return make_cons(heap, sym_val, value);
 }
 
-/**
- * Polymorphic column extraction.
- *   1-arg form: args[0] is a list of numeric sequences.
- *   2-arg form: args[0] is a fact-table, args[1] is a list of column indices.
- */
-inline std::expected<std::vector<Eigen::VectorXd>, RuntimeError>
-extract_columns(Heap& heap, Args args, const char* who) {
-    std::vector<Eigen::VectorXd> columns;
 
-    if (args.size() == 2) {
-        auto ft_res = get_fact_table(heap, args[0], who);
-        if (!ft_res)
-            return std::unexpected(stats_error(
-                std::string(who) + ": with two arguments, first must be a fact-table"));
-        auto cols = list_to_col_indices(heap, args[1], who);
-        if (!cols) return std::unexpected(cols.error());
-        if (cols->empty())
-            return std::unexpected(stats_error(std::string(who) + ": need at least one column index"));
-        for (auto ci : *cols) {
-            auto col = column_to_eigen(**ft_res, ci, heap, who);
-            if (!col) return std::unexpected(col.error());
-            columns.push_back(std::move(*col));
-        }
-        return columns;
-    }
-
-    LispVal cur = args[0];
-    if (cur == Nil)
-        return std::unexpected(stats_error(std::string(who) + ": need at least one data sequence"));
-    while (cur != Nil) {
-        if (!ops::is_boxed(cur) || ops::tag(cur) != Tag::HeapObject)
-            return std::unexpected(stats_error(std::string(who) + ": expected a list of numeric sequences"));
-        auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(cur));
-        if (!cons)
-            return std::unexpected(stats_error(std::string(who) + ": expected a list of numeric sequences"));
-        auto vec = stats::to_eigen(heap, cons->car, who);
-        if (!vec) return std::unexpected(vec.error());
-        columns.push_back(std::move(*vec));
-        cur = cons->cdr;
-    }
-    return columns;
+/// Several series of a slot, one result each: keyed by name when the columns were named.
+inline std::expected<LispVal, RuntimeError>
+values_result(Heap& heap, InternTable& intern, const stats::Inputs& in, std::size_t slot, const Eigen::VectorXd& v) {
+    if (!in.keyed(slot)) return eigen_to_list(v, heap);
+    std::vector<LispVal> values;
+    for (Eigen::Index i = 0; i < v.size(); ++i) values.push_back(*ops::encode(v(i)));
+    return stats::keyed_list(heap, intern, stats::names_of(in.slots[slot]), values);
 }
 
+/// A square matrix over the series of a slot: rows keyed by name, each an alist, when named.
+inline std::expected<LispVal, RuntimeError>
+matrix_result(Heap& heap, InternTable& intern, const stats::Inputs& in, std::size_t slot, const Eigen::MatrixXd& m) {
+    if (!in.keyed(slot)) return matrix_to_list(m, heap);
+    const auto names = stats::names_of(in.slots[slot]);
+    auto roots = heap.make_external_root_frame();
+    std::vector<LispVal> rows;
+    for (Eigen::Index i = 0; i < m.rows(); ++i) {
+        std::vector<LispVal> values;
+        for (Eigen::Index j = 0; j < m.cols(); ++j) values.push_back(*ops::encode(m(i, j)));
+        auto row = stats::keyed_list(heap, intern, names, values);
+        if (!row) return std::unexpected(row.error());
+        roots.push(*row);
+        rows.push_back(*row);
+    }
+    return stats::keyed_list(heap, intern, names, rows);
+}
+
+/// The series of slot 0, each on its own, missing values handled.
+inline std::expected<std::vector<Eigen::VectorXd>, RuntimeError>
+each_series(const stats::Inputs& in, const std::string& who) {
+    std::vector<Eigen::VectorXd> out;
+    for (const auto& s : in.slots[0]) {
+        auto v = stats::clean(s, in.missing, who);
+        if (!v) return std::unexpected(v.error());
+        out.push_back(std::move(*v));
+    }
+    return out;
+}
+
+/**
+ * The sample covariance matrix of the series of slot 0. With 'missing
+ * 'pairwise each pair uses the rows both have; otherwise the rows every
+ * series has ('skip) or all rows ('error).
+ */
+inline std::expected<Eigen::MatrixXd, RuntimeError>
+covariance_matrix(const stats::Inputs& in, const std::string& who, bool correlation) {
+    const auto& series = in.slots[0];
+    const auto p = static_cast<Eigen::Index>(series.size());
+    std::vector<Eigen::VectorXd> listwise;
+    if (in.missing != stats::Missing::Pairwise) {
+        auto rows = stats::clean_rows(series, in.missing, who);
+        if (!rows) return std::unexpected(rows.error());
+        listwise = std::move(*rows);
+    }
+    Eigen::MatrixXd out(p, p);
+    for (Eigen::Index i = 0; i < p; ++i) {
+        for (Eigen::Index j = i; j < p; ++j) {
+            Eigen::VectorXd a, b;
+            if (in.missing == stats::Missing::Pairwise) {
+                const stats::Series* pair[] = {&series[static_cast<std::size_t>(i)], &series[static_cast<std::size_t>(j)]};
+                auto rows = stats::clean_rows(std::span<const stats::Series* const>(pair), stats::Missing::Skip, who);
+                if (!rows) return std::unexpected(rows.error());
+                a = std::move((*rows)[0]);
+                b = std::move((*rows)[1]);
+            } else {
+                a = listwise[static_cast<std::size_t>(i)];
+                b = listwise[static_cast<std::size_t>(j)];
+            }
+            if (a.size() < 2)
+                return std::unexpected(stats_error(who + ": need at least 2 rows"));
+            a.array() -= a.mean();
+            b.array() -= b.mean();
+            double v = a.dot(b) / static_cast<double>(a.size() - 1);
+            if (correlation) {
+                const double d = std::sqrt(a.squaredNorm() * b.squaredNorm());
+                v = i == j ? 1.0 : (d > 0.0 ? a.dot(b) / d : 0.0);
+            }
+            out(i, j) = out(j, i) = v;
+        }
+    }
+    return out;
+}
 
 inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
                                        InternTable& intern_table,
                                        [[maybe_unused]] vm::VM* vm = nullptr) {
     const auto rt = eta::runtime::PrimitiveRuntime::for_registration(heap, intern_table, vm);
+    static constexpr stats::Slot many[] = {stats::Slot::Many};
 
-    ///   Column-wise means.
-    env.register_builtin("%stats-mean-vec", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto cols = extract_columns(heap, args, "%stats-mean-vec");
-        if (!cols) return std::unexpected(cols.error());
-
-        Eigen::VectorXd means(static_cast<Eigen::Index>(cols->size()));
-        for (std::size_t i = 0; i < cols->size(); ++i)
-            means(static_cast<Eigen::Index>(i)) = (*cols)[i].mean();
-        return eigen_to_list(means, heap);
-    });
-
-    ///   Column-wise sample variances (N-1).
-    env.register_builtin("%stats-var-vec", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto cols = extract_columns(heap, args, "%stats-var-vec");
-        if (!cols) return std::unexpected(cols.error());
-
-        Eigen::VectorXd vars(static_cast<Eigen::Index>(cols->size()));
-        for (std::size_t i = 0; i < cols->size(); ++i) {
-            if ((*cols)[i].size() < 2)
-                return std::unexpected(stats_error("%stats-var-vec: each sequence needs at least 2 elements"));
-            vars(static_cast<Eigen::Index>(i)) = stats::variance((*cols)[i]);
-        }
-        return eigen_to_list(vars, heap);
-    });
-
-    ///   Sample covariance matrix (N-1).
-    env.register_builtin("%stats-cov-matrix", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto cols = extract_columns(heap, args, "%stats-cov-matrix");
-        if (!cols) return std::unexpected(cols.error());
-
-        auto p = static_cast<Eigen::Index>(cols->size());
-        if (p == 0)
-            return std::unexpected(stats_error("%stats-cov-matrix: need at least one column"));
-        auto n = (*cols)[0].size();
-        for (auto& c : *cols)
-            if (c.size() != n)
-                return std::unexpected(stats_error("%stats-cov-matrix: all sequences must have the same length"));
-        if (n < 2)
-            return std::unexpected(stats_error("%stats-cov-matrix: need at least 2 observations"));
-
-        Eigen::MatrixXd X(n, p);
-        for (Eigen::Index j = 0; j < p; ++j)
-            X.col(j) = (*cols)[static_cast<std::size_t>(j)];
-
-        Eigen::VectorXd means = X.colwise().mean();
-        Eigen::MatrixXd centered = X.rowwise() - means.transpose();
-        Eigen::MatrixXd cov = (centered.transpose() * centered) / static_cast<double>(n - 1);
-        return matrix_to_list(cov, heap);
-    });
-
-    ///   Pearson correlation matrix.
-    env.register_builtin("%stats-cor-matrix", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto cols = extract_columns(heap, args, "%stats-cor-matrix");
-        if (!cols) return std::unexpected(cols.error());
-
-        auto p = static_cast<Eigen::Index>(cols->size());
-        if (p == 0)
-            return std::unexpected(stats_error("%stats-cor-matrix: need at least one column"));
-        auto n = (*cols)[0].size();
-        for (auto& c : *cols)
-            if (c.size() != n)
-                return std::unexpected(stats_error("%stats-cor-matrix: all sequences must have the same length"));
-        if (n < 2)
-            return std::unexpected(stats_error("%stats-cor-matrix: need at least 2 observations"));
-
-        Eigen::MatrixXd X(n, p);
-        for (Eigen::Index j = 0; j < p; ++j)
-            X.col(j) = (*cols)[static_cast<std::size_t>(j)];
-
-        Eigen::VectorXd means = X.colwise().mean();
-        Eigen::MatrixXd centered = X.rowwise() - means.transpose();
-        Eigen::MatrixXd cov = (centered.transpose() * centered) / static_cast<double>(n - 1);
-
-        Eigen::VectorXd stddevs = cov.diagonal().array().sqrt();
-        Eigen::MatrixXd cor(p, p);
-        for (Eigen::Index i = 0; i < p; ++i) {
-            for (Eigen::Index j = 0; j < p; ++j) {
-                if (stddevs(i) == 0.0 || stddevs(j) == 0.0)
-                    cor(i, j) = (i == j) ? 1.0 : 0.0;
-                else
-                    cor(i, j) = cov(i, j) / (stddevs(i) * stddevs(j));
+    /// (%stats-mean-vec data . options) and (%stats-var-vec data . options): one result per series.
+    auto def_per_series = [&env, rt](const char* name, const char* who, bool variance) {
+        env.register_builtin(name, 1, true, [rt, who, variance](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto in = stats::read_inputs(heap, rt.intern_table(), args, many, 0, who);
+            if (!in) return std::unexpected(in.error());
+            auto cols = each_series(*in, who);
+            if (!cols) return std::unexpected(cols.error());
+            Eigen::VectorXd out(static_cast<Eigen::Index>(cols->size()));
+            for (std::size_t i = 0; i < cols->size(); ++i) {
+                const auto& c = (*cols)[i];
+                if (variance && c.size() < 2)
+                    return std::unexpected(stats_error(std::string(who) + ": each series needs at least 2 values"));
+                out(static_cast<Eigen::Index>(i)) = variance ? stats::variance(c) : (c.size() ? c.mean() : 0.0);
             }
-        }
-        return matrix_to_list(cor, heap);
-    });
+            return values_result(heap, rt.intern_table(), *in, 0, out);
+        });
+    };
+    def_per_series("%stats-mean-vec", "stats:mean-vec", false);
+    def_per_series("%stats-var-vec", "stats:var-vec", true);
 
+    /// (%stats-cov-matrix data . options) and (%stats-cor-matrix data . options)
+    auto def_matrix = [&env, rt](const char* name, const char* who, bool correlation) {
+        env.register_builtin(name, 1, true, [rt, who, correlation](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto in = stats::read_inputs(heap, rt.intern_table(), args, many, 0, who, /*allow_pairwise=*/true);
+            if (!in) return std::unexpected(in.error());
+            auto m = covariance_matrix(*in, who, correlation);
+            if (!m) return std::unexpected(m.error());
+            return matrix_result(heap, rt.intern_table(), *in, 0, *m);
+        });
+    };
+    def_matrix("%stats-cov-matrix", "stats:cov-matrix", false);
+    def_matrix("%stats-cor-matrix", "stats:cor-matrix", true);
+
+    /// (%stats-quantile-vec data p . options): the p-quantile of each series.
     env.register_builtin("%stats-quantile-vec", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        double p;
-        std::vector<Eigen::VectorXd> columns;
-
-        if (args.size() == 3) {
-            /// fact-table + col-indices + p
-            auto ft_res = get_fact_table(heap, args[0], "%stats-quantile-vec");
-            if (!ft_res) return std::unexpected(ft_res.error());
-            auto col_indices = list_to_col_indices(heap, args[1], "%stats-quantile-vec");
-            if (!col_indices) return std::unexpected(col_indices.error());
-            if (col_indices->empty())
-                return std::unexpected(stats_error("%stats-quantile-vec: need at least one column index"));
-            for (auto ci : *col_indices) {
-                auto col = column_to_eigen(**ft_res, ci, heap, "%stats-quantile-vec");
-                if (!col) return std::unexpected(col.error());
-                columns.push_back(std::move(*col));
-            }
-            auto pv = classify_numeric(args[2], heap);
-            if (!pv.is_valid())
-                return std::unexpected(stats_error("%stats-quantile-vec: p must be a number"));
-            p = pv.as_double();
-        } else {
-            /// seq-list + p
-            LispVal cur = args[0];
-            if (cur == Nil)
-                return std::unexpected(stats_error("%stats-quantile-vec: need at least one data sequence"));
-            while (cur != Nil) {
-                if (!ops::is_boxed(cur) || ops::tag(cur) != Tag::HeapObject)
-                    return std::unexpected(stats_error("%stats-quantile-vec: expected a list of numeric sequences"));
-                auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(cur));
-                if (!cons)
-                    return std::unexpected(stats_error("%stats-quantile-vec: expected a list of numeric sequences"));
-                auto vec = stats::to_eigen(heap, cons->car, "%stats-quantile-vec");
-                if (!vec) return std::unexpected(vec.error());
-                columns.push_back(std::move(*vec));
-                cur = cons->cdr;
-            }
-            auto pv = classify_numeric(args[1], heap);
-            if (!pv.is_valid())
-                return std::unexpected(stats_error("%stats-quantile-vec: p must be a number"));
-            p = pv.as_double();
-        }
-
-        Eigen::VectorXd result(static_cast<Eigen::Index>(columns.size()));
-        for (std::size_t i = 0; i < columns.size(); ++i)
-            result(static_cast<Eigen::Index>(i)) = stats::percentile(std::move(columns[i]), p);
-        return eigen_to_list(result, heap);
+        auto& heap = rt.heap();
+        const std::string who = "stats:quantile-vec";
+        auto in = stats::read_inputs(heap, rt.intern_table(), args, many, 1, who);
+        if (!in) return std::unexpected(in.error());
+        auto pv = classify_numeric(in->params[0], heap);
+        if (!pv.is_valid()) return std::unexpected(stats_error(who + ": p must be a number"));
+        auto cols = each_series(*in, who);
+        if (!cols) return std::unexpected(cols.error());
+        Eigen::VectorXd out(static_cast<Eigen::Index>(cols->size()));
+        for (std::size_t i = 0; i < cols->size(); ++i)
+            out(static_cast<Eigen::Index>(i)) = stats::percentile(std::move((*cols)[i]), pv.as_double());
+        return values_result(heap, rt.intern_table(), *in, 0, out);
     });
 
     /**
-     *   Uses Eigen ColPivHouseholderQR for numeric stability.
-     *   Returns an alist:
+     * (%stats-ols-multi y xs . options): least squares with an intercept, by
+     * Eigen's ColPivHouseholderQR. Returns the alist
+     * ((coefficients ...) (std-errors ...) (t-stats ...) (p-values ...)
+     *  (r-squared . r2) (adj-r-squared . r2) (residual-se . s)),
+     * the first four in the order intercept, then the predictors; alists
+     * keyed intercept and the predictor names when the predictors were named.
      */
     env.register_builtin("%stats-ols-multi", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        [[maybe_unused]] auto& intern_table = rt.intern_table();
-        Eigen::VectorXd y;
-        std::vector<Eigen::VectorXd> x_cols;
-
-        if (args.size() == 3) {
-            /// fact-table + y-col + x-col-indices
-            auto ft_res = get_fact_table(heap, args[0], "%stats-ols-multi");
-            if (!ft_res) return std::unexpected(ft_res.error());
-
-            auto yv = classify_numeric(args[1], heap);
-            if (!yv.is_valid() || !yv.is_fixnum() || yv.int_val < 0)
-                return std::unexpected(stats_error("%stats-ols-multi: y-col must be a non-negative integer"));
-            auto y_col_idx = static_cast<std::size_t>(yv.int_val);
-
-            auto x_col_indices = list_to_col_indices(heap, args[2], "%stats-ols-multi");
-            if (!x_col_indices) return std::unexpected(x_col_indices.error());
-            if (x_col_indices->empty())
-                return std::unexpected(stats_error("%stats-ols-multi: need at least one predictor column"));
-
-            auto y_res = column_to_eigen(**ft_res, y_col_idx, heap, "%stats-ols-multi");
-            if (!y_res) return std::unexpected(y_res.error());
-            y = std::move(*y_res);
-
-            for (auto ci : *x_col_indices) {
-                auto col = column_to_eigen(**ft_res, ci, heap, "%stats-ols-multi");
-                if (!col) return std::unexpected(col.error());
-                x_cols.push_back(std::move(*col));
-            }
-        } else {
-            /// y-sequence + list-of-x-sequences
-            auto y_res = stats::to_eigen(heap, args[0], "%stats-ols-multi");
-            if (!y_res) return std::unexpected(y_res.error());
-            y = std::move(*y_res);
-
-            LispVal cur = args[1];
-            if (cur == Nil)
-                return std::unexpected(stats_error("%stats-ols-multi: need at least one predictor sequence"));
-            while (cur != Nil) {
-                if (!ops::is_boxed(cur) || ops::tag(cur) != Tag::HeapObject)
-                    return std::unexpected(stats_error("%stats-ols-multi: expected a list of predictor sequences"));
-                auto* cons = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(cur));
-                if (!cons)
-                    return std::unexpected(stats_error("%stats-ols-multi: expected a list of predictor sequences"));
-                auto vec = stats::to_eigen(heap, cons->car, "%stats-ols-multi");
-                if (!vec) return std::unexpected(vec.error());
-                x_cols.push_back(std::move(*vec));
-                cur = cons->cdr;
-            }
-        }
+        auto& heap = rt.heap();
+        auto& intern_table = rt.intern_table();
+        const std::string who = "stats:ols-multi";
+        static constexpr stats::Slot slots[] = {stats::Slot::One, stats::Slot::Many};
+        auto in = stats::read_inputs(heap, intern_table, args, slots, 0, who);
+        if (!in) return std::unexpected(in.error());
+        std::vector<const stats::Series*> series{&in->one(0)};
+        for (const auto& s : in->slots[1]) series.push_back(&s);
+        auto rows = stats::clean_rows(std::span<const stats::Series* const>(series), in->missing, who);
+        if (!rows) return std::unexpected(rows.error());
+        const Eigen::VectorXd& y = (*rows)[0];
 
         auto n = y.size();
-        auto k = static_cast<Eigen::Index>(x_cols.size());
+        auto k = static_cast<Eigen::Index>(rows->size() - 1);
 
         if (n < k + 2)
-            return std::unexpected(stats_error("%stats-ols-multi: need at least (k+2) observations for k predictors"));
+            return std::unexpected(stats_error(who + ": need at least (k+2) rows for k predictors"));
 
         Eigen::MatrixXd X(n, k + 1);
         X.col(0).setOnes();  ///< intercept
-        for (Eigen::Index j = 0; j < k; ++j) {
-            if (x_cols[static_cast<std::size_t>(j)].size() != n)
-                return std::unexpected(stats_error("%stats-ols-multi: all sequences must have the same length as y"));
-            X.col(j + 1) = x_cols[static_cast<std::size_t>(j)];
-        }
+        for (Eigen::Index j = 0; j < k; ++j)
+            X.col(j + 1) = (*rows)[static_cast<std::size_t>(j + 1)];
 
         Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(X);
         if (qr.rank() < k + 1)
-            return std::unexpected(stats_error("%stats-ols-multi: design matrix is rank-deficient"));
+            return std::unexpected(stats_error(who + ": design matrix is rank-deficient"));
 
         Eigen::VectorXd beta = qr.solve(y);
 
@@ -437,16 +312,24 @@ inline void register_stats_primitives(BuiltinEnvironment& env, Heap& heap,
 
         /// Build the result alist; every list, pair and partial chain is held only in a local.
         auto roots = heap.make_external_root_frame();
-        auto coeff_list = eigen_to_list(beta, heap);
+        std::vector<std::string> terms{"intercept"};
+        for (const auto& s : in->slots[1]) terms.push_back(s.name);
+        auto term_list = [&, keyed = in->keyed(1)](const Eigen::VectorXd& v) -> std::expected<LispVal, RuntimeError> {
+            if (!keyed) return eigen_to_list(v, heap);
+            std::vector<LispVal> values;
+            for (Eigen::Index i = 0; i < v.size(); ++i) values.push_back(*ops::encode(v(i)));
+            return stats::keyed_list(heap, intern_table, terms, values);
+        };
+        auto coeff_list = term_list(beta);
         if (!coeff_list) return std::unexpected(coeff_list.error());
         roots.push(*coeff_list);
-        auto se_list = eigen_to_list(se_beta, heap);
+        auto se_list = term_list(se_beta);
         if (!se_list) return std::unexpected(se_list.error());
         roots.push(*se_list);
-        auto t_list = eigen_to_list(t_stats, heap);
+        auto t_list = term_list(t_stats);
         if (!t_list) return std::unexpected(t_list.error());
         roots.push(*t_list);
-        auto p_list = eigen_to_list(p_values, heap);
+        auto p_list = term_list(p_values);
         if (!p_list) return std::unexpected(p_list.error());
         roots.push(*p_list);
 

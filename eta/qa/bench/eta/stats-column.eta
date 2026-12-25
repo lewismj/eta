@@ -1,0 +1,47 @@
+;;; stats-column.eta: what reading a fact-table column costs std.stats.
+;;; Times stats:mean of a 10-million-row column against the same numbers
+;;; in a flonum vector. Both copy and unbox every value before the mean;
+;;; the table also skips deleted rows and looks the column up by name.
+;;;
+;;;   etai --path stdlib eta/qa/bench/eta/stats-column.eta
+;;;
+;;; The plan (docs/plan/numerics_torch_plan.md, step 5) records the results.
+(module bench.stats-column
+  (import std.stats std.fact_table std.time)
+  (begin
+    (define n 10000000)
+
+    ;; The fastest of three runs of thunk, in milliseconds.
+    (defun best-ms (thunk)
+      (let loop ((k 0) (best #f))
+        (if (= k 3)
+          best
+          (let* ((start (time:monotonic-ms)) (result (thunk)) (ms (- (time:monotonic-ms) start)))
+            (loop (+ k 1) (if (or (not best) (< ms best)) ms best))))))
+
+    (display "Building ")
+    (display n)
+    (display " rows...")
+    (newline)
+    (define xs (make-vector n 0.0))
+    (define ft (make-fact-table 'x))
+    (let loop ((i 0))
+      (when (< i n)
+        (let ((x (* 0.5 i)))
+          (vector-set! xs i x)
+          (fact-table-insert! ft x)
+          (loop (+ i 1)))))
+
+    (let ((vec-ms (best-ms (lambda () (stats:mean xs))))
+          (col-ms (best-ms (lambda () (stats:mean ft 'x)))))
+      (display "stats:mean of a flonum vector: ")
+      (display vec-ms)
+      (display " ms")
+      (newline)
+      (display "stats:mean of a table column:  ")
+      (display col-ms)
+      (display " ms")
+      (newline)
+      (display "Both give ")
+      (display (stats:mean ft 'x))
+      (newline))))

@@ -9,10 +9,10 @@
 ## Overview
 
 Eta ships a single, unified statistics package — **`std.stats`** — backed
-entirely by [Eigen](https://eigen.tuxfamily.org/).  Every function operates
-**polymorphically** on lists, `#(…)` vectors, and
-[fact-table](fact-table.md) columns; there is no need for separate
-functions per data type.
+entirely by [Eigen](https://eigen.tuxfamily.org/).  Every function takes its
+data as lists or vectors of numbers, or as a [fact table](fact-table.md)
+followed by a column for each data argument, by name or index; see
+[Data Arguments](#data-arguments).
 
 ```scheme
 (import std.stats)     ; one import — everything is included
@@ -31,11 +31,41 @@ The package covers:
 | Column-wise ops | `stats:mean-vec`, `stats:var-vec`, `stats:quantile-vec` |
 | Matrices | `stats:cov-matrix`, `stats:cor-matrix` |
 | Multivariate OLS | `stats:ols-multi` + accessors |
+| Fact tables | `stats:aggregate`, `stats:with-columns` |
 
 > [!NOTE]
 > Eigen is a header-only C++ template library for linear algebra.  It is
 > fetched automatically at CMake configure time via `FetchEigen.cmake`.
 > No system installation is required.
+
+---
+
+## Data Arguments
+
+| Form | Example |
+|------|---------|
+| Lists or vectors | `(stats:mean xs)`, `(stats:covariance xs ys)` |
+| A table, then a column per data argument | `(stats:mean trades 'pnl)`, `(stats:covariance trades 'pnl 2)` |
+| Several series: a list of sequences, or a table and a list of columns | `(stats:cov-matrix (list xs ys))`, `(stats:cov-matrix returns '(spx ndx))` |
+
+A column is a symbol or string naming it, or its index. An unknown name is an
+error listing the table's columns. Only live rows are read. Columns given by
+name key the result: `(stats:mean-vec returns '(spx ndx))` gives
+`((spx . 0.0004) (ndx . 0.0006))`.
+
+**Missing values** are `#f`, NaN and anything that is not a number. The option
+`'missing` goes after the data and any parameters:
+
+- `'error` (the default): a missing value is an error naming its row.
+- `'skip`: leave it out; where series are aligned (covariance, correlation,
+  regression) the whole row goes.
+- `'pairwise`: for `stats:covariance`, `stats:correlation`, `stats:cov-matrix`
+  and `stats:cor-matrix`, each pair of series uses the rows both have.
+
+```scheme
+(stats:mean '(1.0 #f 3.0) 'missing 'skip)   ; => 2.0
+(stats:percentile trades 'pnl 0.05 'missing 'skip)
+```
 
 ---
 
@@ -166,13 +196,12 @@ representation that earlier versions returned.
 These functions compute a statistic **per column** across multiple data
 series.  Every function accepts either:
 
-- **a list of sequences** — each element is a list, vector, or fact-table
-  column; or
-- **a fact-table + column-index list** — columns are extracted automatically.
+- **a list of sequences**, each a list or vector; or
+- **a fact table and a list of columns**, by name or index.
 
 | Function | Sequence form | Fact-table form | Returns |
 |----------|---------------|-----------------|---------|
-| `stats:mean-vec` | `(seqs)` | `(ft cols)` | list of means |
+| `stats:mean-vec` | `(seqs)` | `(ft cols)` | list of means; keyed by name for named columns |
 | `stats:var-vec` | `(seqs)` | `(ft cols)` | list of variances (N-1) |
 | `stats:quantile-vec` | `(seqs p)` | `(ft cols p)` | list of p-th quantiles |
 
@@ -182,8 +211,9 @@ series.  Every function accepts either:
 (stats:var-vec  (list xs ys))             ; => (var-x var-y)
 (stats:quantile-vec (list xs ys) 0.5)     ; => (median-x median-y)
 
-;; From a fact-table (columns 0, 1, 2):
+;; From a fact-table (columns 0, 1, 2), or by name:
 (stats:mean-vec ft '(0 1 2))             ; => (mean0 mean1 mean2)
+(stats:mean-vec ft '(open close))        ; => ((open . m0) (close . m1))
 (stats:quantile-vec ft '(0 1) 0.95)      ; => (q95-col0 q95-col1)
 ```
 
@@ -208,6 +238,10 @@ Correlation is normalised so that diagonal entries are always 1.0.
 
 ;; From a fact-table:
 (stats:cor-matrix ft '(0 1 2))
+
+;; By name: rows keyed by name, each an alist; 'pairwise uses the rows each pair has.
+(define m (stats:cor-matrix returns '(spx ndx) 'missing 'pairwise))
+(cdr (assq 'ndx (cdr (assq 'spx m))))     ; => correlation of spx and ndx
 ```
 
 ---
@@ -219,7 +253,7 @@ Correlation is normalised so that diagonal entries are always 1.0.
 
 | Sequence form | `(stats:ols-multi y-seq (list x1-seq x2-seq …))` |
 |:---|:---|
-| **Fact-table form** | `(stats:ols-multi ft y-col '(x1-col x2-col …))` |
+| **Fact-table form** | `(stats:ols-multi ft y-col '(x1-col x2-col …))`, columns by name or index |
 
 Returns an alist:
 
@@ -232,6 +266,11 @@ Returns an alist:
 | `r-squared` | R² |
 | `adj-r-squared` | Adjusted R² |
 | `residual-se` | Residual standard error σ̂ |
+
+With the predictors given by name, `coefficients`, `std-errors`, `t-stats`
+and `p-values` are alists keyed `intercept` and the predictor names:
+`(stats:ols-multi factors 'ret '(mkt smb hml))` gives coefficients
+`((intercept . a) (mkt . b1) (smb . b2) (hml . b3))`.
 
 Accessor helpers:
 
@@ -259,9 +298,41 @@ Accessor helpers:
 
 ---
 
+## Grouped Statistics and New Columns
+
+`(stats:aggregate table keys specs)` returns a new fact table with one row per
+distinct value of the key column (or list of key columns), in the order they
+first appear. Its columns are the keys, then one per spec:
+
+- `(count)`: the rows in the group;
+- `(op column)`, `op` one of `count`, `sum`, `mean`, `variance`, `stddev`,
+  `sem`, `min`, `max`, `median`, in a column named `op-column`.
+
+A statistic a group has too few values for (a standard deviation of one value)
+is `#f`. `'missing 'skip` leaves missing values out of each group.
+
+```scheme
+(stats:aggregate trades 'desk '((mean pnl) (stddev pnl) (count)))
+;; desk   mean-pnl  stddev-pnl  count
+;; rates  2.0       1.414       2
+;; fx     4.0       2.828       2
+;; credit 5.0       #f          1
+```
+
+Statistics with one value per row are lists or vectors (`stats:ranks`).
+`(stats:with-columns table columns)` returns a new table, the live rows of
+`table` with the columns of the alist `((name . values) …)` added:
+
+```scheme
+(stats:with-columns trades (list (cons 'pnl-rank (stats:ranks trades 'pnl))))
+```
+
+---
+
 ## Summary Helper
 
-`stats:summary` returns a labelled alist of key statistics:
+`stats:summary` returns a labelled alist of key statistics; it takes the
+same data arguments and options as `stats:mean`:
 
 ```scheme
 (stats:summary xs)
@@ -276,9 +347,9 @@ Accessor helpers:
 ```mermaid
 flowchart TD
     SL["std.stats\n(Eta library — stdlib/std/stats.eta)"]
-    CP["%stats-* builtins\n(core_primitives.h)"]
+    CP["%stats-* builtins\n(core_primitives_stats.cpp)"]
     SP["%stats-*-vec / *-matrix / ols-multi\n(stats_primitives.h)"]
-    EX["stats::to_eigen\n(stats_extract.h)"]
+    EX["stats::read_inputs\n(stats_extract.h)"]
     SM["stats::mean, variance,\nols, t_test_2, …\n(stats_math.h)"]
     EG["Eigen 3.4\n(header-only, C++)"]
     FT["FactTable\n(columnar storage)"]
@@ -291,23 +362,23 @@ flowchart TD
     SP --> SM
     EX --> EG
     SM --> EG
-    EX -.->|"polymorphic:\nlists, vectors,\nfact-table cols"| FT
+    EX -.->|"lists, vectors,\ncolumns by name or index"| FT
 ```
 
 All statistics are exposed through the single **`std.stats`** Eta module,
 which wraps two sets of `%stats-*` C++ builtins:
 
-- **Univariate / bivariate** (`core_primitives.h`) — `%stats-mean`,
+- **Univariate / bivariate** (`core_primitives_stats.cpp`) — `%stats-mean`,
   `%stats-variance`, `%stats-normal-quantile`, `%stats-covariance`,
-  `%stats-ols`, `%stats-t-test-2`,
-  etc.  Each calls `stats::to_eigen()` (from `stats_extract.h`) to convert
-  any numeric sequence into an `Eigen::VectorXd`, then delegates to the
-  pure-math functions in `stats_math.h`.
+  `%stats-ols`, `%stats-t-test-2`, `%stats-aggregate`, etc.
 
-- **Multivariate / column-wise** (`stats_primitives.h`) — `%stats-mean-vec`,
-  `%stats-cov-matrix`, `%stats-ols-multi`, etc.  These accept either a
-  **list of sequences** or a **fact-table + column indices**, building an
-  Eigen data matrix for covariance/correlation matrices and QR-based OLS.
+- **Multivariate / column-wise** (`stats_primitives.h`, the `eta-stats`
+  sidecar) — `%stats-mean-vec`, `%stats-cov-matrix`, `%stats-ols-multi`, etc.
+
+Both read their arguments with `stats::read_inputs()` (`stats_extract.h`):
+it resolves a table's column names once, reads live rows only, marks missing
+values, and parses the `'missing` option. The numbers then go to the
+functions in `stats_math.h`.
 
 Both layers use **Eigen** for all vector/matrix operations.  Eigen is a
 header-only library fetched automatically at CMake configure time; no

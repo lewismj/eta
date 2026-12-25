@@ -1,7 +1,11 @@
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -18,6 +22,67 @@
 #include "eta/runtime/types/regex.h"
 
 namespace eta::runtime {
+
+namespace {
+
+constexpr stats::Slot one_slot[] = {stats::Slot::One};
+constexpr stats::Slot two_slots[] = {stats::Slot::One, stats::Slot::One};
+
+/// The one series of a function and its `n_params` parameters, missing values handled.
+std::expected<std::pair<Eigen::VectorXd, std::vector<LispVal>>, RuntimeError>
+one_series(const PrimitiveRuntime& rt, std::span<const LispVal> args, std::size_t n_params, const std::string& who) {
+    auto in = stats::read_inputs(rt.heap(), rt.intern_table(), args, one_slot, n_params, who);
+    if (!in) return std::unexpected(in.error());
+    auto xs = stats::clean(in->one(0), in->missing, who);
+    if (!xs) return std::unexpected(xs.error());
+    return std::pair{std::move(*xs), std::move(in->params)};
+}
+
+/// Two series aligned row by row; skipping leaves out a row missing in either.
+std::expected<std::vector<Eigen::VectorXd>, RuntimeError>
+aligned_pair(const PrimitiveRuntime& rt, std::span<const LispVal> args, const std::string& who, bool allow_pairwise) {
+    auto in = stats::read_inputs(rt.heap(), rt.intern_table(), args, two_slots, 0, who, allow_pairwise);
+    if (!in) return std::unexpected(in.error());
+    const stats::Series* both[] = {&in->one(0), &in->one(1)};
+    return stats::clean_rows(std::span<const stats::Series* const>(both), in->missing, who);
+}
+
+std::expected<double, RuntimeError> number_param(LispVal v, Heap& heap, const std::string& who, const char* what) {
+    auto n = classify_numeric(v, heap);
+    if (!n.is_valid()) return std::unexpected(stats::data_error(who + ": " + what + " must be a number"));
+    return n.as_double();
+}
+
+std::expected<LispVal, RuntimeError> flonum_list(Heap& heap, std::initializer_list<double> xs) {
+    auto roots = heap.make_external_root_frame();
+    LispVal result = Nil;
+    for (auto it = std::rbegin(xs); it != std::rend(xs); ++it) {
+        auto cell = make_cons(heap, *make_flonum(*it), result);
+        if (!cell) return std::unexpected(cell.error());
+        result = *cell;
+        roots.push(result);
+    }
+    return result;
+}
+
+/// A statistic of one group for stats:aggregate; nothing when the group has too few values.
+std::optional<double> group_statistic(const std::string& op, std::vector<double> xs) {
+    const auto n = xs.size();
+    const Eigen::Map<const Eigen::VectorXd> v(xs.data(), static_cast<Eigen::Index>(n));
+    if (op == "sum") return v.sum();
+    if (n == 0) return std::nullopt;
+    if (op == "mean") return stats::mean(v);
+    if (op == "min") return v.minCoeff();
+    if (op == "max") return v.maxCoeff();
+    if (op == "median") return stats::percentile(Eigen::VectorXd(v), 0.5);
+    if (n < 2) return std::nullopt;
+    if (op == "variance") return stats::variance(v);
+    if (op == "stddev") return stats::stddev(v);
+    if (op == "sem") return stats::sem(v);
+    return std::nullopt;
+}
+
+} // namespace
 
 void PrimReg::register_stats() {
     const auto rt = this->rt;
@@ -651,78 +716,60 @@ void PrimReg::register_stats() {
     /**
      * Statistics builtins (stats_math.h + stats_extract.h)
      *
-     * All %stats-* primitives accept any numeric sequence (list, vector,
-     * or fact-table column) via the polymorphic stats::to_eigen() helper
-     * and return numeric results.  They provide the foundation for
-     * std.stats.
+     * Each reads its data with stats::read_inputs: a list or vector, or a
+     * fact table and a column (by name or index) for each data argument,
+     * then the option 'missing 'error | 'skip (| 'pairwise).
      */
 
-    env.register_builtin("%stats-mean", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-mean");
+    /// (%stats-<name> data . options): one number from one series of at least `min_n` values.
+    auto def_one = [&env, rt](const char* name, const char* who, std::size_t min_n,
+                              double (*statistic)(const Eigen::Ref<const Eigen::VectorXd>&)) {
+        env.register_builtin(name, 1, true, [rt, who, min_n, statistic](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto xs = one_series(rt, args, 0, who);
+            if (!xs) return std::unexpected(xs.error());
+            if (static_cast<std::size_t>(xs->first.size()) < min_n)
+                return std::unexpected(stats::data_error(std::string(who) + ": need at least "
+                    + std::to_string(min_n) + " values"));
+            if (xs->first.size() == 0) return make_flonum(0.0);
+            return make_flonum(statistic(xs->first));
+        });
+    };
+    def_one("%stats-mean", "stats:mean", 0, [](const Eigen::Ref<const Eigen::VectorXd>& x) { return stats::mean(x); });
+    def_one("%stats-variance", "stats:variance", 2, [](const Eigen::Ref<const Eigen::VectorXd>& x) { return stats::variance(x); });
+    def_one("%stats-stddev", "stats:stddev", 2, [](const Eigen::Ref<const Eigen::VectorXd>& x) { return stats::stddev(x); });
+    def_one("%stats-sem", "stats:sem", 2, [](const Eigen::Ref<const Eigen::VectorXd>& x) { return stats::sem(x); });
+
+    /// (%stats-count data . options): how many values, after missing values are handled.
+    env.register_builtin("%stats-count", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto xs = one_series(rt, args, 0, "stats:count");
         if (!xs) return std::unexpected(xs.error());
-        if (xs->size() == 0) return make_flonum(0.0);
-        return make_flonum(stats::mean(*xs));
+        return make_fixnum(rt.heap(), static_cast<int64_t>(xs->first.size()));
     });
 
-    env.register_builtin("%stats-variance", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-variance");
+    env.register_builtin("%stats-percentile", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto xs = one_series(rt, args, 1, "stats:percentile");
         if (!xs) return std::unexpected(xs.error());
-        if (xs->size() < 2)
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-variance: need at least 2 elements"}});
-        return make_flonum(stats::variance(*xs));
+        auto p = number_param(xs->second[0], rt.heap(), "stats:percentile", "p");
+        if (!p) return std::unexpected(p.error());
+        return make_flonum(stats::percentile(std::move(xs->first), *p));
     });
 
-    env.register_builtin("%stats-stddev", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-stddev");
-        if (!xs) return std::unexpected(xs.error());
-        if (xs->size() < 2)
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-stddev: need at least 2 elements"}});
-        return make_flonum(stats::stddev(*xs));
-    });
-
-    env.register_builtin("%stats-sem", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-sem");
-        if (!xs) return std::unexpected(xs.error());
-        if (xs->size() < 2)
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-sem: need at least 2 elements"}});
-        return make_flonum(stats::sem(*xs));
-    });
-
-    env.register_builtin("%stats-percentile", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-percentile");
-        if (!xs) return std::unexpected(xs.error());
-        auto pv = classify_numeric(args[1], heap);
-        if (!pv.is_valid())
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-percentile: p must be a number"}});
-        return make_flonum(stats::percentile(std::move(*xs), pv.as_double()));
-    });
-
-    env.register_builtin("%stats-covariance", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-covariance");
-        if (!xs) return std::unexpected(xs.error());
-        auto ys = stats::to_eigen(heap, args[1], "%stats-covariance");
-        if (!ys) return std::unexpected(ys.error());
-        auto r = stats::covariance(*xs, *ys);
-        if (!r) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-covariance: sequences must be same length (>=2)"}});
-        return make_flonum(*r);
-    });
-
-    env.register_builtin("%stats-correlation", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-correlation");
-        if (!xs) return std::unexpected(xs.error());
-        auto ys = stats::to_eigen(heap, args[1], "%stats-correlation");
-        if (!ys) return std::unexpected(ys.error());
-        auto r = stats::correlation(*xs, *ys);
-        if (!r) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-correlation: sequences must be same length (>=2), non-constant"}});
-        return make_flonum(*r);
-    });
+    /// (%stats-covariance x y . options) and (%stats-correlation x y . options): aligned rows.
+    auto def_pair = [&env, rt](const char* name, const char* who, const char* need,
+                               std::optional<double> (*statistic)(const Eigen::Ref<const Eigen::VectorXd>&,
+                                                                  const Eigen::Ref<const Eigen::VectorXd>&)) {
+        env.register_builtin(name, 2, true, [rt, who, need, statistic](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto xy = aligned_pair(rt, args, who, /*allow_pairwise=*/true);
+            if (!xy) return std::unexpected(xy.error());
+            auto r = statistic((*xy)[0], (*xy)[1]);
+            if (!r) return std::unexpected(stats::data_error(std::string(who) + ": " + need));
+            return make_flonum(*r);
+        });
+    };
+    def_pair("%stats-covariance", "stats:covariance", "need at least 2 rows",
+             [](const Eigen::Ref<const Eigen::VectorXd>& x, const Eigen::Ref<const Eigen::VectorXd>& y) { return stats::covariance(x, y); });
+    def_pair("%stats-correlation", "stats:correlation", "need at least 2 rows, and neither series constant",
+             [](const Eigen::Ref<const Eigen::VectorXd>& x, const Eigen::Ref<const Eigen::VectorXd>& y) { return stats::correlation(x, y); });
 
     env.register_builtin("%stats-t-cdf", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
@@ -750,77 +797,206 @@ void PrimReg::register_stats() {
         return make_flonum(stats::normal_quantile(pv.as_double()));
     });
 
-    env.register_builtin("%stats-ci", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-ci");
+    env.register_builtin("%stats-ci", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto xs = one_series(rt, args, 1, "stats:ci");
         if (!xs) return std::unexpected(xs.error());
-        auto lv = classify_numeric(args[1], heap);
-        if (!lv.is_valid())
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-ci: confidence level must be a number"}});
-        auto ci = stats::ci_mean(*xs, lv.as_double());
-        if (!ci)
-            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-ci: need at least 2 elements and 0<level<1"}});
-        auto lo = make_flonum(ci->lower);
-        auto hi = make_flonum(ci->upper);
-        if (!lo || !hi) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-ci: encoding error"}});
-        return make_cons(heap, *lo, *hi);
+        auto level = number_param(xs->second[0], heap, "stats:ci", "the confidence level");
+        if (!level) return std::unexpected(level.error());
+        auto ci = stats::ci_mean(xs->first, *level);
+        if (!ci) return std::unexpected(stats::data_error("stats:ci: need at least 2 values and 0 < level < 1"));
+        return make_cons(heap, *make_flonum(ci->lower), *make_flonum(ci->upper));
     });
 
-    env.register_builtin("%stats-t-test-2", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-t-test-2");
+    /// (%stats-t-test-2 x y . options) -> (t-stat p-value df mean-diff); the samples are independent.
+    env.register_builtin("%stats-t-test-2", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto in = stats::read_inputs(heap, rt.intern_table(), args, two_slots, 0, "stats:t-test");
+        if (!in) return std::unexpected(in.error());
+        auto xs = stats::clean(in->one(0), in->missing, "stats:t-test");
         if (!xs) return std::unexpected(xs.error());
-        auto ys = stats::to_eigen(heap, args[1], "%stats-t-test-2");
+        auto ys = stats::clean(in->one(1), in->missing, "stats:t-test");
         if (!ys) return std::unexpected(ys.error());
         auto r = stats::t_test_2(*xs, *ys);
-        if (!r) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-t-test-2: each sequence must have >=2 elements"}});
-
-        /// Build result list: (t-stat p-value df mean-diff)
-        auto v_md = make_flonum(r->mean_diff); if (!v_md) return std::unexpected(v_md.error());
-        auto v_df = make_flonum(r->df);        if (!v_df) return std::unexpected(v_df.error());
-        auto v_pv = make_flonum(r->p_value);   if (!v_pv) return std::unexpected(v_pv.error());
-        auto v_ts = make_flonum(r->t_stat);    if (!v_ts) return std::unexpected(v_ts.error());
-
-        /// Each cell allocates while the tail built so far is held only in a local.
-        auto roots = heap.make_external_root_frame();
-        auto l4 = make_cons(heap, *v_md, Nil);   if (!l4) return std::unexpected(l4.error()); roots.push(*l4);
-        auto l3 = make_cons(heap, *v_df, *l4);   if (!l3) return std::unexpected(l3.error()); roots.push(*l3);
-        auto l2 = make_cons(heap, *v_pv, *l3);   if (!l2) return std::unexpected(l2.error()); roots.push(*l2);
-        auto l1 = make_cons(heap, *v_ts, *l2);   if (!l1) return std::unexpected(l1.error());
-        return *l1;
+        if (!r) return std::unexpected(stats::data_error("stats:t-test: each sample needs at least 2 values"));
+        return flonum_list(heap, {r->t_stat, r->p_value, r->df, r->mean_diff});
     });
 
-    env.register_builtin("%stats-ols", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto xs = stats::to_eigen(heap, args[0], "%stats-ols");
-        if (!xs) return std::unexpected(xs.error());
-        auto ys = stats::to_eigen(heap, args[1], "%stats-ols");
-        if (!ys) return std::unexpected(ys.error());
-        auto r = stats::ols(*xs, *ys);
-        if (!r) return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError, "%stats-ols: sequences must be same length (>=3)"}});
+    /// (%stats-ols x y . options) -> (slope intercept r2 se-slope se-intercept t-slope t-intercept p-slope p-intercept)
+    env.register_builtin("%stats-ols", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto xy = aligned_pair(rt, args, "stats:ols", /*allow_pairwise=*/false);
+        if (!xy) return std::unexpected(xy.error());
+        auto r = stats::ols((*xy)[0], (*xy)[1]);
+        if (!r) return std::unexpected(stats::data_error("stats:ols: need at least 3 rows"));
+        return flonum_list(rt.heap(), {r->slope, r->intercept, r->r_squared, r->se_slope, r->se_intercept,
+                                       r->t_slope, r->t_intercept, r->p_slope, r->p_intercept});
+    });
 
-        auto v9 = make_flonum(r->p_intercept); if (!v9) return std::unexpected(v9.error());
-        auto v8 = make_flonum(r->p_slope);     if (!v8) return std::unexpected(v8.error());
-        auto v7 = make_flonum(r->t_intercept); if (!v7) return std::unexpected(v7.error());
-        auto v6 = make_flonum(r->t_slope);     if (!v6) return std::unexpected(v6.error());
-        auto v5 = make_flonum(r->se_intercept);if (!v5) return std::unexpected(v5.error());
-        auto v4 = make_flonum(r->se_slope);    if (!v4) return std::unexpected(v4.error());
-        auto v3 = make_flonum(r->r_squared);   if (!v3) return std::unexpected(v3.error());
-        auto v2 = make_flonum(r->intercept);   if (!v2) return std::unexpected(v2.error());
-        auto v1 = make_flonum(r->slope);       if (!v1) return std::unexpected(v1.error());
+    /**
+     * (%stats-aggregate table keys specs . options)
+     *
+     * One row per distinct value of the key column(s), in the order they
+     * first appear: the keys, then one column per spec. A spec is (count),
+     * or (op column) with op count, sum, mean, variance, stddev, sem, min,
+     * max or median; its column is named op-column ("mean-pnl"), or count.
+     * A statistic a group has too few values for is #f.
+     */
+    env.register_builtin("%stats-aggregate", 3, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto& intern = rt.intern_table();
+        const std::string who = "stats:aggregate";
+        auto* ft = stats::as_fact_table(heap, args[0]);
+        if (!ft) return std::unexpected(stats::data_error(who + ": the first argument must be a fact table"));
+        auto missing = stats::read_missing(intern, args.subspan(3), who, false);
+        if (!missing) return std::unexpected(missing.error());
 
-        /// Each cell allocates while the tail built so far is held only in a local.
-        auto roots = heap.make_external_root_frame();
-        auto l9 = make_cons(heap, *v9, Nil);  if (!l9) return std::unexpected(l9.error()); roots.push(*l9);
-        auto l8 = make_cons(heap, *v8, *l9);  if (!l8) return std::unexpected(l8.error()); roots.push(*l8);
-        auto l7 = make_cons(heap, *v7, *l8);  if (!l7) return std::unexpected(l7.error()); roots.push(*l7);
-        auto l6 = make_cons(heap, *v6, *l7);  if (!l6) return std::unexpected(l6.error()); roots.push(*l6);
-        auto l5 = make_cons(heap, *v5, *l6);  if (!l5) return std::unexpected(l5.error()); roots.push(*l5);
-        auto l4 = make_cons(heap, *v4, *l5);  if (!l4) return std::unexpected(l4.error()); roots.push(*l4);
-        auto l3 = make_cons(heap, *v3, *l4);  if (!l3) return std::unexpected(l3.error()); roots.push(*l3);
-        auto l2 = make_cons(heap, *v2, *l3);  if (!l2) return std::unexpected(l2.error()); roots.push(*l2);
-        auto l1 = make_cons(heap, *v1, *l2);  if (!l1) return std::unexpected(l1.error());
-        return *l1;
+        /// Key columns: one column, or a list of them.
+        std::vector<std::size_t> keys;
+        auto key_specs = stats::list_elements(heap, args[1]);
+        if (!key_specs) key_specs = std::vector<LispVal>{args[1]};
+        if (key_specs->empty()) return std::unexpected(stats::data_error(who + ": give at least one key column"));
+        for (LispVal k : *key_specs) {
+            bool by_name = false;
+            auto col = stats::column_index(*ft, intern, k, who, by_name);
+            if (!col) return std::unexpected(col.error());
+            keys.push_back(*col);
+        }
+
+        struct Spec { std::string op; std::optional<stats::Series> values; };
+        static const std::array<std::string_view, 9> ops_known = {
+            "count", "sum", "mean", "variance", "stddev", "sem", "min", "max", "median"};
+        std::vector<Spec> specs;
+        std::vector<std::string> names;
+        for (std::size_t k : keys) names.push_back(ft->col_names[k]);
+        auto spec_list = stats::list_elements(heap, args[2]);
+        if (!spec_list || spec_list->empty())
+            return std::unexpected(stats::data_error(who + ": the specs are a list such as ((mean pnl) (count))"));
+        for (LispVal s : *spec_list) {
+            auto parts = stats::list_elements(heap, s);
+            std::string op;
+            if (parts && !parts->empty() && ops::is_boxed((*parts)[0]) && ops::tag((*parts)[0]) == Tag::Symbol)
+                if (auto name = intern.get_string(ops::payload((*parts)[0]))) op = *name;
+            const bool known = std::find(ops_known.begin(), ops_known.end(), op) != ops_known.end();
+            if (!known || parts->size() > 2 || (parts->size() == 1 && op != "count"))
+                return std::unexpected(stats::data_error(who + ": a spec is (count) or (op column), op one of "
+                    "count, sum, mean, variance, stddev, sem, min, max, median"));
+            Spec spec{op, std::nullopt};
+            if (parts->size() == 2) {
+                auto col = stats::column_series(*ft, intern, (*parts)[1], heap, who);
+                if (!col) return std::unexpected(col.error());
+                names.push_back(op + "-" + col->name);
+                spec.values = std::move(*col);
+            } else {
+                names.push_back(op);
+            }
+            specs.push_back(std::move(spec));
+        }
+        for (std::size_t i = 0; i < names.size(); ++i)
+            for (std::size_t j = i + 1; j < names.size(); ++j)
+                if (names[i] == names[j])
+                    return std::unexpected(stats::data_error(who + ": two result columns would be named " + names[i]));
+
+        /// Groups of live rows (counted in live order, as the series are), in first-seen order.
+        std::map<std::vector<LispVal>, std::size_t> group_of;
+        std::vector<std::vector<LispVal>> group_keys;
+        std::vector<std::vector<std::size_t>> group_rows;
+        std::size_t live = 0;
+        for (std::size_t r = 0; r < ft->row_count; ++r) {
+            if (!ft->live_mask[r]) continue;
+            std::vector<LispVal> key;
+            for (std::size_t k : keys) key.push_back(ft->columns[k][r]);
+            auto [it, inserted] = group_of.emplace(key, group_keys.size());
+            if (inserted) {
+                group_keys.push_back(std::move(key));
+                group_rows.emplace_back();
+            }
+            group_rows[it->second].push_back(live++);
+        }
+
+        auto out = make_fact_table(heap, names);
+        if (!out) return std::unexpected(out.error());
+        auto* table = heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(*out));
+        for (std::size_t g = 0; g < group_keys.size(); ++g) {
+            std::vector<LispVal> row = group_keys[g];
+            for (const auto& spec : specs) {
+                if (!spec.values) {
+                    row.push_back(*make_fixnum(heap, static_cast<int64_t>(group_rows[g].size())));
+                    continue;
+                }
+                std::vector<double> xs;
+                for (std::size_t r : group_rows[g]) {
+                    if (spec.values->present[r]) xs.push_back(spec.values->values[r]);
+                    else if (*missing == stats::Missing::Error)
+                        return std::unexpected(stats::missing_error(who, *spec.values, r));
+                }
+                if (spec.op == "count") {
+                    row.push_back(*make_fixnum(heap, static_cast<int64_t>(xs.size())));
+                    continue;
+                }
+                const auto v = group_statistic(spec.op, xs);
+                row.push_back(v ? *make_flonum(*v) : False);
+            }
+            table->add_row(row);
+        }
+        return *out;
+    });
+
+    /**
+     * (%stats-with-columns table columns)
+     *
+     * A new table: the live rows of `table` with the columns of the alist
+     * ((name . values) ...) added, each a list or vector of one value per row.
+     */
+    env.register_builtin("%stats-with-columns", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto& intern = rt.intern_table();
+        const std::string who = "stats:with-columns";
+        auto* ft = stats::as_fact_table(heap, args[0]);
+        if (!ft) return std::unexpected(stats::data_error(who + ": the first argument must be a fact table"));
+        auto entries = stats::list_elements(heap, args[1]);
+        if (!entries) return std::unexpected(stats::data_error(who + ": the columns are an alist ((name . values) ...)"));
+
+        std::vector<std::string> names = ft->col_names;
+        std::vector<std::vector<LispVal>> added;
+        for (LispVal e : *entries) {
+            auto* pair = ops::is_boxed(e) && ops::tag(e) == Tag::HeapObject
+                ? heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(e)) : nullptr;
+            std::optional<std::string_view> name;
+            if (pair && ops::is_boxed(pair->car) && (ops::tag(pair->car) == Tag::Symbol || ops::tag(pair->car) == Tag::String))
+                if (auto s = intern.get_string(ops::payload(pair->car))) name = *s;
+            if (!name) return std::unexpected(stats::data_error(who + ": each column is (name . values), the name a symbol or string"));
+            if (std::find(names.begin(), names.end(), *name) != names.end())
+                return std::unexpected(stats::data_error(who + ": the table already has a column " + std::string(*name)));
+            std::vector<LispVal> values;
+            if (auto* vec = ops::is_boxed(pair->cdr) && ops::tag(pair->cdr) == Tag::HeapObject
+                    ? heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(pair->cdr)) : nullptr) {
+                values = vec->elements;
+            } else if (auto list = stats::list_elements(heap, pair->cdr)) {
+                values = std::move(*list);
+            } else {
+                return std::unexpected(stats::data_error(who + ": the values of " + std::string(*name) + " are a list or vector"));
+            }
+            if (values.size() != ft->live_count)
+                return std::unexpected(stats::data_error(who + ": " + std::string(*name) + " has "
+                    + std::to_string(values.size()) + " values; the table has " + std::to_string(ft->live_count) + " rows"));
+            names.emplace_back(*name);
+            added.push_back(std::move(values));
+        }
+
+        auto out = make_fact_table(heap, names);
+        if (!out) return std::unexpected(out.error());
+        auto* table = heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(*out));
+        std::size_t live = 0;
+        for (std::size_t r = 0; r < ft->row_count; ++r) {
+            if (!ft->live_mask[r]) continue;
+            std::vector<LispVal> row;
+            row.reserve(names.size());
+            for (const auto& column : ft->columns) row.push_back(column[r]);
+            for (const auto& column : added) row.push_back(column[live]);
+            table->add_row(row);
+            ++live;
+        }
+        return *out;
     });
 }
 

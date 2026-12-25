@@ -5,9 +5,18 @@
 ;;; covariance/correlation matrices, column-wise operations, and a summary
 ;;; helper.
 ;;;
-;;; All functions accept any numeric sequence: lists, vectors (#(...)),
-;;; or fact-table columns.  The multivariate functions also accept a
-;;; fact-table with column indices for direct columnar access.
+;;; Data arguments: every function that takes data takes either lists or
+;;; vectors of numbers, or a fact table followed by a column for each data
+;;; argument, by name (symbol or string) or index:
+;;;
+;;;   (stats:mean xs)                  (stats:mean ft 'price)
+;;;   (stats:covariance xs ys)         (stats:covariance ft 'price 'volume)
+;;;   (stats:cov-matrix (list xs ys))  (stats:cov-matrix ft '(price volume))
+;;;
+;;; Then the option 'missing: 'error (the default), 'skip, or 'pairwise for
+;;; covariances and correlations. A value is missing when it is #f, NaN or
+;;; not a number. Results over several columns are keyed by column name when
+;;; the columns are given by name.
 ;;;
 ;;; Underlying primitives (%stats-*) are provided by core runtime primitives
 ;;; and package-managed native sidecars.
@@ -19,6 +28,7 @@
     stats:variance
     stats:stddev
     stats:sem
+    stats:count
     stats:percentile
     stats:median
     stats:covariance
@@ -63,30 +73,51 @@
     stats:ols-multi-residual-se
     ;; Learner-spec constructors used by causal CATE modules.
     stats:make-ols-regressor
-    stats:make-logistic)
+    stats:make-logistic
+    ;; Fact tables
+    stats:aggregate
+    stats:with-columns)
   (begin
 
     ;;  Descriptive statistics 
 
-    ;;@doc (stats:mean)
+    ;;@doc (stats:mean data . options)
     ;;@category Stats
     ;;@module std.stats
-    ;; Statistical functions for the Eta language Uses `stats:mean`.
+    ;; The mean of a list or vector, or of a table's column:
+    ;; `(stats:mean xs)`, `(stats:mean ft 'price)`. With
+    ;; `'missing 'skip`, missing values (#f, NaN, non-numbers) are left out.
     ;;@example
-    ;; (stats:mean y-vector)
+    ;; (stats:mean '(1.0 #f 3.0) 'missing 'skip)  ; => 2.0
     (define stats:mean %stats-mean)
     (define stats:variance %stats-variance)
     (define stats:stddev %stats-stddev)
     (define stats:sem %stats-sem)
-
-    (define stats:percentile %stats-percentile)
-    ;;@doc (stats:median xs)
+    ;;@doc (stats:count data . options)
     ;;@category Stats
     ;;@module std.stats
-    ;; Compute `stats:median`.
+    ;; How many values the other functions would use: with `'missing 'skip`,
+    ;; the present ones.
     ;;@example
-    ;; (stats:median '())
-    (defun stats:median (xs) (%stats-percentile xs 0.5))
+    ;; (stats:count ft 'pnl 'missing 'skip)
+    (define stats:count %stats-count)
+
+    (define stats:percentile %stats-percentile)
+
+    ;; The arguments of a one-series function with the parameter p put after
+    ;; the data: (xs p . options), or (table column p . options).
+    (defun %stats:with-param (args p)
+      (if (%fact-table? (car args))
+        (cons (car args) (cons (car (cdr args)) (cons p (cdr (cdr args)))))
+        (cons (car args) (cons p (cdr args)))))
+
+    ;;@doc (stats:median data . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The median: `(stats:percentile data 0.5)`.
+    ;;@example
+    ;; (stats:median '(3.0 1.0 2.0))  ; => 2.0
+    (defun stats:median (data . rest) (apply %stats-percentile (%stats:with-param (cons data rest) 0.5)))
 
     (define stats:covariance %stats-covariance)
     (define stats:correlation %stats-correlation)
@@ -196,7 +227,7 @@
     ;; Compute `stats:ols`.
     ;;@example
     ;; (stats:ols '() '())
-    (defun stats:ols (xs ys) (%ols-result-from-list (%stats-ols xs ys)))
+    (defun stats:ols (xs ys . rest) (%ols-result-from-list (apply %stats-ols xs ys rest)))
     ;;@doc (stats:ols-slope r)
     ;;@category Stats
     ;;@module std.stats
@@ -264,83 +295,83 @@
     ;;  Multivariate / column-wise operations 
     ;; All accept either:
     ;;   (fn (list seq1 seq2 ...))           list of numeric sequences
-    ;;   (fn fact-table '(col1 col2 ...))    fact-table + column indices
+    ;;   (fn fact-table '(col1 col2 ...))    fact-table + columns, by name or index
 
-    ;;@doc (stats:ranks xs)
+    ;;@doc (stats:ranks data . options)
     ;;@category Stats
     ;;@module std.stats
-    ;; The ranks of a list or vector of numbers, from 0 for the smallest, as a
-    ;; vector. Equal values share the mean of their ranks.
+    ;; The ranks of the values, from 0 for the smallest, as a vector. Equal
+    ;; values share the mean of their ranks.
     ;;@example
     ;; (stats:ranks (vector 10.0 30.0 10.0))
-    (defun stats:ranks (xs) (%linalg-ranks xs))
+    (define stats:ranks %linalg-ranks)
 
-    ;;@doc (stats:spearman xs ys)
+    ;;@doc (stats:spearman xs ys . options)
     ;;@category Stats
     ;;@module std.stats
     ;; Spearman's rank correlation, ties sharing their mean rank; 0 when either
     ;; side does not vary.
     ;;@example
     ;; (stats:spearman (vector 1.0 2.0 3.0) (vector 1.0 4.0 9.0))
-    (defun stats:spearman (xs ys) (%linalg-spearman xs ys))
+    (define stats:spearman %linalg-spearman)
 
-    ;;@doc (stats:mean-vec data . rest)
+    ;;@doc (stats:mean-vec data . options)
     ;;@category Stats
     ;;@module std.stats
-    ;; Compute `stats:mean-vec`.
+    ;; The mean of each series: `data` is a list of sequences, or a table and
+    ;; a list of columns. Keyed by name when the columns are named.
     ;;@example
-    ;; (stats:mean-vec 'x '())
-    (defun stats:mean-vec (data . rest)
-      (if (null? rest) (%stats-mean-vec data) (%stats-mean-vec data (car rest))))
+    ;; (stats:mean-vec prices '(open close))  ; => ((open . 101.2) (close . 101.9))
+    (define stats:mean-vec %stats-mean-vec)
 
-    ;;@doc (stats:var-vec data . rest)
+    ;;@doc (stats:var-vec data . options)
     ;;@category Stats
     ;;@module std.stats
-    ;; Compute `stats:var-vec`.
+    ;; The sample variance of each series, as `stats:mean-vec`.
     ;;@example
-    ;; (stats:var-vec 'x '())
-    (defun stats:var-vec (data . rest)
-      (if (null? rest) (%stats-var-vec data) (%stats-var-vec data (car rest))))
+    ;; (stats:var-vec (list (list 1.0 2.0 3.0) (list 2.0 4.0 6.0)))  ; => (1.0 4.0)
+    (define stats:var-vec %stats-var-vec)
 
-    ;;@doc (stats:cov-matrix data . rest)
+    ;;@doc (stats:cov-matrix data . options)
     ;;@category Stats
     ;;@module std.stats
-    ;; Compute `stats:cov-matrix`.
+    ;; The sample covariance matrix of the series, as a list of rows; with
+    ;; named columns, an alist of rows keyed by name, each an alist. Rows a
+    ;; series is missing are an error, left out with 'missing 'skip, or left
+    ;; out pair by pair with 'missing 'pairwise.
     ;;@example
-    ;; (stats:cov-matrix 'x '())
-    (defun stats:cov-matrix (data . rest)
-      (if (null? rest) (%stats-cov-matrix data) (%stats-cov-matrix data (car rest))))
+    ;; (stats:cov-matrix returns '(spx ndx) 'missing 'pairwise)
+    (define stats:cov-matrix %stats-cov-matrix)
 
-    ;;@doc (stats:cor-matrix data . rest)
+    ;;@doc (stats:cor-matrix data . options)
     ;;@category Stats
     ;;@module std.stats
-    ;; Compute `stats:cor-matrix`.
+    ;; The Pearson correlation matrix, as `stats:cov-matrix`.
     ;;@example
-    ;; (stats:cor-matrix 'x '())
-    (defun stats:cor-matrix (data . rest)
-      (if (null? rest) (%stats-cor-matrix data) (%stats-cor-matrix data (car rest))))
+    ;; (cdr (assq 'ndx (cdr (assq 'spx (stats:cor-matrix returns '(spx ndx))))))
+    (define stats:cor-matrix %stats-cor-matrix)
 
-    ;;@doc (stats:quantile-vec a b . rest)
+    ;;@doc (stats:quantile-vec data p . options)
     ;;@category Stats
     ;;@module std.stats
+    ;; The p-quantile of each series, as `stats:mean-vec`.
     ;;@example
-    ;; (stats:quantile-vec 1 1 '())
-    ;; Column-wise quantiles:
-    ;;   (stats:quantile-vec (list seq1 seq2) p)
-    ;;   (stats:quantile-vec fact-table '(col1 col2) p)
-    (defun stats:quantile-vec (a b . rest)
-      (if (null? rest) (%stats-quantile-vec a b) (%stats-quantile-vec a b (car rest))))
+    ;; (stats:quantile-vec (list (list 1.0 2.0 3.0)) 0.5)  ; => (2.0)
+    (define stats:quantile-vec %stats-quantile-vec)
 
-    ;;@doc (stats:ols-multi a b . rest)
+    ;;@doc (stats:ols-multi y xs . options)
     ;;@category Stats
     ;;@module std.stats
+    ;; Least squares of y on the predictors xs, with an intercept: a sequence
+    ;; and a list of sequences, or a table, a column and a list of columns.
+    ;; Returns an alist with coefficients, std-errors, t-stats and p-values
+    ;; (the intercept first), r-squared, adj-r-squared and residual-se. With
+    ;; named predictors the first four are alists keyed intercept and the
+    ;; predictor names.
     ;;@example
-    ;; (stats:ols-multi 1 1 '())
-    ;; Multivariate OLS:
-    ;;   (stats:ols-multi y-seq (list x1 x2))
-    ;;   (stats:ols-multi fact-table y-col '(x1-col x2-col))
-    (defun stats:ols-multi (a b . rest)
-      (if (null? rest) (%stats-ols-multi a b) (%stats-ols-multi a b (car rest))))
+    ;; (stats:ols-multi-coefficients (stats:ols-multi factors 'ret '(mkt smb hml)))
+    ;; ; => ((intercept . 0.001) (mkt . 0.98) (smb . 0.12) (hml . -0.05))
+    (define stats:ols-multi %stats-ols-multi)
 
     ;;@doc (%stats:assoc-value alist sym-key str-key)
     ;;@category Stats
@@ -605,13 +636,38 @@
     ;;@example
     ;; (stats:summary '())
     ;; Returns an alist with key statistics for a numeric list.
-    (defun stats:summary (xs)
-      (list
-        (list 'n (length xs))
-        (list 'mean (stats:mean xs))
-        (list 'stddev (stats:stddev xs))
-        (list 'sem (stats:sem xs))
-        (list 'median (stats:median xs))
-        (list 'min (stats:percentile xs 0.0))
-        (list 'max (stats:percentile xs 1.0))
-        (list 'ci-95 (stats:ci xs 0.95))))))
+    (defun stats:summary (data . rest)
+      (let ((args (cons data rest)))
+        (list
+          (list 'n (apply stats:count args))
+          (list 'mean (apply stats:mean args))
+          (list 'stddev (apply stats:stddev args))
+          (list 'sem (apply stats:sem args))
+          (list 'median (apply stats:median args))
+          (list 'min (apply stats:percentile (%stats:with-param args 0.0)))
+          (list 'max (apply stats:percentile (%stats:with-param args 1.0)))
+          (list 'ci-95 (apply stats:ci (%stats:with-param args 0.95))))))
+
+    ;;@doc (stats:aggregate table keys specs . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; Grouped statistics: a fact table with one row per distinct value of
+    ;; the key column (or list of key columns), in the order the values first
+    ;; appear. Its columns are the keys, then one per spec: `(count)` for the
+    ;; rows in the group, or `(op column)` with op `count`, `sum`, `mean`,
+    ;; `variance`, `stddev`, `sem`, `min`, `max` or `median`, named
+    ;; op-column (`mean-pnl`). A statistic a group has too few values for is
+    ;; #f. Takes the option `'missing 'skip`.
+    ;;@example
+    ;; (stats:aggregate trades 'desk '((mean pnl) (stddev pnl) (count)))
+    (define stats:aggregate %stats-aggregate)
+
+    ;;@doc (stats:with-columns table columns)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; A new fact table: the live rows of `table` with the columns of the
+    ;; alist `columns`, ((name . values) ...), added. Each values is a list or
+    ;; vector with one value per row, such as the result of `stats:ranks`.
+    ;;@example
+    ;; (stats:with-columns trades (list (cons 'pnl-rank (stats:ranks trades 'pnl))))
+    (define stats:with-columns %stats-with-columns)))

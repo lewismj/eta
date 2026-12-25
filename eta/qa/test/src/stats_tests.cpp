@@ -1,5 +1,8 @@
 #include <boost/test/unit_test.hpp>
 
+#include <cmath>
+#include <limits>
+
 #include <eta/runtime/memory/heap.h>
 #include <eta/runtime/memory/intern_table.h>
 #include <eta/runtime/factory.h>
@@ -624,7 +627,205 @@ BOOST_AUTO_TEST_CASE(to_eigen_rejects_non_numeric) {
     BOOST_TEST(!result.has_value());
 }
 
+
+/// Fact tables as data (numerics_torch_plan step 5)
+
+namespace {
+    struct StatsEnv {
+        Heap heap{1ull << 22};
+        InternTable intern;
+        BuiltinEnvironment env;
+        StatsEnv() {
+            register_core_primitives(env, heap, intern, nullptr);
+            register_stats_primitives(env, heap, intern, nullptr);
+        }
+        std::expected<LispVal, RuntimeError> call(const std::string& name, std::vector<LispVal> args) {
+            auto idx = env.lookup(name);
+            BOOST_REQUIRE_MESSAGE(idx.has_value(), name);
+            return env.specs()[*idx].func(args);
+        }
+        LispVal sym(const std::string& s) { return expect_ok(make_symbol(intern, s)); }
+        LispVal num(double d) { return expect_ok(ops::encode(d)); }
+        /// A column index: a fixnum.
+        LispVal idx(int64_t i) { return expect_ok(ops::encode(i)); }
+        LispVal list(const std::vector<LispVal>& xs) {
+            LispVal out = Nil;
+            for (auto it = xs.rbegin(); it != xs.rend(); ++it) out = expect_ok(make_cons(heap, *it, out));
+            return out;
+        }
+        /// A table with the given column names and rows.
+        LispVal table(const std::vector<std::string>& names, const std::vector<std::vector<LispVal>>& rows) {
+            auto t = expect_ok(make_fact_table(heap, names));
+            auto* ft = heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(t));
+            BOOST_REQUIRE(ft);
+            for (const auto& r : rows) BOOST_REQUIRE(ft->add_row(r));
+            return t;
+        }
+        double number(LispVal v) {
+            auto n = classify_numeric(v, heap);
+            BOOST_REQUIRE(n.is_valid());
+            return n.as_double();
+        }
+        /// The value under `key` in an alist.
+        LispVal lookup(LispVal alist, const std::string& key) {
+            const LispVal k = sym(key);
+            for (LispVal cur = alist; cur != Nil;) {
+                auto* cell = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(cur));
+                BOOST_REQUIRE(cell);
+                auto* pair = heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(cell->car));
+                BOOST_REQUIRE(pair);
+                if (pair->car == k) return pair->cdr;
+                cur = cell->cdr;
+            }
+            BOOST_FAIL("no key " + key);
+            return Nil;
+        }
+        std::string message(const std::expected<LispVal, RuntimeError>& r) {
+            BOOST_REQUIRE(!r.has_value());
+            const auto* e = std::get_if<VMError>(&r.error());
+            BOOST_REQUIRE(e);
+            return e->message;
+        }
+    };
+}
+
+BOOST_AUTO_TEST_CASE(columns_by_name_string_and_index_agree) {
+    StatsEnv e;
+    auto t = e.table({"x", "y"}, {{e.num(1), e.num(10)}, {e.num(2), e.num(20)}, {e.num(6), e.num(30)}});
+    const double by_list = e.number(expect_ok(e.call("%stats-mean", {e.list({e.num(1), e.num(2), e.num(6)})})));
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-mean", {t, e.sym("x")}))) == by_list);
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-mean", {t, expect_ok(make_string(e.heap, e.intern, "x"))}))) == by_list);
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-mean", {t, e.idx(0)}))) == by_list);
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-covariance", {t, e.sym("x"), e.sym("y")})))
+               == e.number(expect_ok(e.call("%stats-covariance", {t, e.idx(0), e.idx(1)}))));
+    auto msg = e.message(e.call("%stats-mean", {t, e.sym("price")}));
+    BOOST_TEST(msg.find("no column price; the table's columns are x, y") != std::string::npos, msg);
+    BOOST_TEST(e.message(e.call("%stats-mean", {t, e.idx(5)})).find("out of range") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(deleted_rows_are_not_read) {
+    StatsEnv e;
+    auto t = e.table({"x"}, {{e.num(1)}, {e.num(100)}, {e.num(3)}});
+    e.heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(t))->delete_row(1);
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-mean", {t, e.sym("x")}))) == 2.0);
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-count", {t, e.sym("x")}))) == 2.0);
+}
+
+BOOST_AUTO_TEST_CASE(missing_values_error_skip_and_pairwise) {
+    StatsEnv e;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    auto xs = e.list({e.num(1), False, e.num(3), e.num(nan), e.sym("n/a")});
+    auto msg = e.message(e.call("%stats-mean", {xs}));
+    BOOST_TEST(msg.find("missing value") != std::string::npos, msg);
+    BOOST_TEST(msg.find("'missing 'skip") != std::string::npos, msg);
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-mean", {xs, e.sym("missing"), e.sym("skip")}))) == 2.0);
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-count", {xs, e.sym("missing"), e.sym("skip")}))) == 2.0);
+    BOOST_TEST(!e.call("%stats-mean", {xs, e.sym("missing"), e.sym("pairwise")}).has_value());
+    BOOST_TEST(!e.call("%stats-mean", {xs, e.sym("missing")}).has_value());
+    BOOST_TEST(!e.call("%stats-mean", {xs, e.sym("skip")}).has_value());
+
+    /// Aligned series: skipping drops the whole row.
+    auto a = e.list({e.num(1), e.num(2), e.num(3), e.num(4)});
+    auto b = e.list({e.num(2), False, e.num(6), e.num(8)});
+    auto c = e.list({e.num(2), e.num(6), e.num(8)});
+    auto a3 = e.list({e.num(1), e.num(3), e.num(4)});
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-covariance", {a, b, e.sym("missing"), e.sym("skip")})))
+               == e.number(expect_ok(e.call("%stats-covariance", {a3, c}))));
+    BOOST_TEST(e.number(expect_ok(e.call("%stats-correlation", {a, b, e.sym("missing"), e.sym("pairwise")})))
+               == e.number(expect_ok(e.call("%stats-correlation", {a3, c}))));
+}
+
+BOOST_AUTO_TEST_CASE(pairwise_covariance_matrix_uses_each_pairs_rows) {
+    StatsEnv e;
+    auto x = e.list({e.num(1), e.num(2), e.num(3), e.num(4)});
+    auto y = e.list({e.num(2), False, e.num(7), e.num(8)});
+    auto z = e.list({e.num(1), e.num(5), False, e.num(2)});
+    auto m = nested_list_to_matrix(e.heap, expect_ok(e.call("%stats-cov-matrix",
+        {e.list({x, y, z}), e.sym("missing"), e.sym("pairwise")})));
+    auto cov = [&](LispVal p, LispVal q) {
+        return e.number(expect_ok(e.call("%stats-covariance", {p, q, e.sym("missing"), e.sym("skip")})));
+    };
+    BOOST_TEST(std::abs(m[0][1] - cov(x, y)) < 1e-12);
+    BOOST_TEST(std::abs(m[0][2] - cov(x, z)) < 1e-12);
+    BOOST_TEST(std::abs(m[1][2] - cov(y, z)) < 1e-12);
+    BOOST_TEST(std::abs(m[1][1] - e.number(expect_ok(e.call("%stats-variance", {y, e.sym("missing"), e.sym("skip")})))) < 1e-12);
+    /// Listwise ('skip) keeps only the rows every series has: rows 0 and 3.
+    auto l = nested_list_to_matrix(e.heap, expect_ok(e.call("%stats-cov-matrix",
+        {e.list({x, y, z}), e.sym("missing"), e.sym("skip")})));
+    BOOST_TEST(std::abs(l[0][0] - 4.5) < 1e-12);
+    BOOST_TEST(!e.call("%stats-cov-matrix", {e.list({x, y, z})}).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(results_are_keyed_when_columns_are_named) {
+    StatsEnv e;
+    auto t = e.table({"y", "a", "b"}, {
+        {e.num(3.1), e.num(1), e.num(0)}, {e.num(4.9), e.num(2), e.num(1)}, {e.num(7.2), e.num(3), e.num(0)},
+        {e.num(8.8), e.num(4), e.num(1)}, {e.num(11.1), e.num(5), e.num(0)}, {e.num(12.9), e.num(6), e.num(1)}});
+    auto means = expect_ok(e.call("%stats-mean-vec", {t, e.list({e.sym("a"), e.sym("b")})}));
+    BOOST_TEST(e.number(e.lookup(means, "a")) == 3.5);
+    BOOST_TEST(e.number(e.lookup(means, "b")) == 0.5);
+    /// By index: a plain list, as before.
+    BOOST_TEST(list_to_vec(e.heap, expect_ok(e.call("%stats-mean-vec", {t, e.list({e.idx(1), e.idx(2)})})))
+               == std::vector<double>({3.5, 0.5}));
+
+    auto cor = expect_ok(e.call("%stats-cor-matrix", {t, e.list({e.sym("a"), e.sym("y")})}));
+    BOOST_TEST(e.number(e.lookup(e.lookup(cor, "a"), "a")) == 1.0);
+    BOOST_TEST(e.number(e.lookup(e.lookup(cor, "y"), "a")) > 0.99);
+
+    auto fit = expect_ok(e.call("%stats-ols-multi", {t, e.sym("y"), e.list({e.sym("a"), e.sym("b")})}));
+    auto coefs = e.lookup(fit, "coefficients");
+    auto by_index = list_to_vec(e.heap, e.lookup(expect_ok(e.call("%stats-ols-multi",
+        {t, e.idx(0), e.list({e.idx(1), e.idx(2)})})), "coefficients"));
+    BOOST_TEST(std::abs(e.number(e.lookup(coefs, "intercept")) - by_index[0]) < 1e-12);
+    BOOST_TEST(std::abs(e.number(e.lookup(coefs, "a")) - by_index[1]) < 1e-12);
+    BOOST_TEST(std::abs(e.number(e.lookup(e.lookup(fit, "p-values"), "b")) - list_to_vec(e.heap, e.lookup(
+        expect_ok(e.call("%stats-ols-multi", {t, e.idx(0), e.list({e.idx(1), e.idx(2)})})), "p-values"))[2]) < 1e-12);
+}
+
+BOOST_AUTO_TEST_CASE(aggregate_groups_in_first_seen_order) {
+    StatsEnv e;
+    auto t = e.table({"desk", "book", "pnl"}, {
+        {e.sym("rates"), e.num(1), e.num(1)}, {e.sym("fx"), e.num(1), e.num(2)}, {e.sym("rates"), e.num(2), e.num(3)},
+        {e.sym("fx"), e.num(1), e.num(6)}, {e.sym("credit"), e.num(1), e.num(5)}});
+    auto specs = e.list({e.list({e.sym("mean"), e.sym("pnl")}), e.list({e.sym("stddev"), e.sym("pnl")}), e.list({e.sym("count")})});
+    auto out = expect_ok(e.call("%stats-aggregate", {t, e.sym("desk"), specs}));
+    auto* g = e.heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(out));
+    BOOST_REQUIRE(g);
+    BOOST_TEST(g->col_names == std::vector<std::string>({"desk", "mean-pnl", "stddev-pnl", "count"}));
+    BOOST_REQUIRE_EQUAL(g->row_count, 3u);
+    BOOST_TEST(g->columns[0][0] == e.sym("rates"));
+    BOOST_TEST(g->columns[0][2] == e.sym("credit"));
+    BOOST_TEST(e.number(g->columns[1][0]) == 2.0);
+    BOOST_TEST(e.number(g->columns[1][1]) == 4.0);
+    BOOST_TEST(std::abs(e.number(g->columns[2][1]) - std::sqrt(8.0)) < 1e-12);
+    BOOST_TEST(g->columns[2][2] == False);   ///< one value: no standard deviation
+    BOOST_TEST(e.number(g->columns[3][0]) == 2.0);
+
+    /// Two keys.
+    auto two = expect_ok(e.call("%stats-aggregate", {t, e.list({e.sym("desk"), e.sym("book")}), e.list({e.list({e.sym("sum"), e.sym("pnl")})})}));
+    auto* g2 = e.heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(two));
+    BOOST_REQUIRE(g2);
+    BOOST_TEST(g2->row_count == 4u);
+    BOOST_TEST(!e.call("%stats-aggregate", {t, e.sym("desk"), e.list({e.list({e.sym("mode"), e.sym("pnl")})})}).has_value());
+    BOOST_TEST(!e.call("%stats-aggregate", {t, e.sym("desk"), e.list({e.list({e.sym("mean"), e.sym("pnl")}), e.list({e.sym("mean"), e.sym("pnl")})})}).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(with_columns_adds_columns_to_the_live_rows) {
+    StatsEnv e;
+    auto t = e.table({"x"}, {{e.num(1)}, {e.num(2)}, {e.num(3)}});
+    e.heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(t))->delete_row(0);
+    auto rank = expect_ok(make_vector(e.heap, {e.num(0), e.num(1)}));
+    auto out = expect_ok(e.call("%stats-with-columns", {t, e.list({expect_ok(make_cons(e.heap, e.sym("rank"), rank))})}));
+    auto* w = e.heap.try_get_as<ObjectKind::FactTable, types::FactTable>(ops::payload(out));
+    BOOST_REQUIRE(w);
+    BOOST_TEST(w->col_names == std::vector<std::string>({"x", "rank"}));
+    BOOST_REQUIRE_EQUAL(w->row_count, 2u);
+    BOOST_TEST(e.number(w->columns[0][0]) == 2.0);
+    BOOST_TEST(e.number(w->columns[1][1]) == 1.0);
+    auto short_col = e.list({expect_ok(make_cons(e.heap, e.sym("r"), e.list({e.num(0)})))});
+    BOOST_TEST(e.message(e.call("%stats-with-columns", {t, short_col})).find("has 1 values; the table has 2 rows") != std::string::npos);
+    auto clash = e.list({expect_ok(make_cons(e.heap, e.sym("x"), rank))});
+    BOOST_TEST(!e.call("%stats-with-columns", {t, clash}).has_value());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
-
-
-

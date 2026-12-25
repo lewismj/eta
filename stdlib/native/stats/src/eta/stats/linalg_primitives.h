@@ -571,22 +571,28 @@ inline void register_linalg_primitives(BuiltinEnvironment& env,
         return vector_value(heap, *v);
     });
 
-    env.register_builtin("%linalg-ranks", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    /// (%linalg-ranks data . options): std.stats data arguments (stats_extract.h).
+    env.register_builtin("%linalg-ranks", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         auto& heap = rt.heap();
-        auto v = stats::to_eigen(heap, args[0], "stats:ranks");
+        static constexpr stats::Slot one[] = {stats::Slot::One};
+        auto in = stats::read_inputs(heap, rt.intern_table(), args, one, 0, "stats:ranks");
+        if (!in) return std::unexpected(in.error());
+        auto v = stats::clean(in->one(0), in->missing, "stats:ranks");
         if (!v) return std::unexpected(v.error());
-        if (v->hasNaN()) return std::unexpected(linalg_error("stats:ranks: a value is not a number (NaN)"));
         return vector_value(heap, mid_ranks(*v));
     });
 
-    env.register_builtin("%linalg-spearman", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        auto v = vector_pair(rt.heap(), args[0], args[1], "stats:spearman");
+    /// (%linalg-spearman x y . options): rows aligned; skipping leaves out a row missing in either.
+    env.register_builtin("%linalg-spearman", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        static constexpr stats::Slot two[] = {stats::Slot::One, stats::Slot::One};
+        auto in = stats::read_inputs(rt.heap(), rt.intern_table(), args, two, 0, "stats:spearman");
+        if (!in) return std::unexpected(in.error());
+        const stats::Series* both[] = {&in->one(0), &in->one(1)};
+        auto v = stats::clean_rows(std::span<const stats::Series* const>(both), in->missing, "stats:spearman");
         if (!v) return std::unexpected(v.error());
-        if (v->first.hasNaN() || v->second.hasNaN())
-            return std::unexpected(linalg_error("stats:spearman: a value is not a number (NaN)"));
-        if (v->first.size() == 0) return number_value(0.0);
-        Eigen::VectorXd a = mid_ranks(v->first);
-        Eigen::VectorXd b = mid_ranks(v->second);
+        if ((*v)[0].size() == 0) return number_value(0.0);
+        Eigen::VectorXd a = mid_ranks((*v)[0]);
+        Eigen::VectorXd b = mid_ranks((*v)[1]);
         a.array() -= a.mean();
         b.array() -= b.mean();
         const double d = std::sqrt(a.squaredNorm() * b.squaredNorm());

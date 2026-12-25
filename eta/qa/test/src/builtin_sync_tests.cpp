@@ -793,11 +793,12 @@ BOOST_AUTO_TEST_CASE(core_stats_windows_match_seeded_slots) {
         "term-variant-hash"
     }};
 
-    constexpr std::array<std::string_view, 13> stats_window = {{
+    constexpr std::array<std::string_view, 16> stats_window = {{
         "%stats-mean",
         "%stats-variance",
         "%stats-stddev",
         "%stats-sem",
+        "%stats-count",
         "%stats-percentile",
         "%stats-covariance",
         "%stats-correlation",
@@ -806,7 +807,9 @@ BOOST_AUTO_TEST_CASE(core_stats_windows_match_seeded_slots) {
         "%stats-normal-quantile",
         "%stats-ci",
         "%stats-t-test-2",
-        "%stats-ols"
+        "%stats-ols",
+        "%stats-aggregate",
+        "%stats-with-columns"
     }};
 
     constexpr std::array<std::string_view, 17> random_window = {{
