@@ -108,6 +108,7 @@ target_include_directories(eta_test_native_sidecar PRIVATE
 )
 eta_link_sidecar_core(eta_test_native_sidecar)
 eta_link_sidecar_builtin_runtime(eta_test_native_sidecar)
+eta_link_libtorch(eta_test_native_sidecar)
 target_compile_definitions(eta_test_native_sidecar PRIVATE
     ETA_NATIVE_EXPORT_SYMBOLS=1
 )
@@ -169,6 +170,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE eta_cst)
 target_link_libraries(${PROJECT_NAME} PRIVATE eta_format_lib eta_tooling_files eta_tooling_framing)
 target_link_libraries(${PROJECT_NAME} PRIVATE eta_linter_lib)
 eta_link_sidecar_builtin_runtime(${PROJECT_NAME})
+eta_link_libtorch(${PROJECT_NAME})
 target_link_libraries(${PROJECT_NAME} PRIVATE Boost::unit_test_framework)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     ETA_HAS_TORCH=1 ETA_HAS_NNG=1 ETA_HAS_STATS=1)

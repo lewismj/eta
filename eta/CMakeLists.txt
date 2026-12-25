@@ -165,6 +165,13 @@ function(eta_copy_log_dlls target)
     endif()
 endfunction()
 
+# For targets that call libtorch themselves: the sidecars, eta_jupyter (it
+# shows tensors) and eta_core_test. Not the tools, which reach it through the
+# torch sidecar.
+function(eta_link_libtorch target)
+    target_link_libraries(${target} PRIVATE ${TORCH_LIBRARIES})
+endfunction()
+
 function(eta_link_sidecar_builtin_runtime target)
     target_include_directories(${target} PRIVATE
         ${ETA_SESSION_SRC_DIR}
@@ -179,8 +186,11 @@ function(eta_link_sidecar_builtin_runtime target)
         ${TORCH_INCLUDE_DIRS}
     )
 
+    # Not libtorch: on Linux every library on the link line is loaded at start
+    # (libtorch's CMake config forces --no-as-needed for torch_cpu), and a
+    # program that has the CPU libtorch loaded cannot switch to the CUDA build
+    # (libtorch_runtime.cpp). Only what uses it calls eta_link_libtorch().
     target_link_libraries(${target} PRIVATE
-        ${TORCH_LIBRARIES}
         nng
         Eigen3::Eigen
     )
@@ -279,6 +289,7 @@ function(eta_add_stdlib_native_sidecar target_name output_name package_dir)
             BUILD_RPATH "$ORIGIN/../../../../../lib")
     endif()
     eta_link_sidecar_builtin_runtime(${target_name})
+    eta_link_libtorch(${target_name})
     target_compile_definitions(${target_name} PRIVATE
         ETA_NATIVE_EXPORT_SYMBOLS=1
     )

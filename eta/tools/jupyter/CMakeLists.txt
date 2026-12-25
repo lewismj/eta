@@ -26,6 +26,7 @@ target_link_libraries(eta_jupyter
             xeus xeus-zmq nlohmann_json::nlohmann_json
 )
 eta_link_sidecar_builtin_runtime(eta_jupyter)
+eta_link_libtorch(eta_jupyter)
 
 target_compile_definitions(eta_jupyter PRIVATE
     ETA_HAS_TORCH=1 ETA_HAS_NNG=1 ETA_HAS_STATS=1
