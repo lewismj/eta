@@ -1,6 +1,6 @@
 # Plan: a slot table for the heap, and no Boost in any header
 
-Status: proposed 2026-12-24, revised after review the same day. Order (decided 2026-12-25): step 2 ships in 0.5.0; the rest comes after the eta-packages, Maui and workbench updates that follow 0.5.0, and before the WAM (1.0.0). It must come before the WAM: the WAM allocates on the ordinary Eta heap (`wam_extensions_plan.md`), so it should be built and measured on the heap it will ship with.
+Status: proposed 2026-12-24, revised after review the same day. Order (decided 2026-12-25): step 2 ships in 0.5.0; the rest comes after the eta-packages, Maui and workbench updates that follow 0.5.0, and before the copy-and-patch JIT (`copy_and_patch_plan.md`) and the WAM (1.0.0). It must come before the JIT, which would otherwise spend its time in the lookup, and before the WAM: the WAM allocates on the ordinary Eta heap (`wam_extensions_plan.md`), so it should be built and measured on the heap it will ship with.
 
 Goals:
 

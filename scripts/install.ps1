@@ -65,7 +65,11 @@ $TorchVersion    = "2.11.0"
 # Its CUDA builds and the CUDA version each needs from the driver, newest first.
 $TorchCudaBuilds = [ordered]@{ "cu130" = "13.0"; "cu128" = "12.8"; "cu126" = "12.6" }
 # SHA-256 of each Windows CUDA zip, pinned for a release; empty prints the digest instead.
-$TorchCudaSha256 = @{ "cu130" = ""; "cu128" = ""; "cu126" = "" }
+$TorchCudaSha256 = @{
+    "cu130" = "578b6768c9a8b26fc9d2853aa8a2cf67a8c1e91e0ecd73c8247a10a5d57eb8c4"
+    "cu128" = "c395b40dc7dc792c37ac11946f0fc6e5d2c904e5c1a5676d2d12bff525c7b1e5"
+    "cu126" = "53ea47c15b665c00472887f9102ea878842952f7b21c3ae5810f85b7377a0b25"
+}
 
 $BundleDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 

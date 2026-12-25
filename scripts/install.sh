@@ -34,9 +34,9 @@ TORCH_CUDA_BUILDS="cu130:13.0 cu128:12.8 cu126:12.6"
 # SHA-256 of each Linux CUDA zip, pinned for a release; empty prints the digest instead.
 torch_cuda_sha256() {
     case "$1" in
-        cu130) echo "" ;;
-        cu128) echo "" ;;
-        cu126) echo "" ;;
+        cu130) echo "a163eff74ffc1eaf3827e808c8bad3a88338ca68b5733d0974c1cbc9bc033295" ;;
+        cu128) echo "e4732501926848c1fdec7411bf78952cd60b353ed990439eefacfebd34bc1351" ;;
+        cu126) echo "299c093de374ee600a7450d3b03eaf438f838c2ccaaabbeb65e94ee107830656" ;;
     esac
 }
 

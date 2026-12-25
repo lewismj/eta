@@ -349,6 +349,9 @@ public:
         bool reconnect{false};
         /// Closed by disconnect_node or shutdown, so not to be reconnected.
         std::atomic<bool> closed_on_purpose{false};
+        /// The entry in reconnecting_ made when this connection was lost, or 0
+        /// (guarded by mutex_).
+        std::uint64_t reconnect_id{0};
         /// Set by whoever unregisters the peer first, so node-down fires once.
         std::atomic<bool> unregistered{false};
         bool registered{false};
@@ -531,7 +534,13 @@ public:
         return out;
     }
 
-    [[nodiscard]] bool connect(std::string endpoint, std::string* error_message, bool reconnect = false) {
+    /**
+     * @p redial_of is the reconnecting_ id when reconnect_loop dials: the
+     * connection is then registered only if that reconnect is still wanted,
+     * so a disconnect_node during the handshake is not undone.
+     */
+    [[nodiscard]] bool connect(std::string endpoint, std::string* error_message, bool reconnect = false,
+                               std::uint64_t redial_of = 0) {
         const auto fail = [error_message](std::string message) {
             if (error_message) *error_message = "node-connect: " + std::move(message);
             return false;
@@ -651,6 +660,11 @@ public:
         {
             std::lock_guard lock(mutex_);
             if (shutting_down_) return fail("transport is shut down");
+            if (redial_of != 0 &&
+                std::none_of(reconnecting_.begin(), reconnecting_.end(),
+                             [redial_of](const auto& entry) { return entry.second == redial_of; })) {
+                return fail("reconnect cancelled");
+            }
             if (auto dup = duplicate_reason_locked(connection->remote_node_id, connection->remote_node_name)) {
                 return fail(*dup);
             }
@@ -676,10 +690,15 @@ public:
                 auto by_id = connections_by_id_.find(by_name->second);
                 if (by_id != connections_by_id_.end()) connection = by_id->second;
             }
+            /**
+             * Under the lock, so a loss being unregistered at the same moment
+             * either sees this and plans no reconnect, or has already planned
+             * one, which was erased above.
+             */
+            if (connection) connection->closed_on_purpose.store(true, std::memory_order_release);
         }
         if (was_reconnecting) reconnect_cv_.notify_all();
         if (!connection) return was_reconnecting;
-        connection->closed_on_purpose.store(true, std::memory_order_release);
         flush(*connection, std::chrono::steady_clock::now() + kFlushTimeout);
         // Report the node down now, so callers see it gone when this returns.
         unregister_and_notify(connection, NodeDownReason::Disconnected);
@@ -1102,6 +1121,16 @@ private:
                 if (conn_it != connections_by_id_.end() && conn_it->second == connection) {
                     connections_by_id_.erase(conn_it);
                 }
+                /**
+                 * Plan the reconnect in the same step that removes the node, so
+                 * a disconnect_node from now on finds it in reconnecting_ and
+                 * cancels it; maybe_reconnect starts the dialling later.
+                 */
+                if (connection->reconnect && !shutting_down_ &&
+                    !connection->closed_on_purpose.load(std::memory_order_acquire)) {
+                    connection->reconnect_id = ++next_reconnect_id_;
+                    reconnecting_[connection->remote_node_name] = connection->reconnect_id;
+                }
             }
         }
         fail_pending_whereis(connection->remote_node_id);
@@ -1141,16 +1170,21 @@ private:
 
     /**
      * @brief After a lost connection dialled with reconnect, start dialling
-     *        its endpoint again, unless it was closed on purpose.
+     *        its endpoint again: the reconnect unregister_and_notify planned,
+     *        unless disconnect_node has cancelled it since.
      */
     void maybe_reconnect(const Connection& connection) {
-        if (!connection.reconnect || connection.closed_on_purpose.load(std::memory_order_acquire)) return;
         std::uint64_t id = 0;
         {
             std::lock_guard lock(mutex_);
-            if (shutting_down_ || !connection.registered) return;
-            id = ++next_reconnect_id_;
-            reconnecting_[connection.remote_node_name] = id;
+            id = connection.reconnect_id;
+            if (id == 0) return;
+            auto it = reconnecting_.find(connection.remote_node_name);
+            if (it == reconnecting_.end() || it->second != id) return;
+            if (shutting_down_) {
+                reconnecting_.erase(it);
+                return;
+            }
             ++active_connections_;
         }
         std::thread([this, endpoint = connection.endpoint, name = connection.remote_node_name, id] {
@@ -1181,7 +1215,7 @@ private:
                 if (!wanted()) break;
             }
             std::string error;
-            if (connect(endpoint, &error, true)) break;
+            if (connect(endpoint, &error, true, id)) break;
             delay = std::min<std::chrono::milliseconds>(delay * 2, kReconnectMax);
         }
         {
