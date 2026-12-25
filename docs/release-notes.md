@@ -81,8 +81,8 @@
   allowed beyond loopback without `'insecure`.
 - `std.torch` dtypes: `ones`, `zeros`, `randn`, `arange`, `from-list` and
   `tensor` take a dtype (`'float32`, `'int64`, `'bool` and others);
-  `dtype`, `to-dtype`, `default-dtype` and `set-default-dtype!` (process-wide,
-  `float64` by default, as before). `to-list` and `item` give fixnums for
+  `dtype`, `to-dtype`, `default-dtype` and `set-default-dtype!` (process-wide;
+  the default is now `float32`, see Changed). `to-list` and `item` give fixnums for
   integer tensors (so `(item (argmax t))` is now `1`, not `1.0`) and booleans
   for `bool` tensors.
 - `t+`, `t-`, `t*` and `t/` take a number for either argument: `(t* x 2.0)`.
@@ -161,6 +161,40 @@
   PyTorch's `torch.save` format, so a `state_dict` saved by Python loads;
   `named-parameters`, `load-parameters!`, `optim-save` and `optim-load!` for
   resumable checkpoints.
+- `std.torch` on the GPU. When the installer finds an NVIDIA driver it offers
+  the newest CUDA build of the bundle's libtorch version that the driver
+  supports (cu126, cu128 or cu130, from `nvidia-smi`'s CUDA version) from
+  download.pytorch.org, 2 to 3 GB, into `~/.eta/torch`. `-Cuda` / `--cuda`
+  fetch it without asking; `-CudaOnly` / `--cuda-only` run only this step,
+  later or after a driver update;
+  `-CudaBuild` / `--cuda-build=` choose the build; `-NoCuda` / `--no-cuda`
+  skip the question; delete `~/.eta/torch` to remove it. No CUDA toolkit is
+  needed. From then on,
+  new tensors and modules are made on the GPU. The release bundle is
+  unchanged and keeps the CPU libtorch, and the one torch sidecar runs on
+  either. Without the download, or when CUDA does not start, std.torch runs
+  on the CPU and prints one line saying why (nothing on a machine without an
+  NVIDIA driver). `ETA_TORCH_DEVICE=cpu` keeps to the CPU; `cuda` makes every
+  torch primitive an error when CUDA did not start.
+- `std.torch`: `default-device` and `set-default-device!`, `cuda-synchronize`
+  (for timings) and `cuda-memory` (allocated, peak, reserved, free and total
+  bytes). `manual-seed` seeds every CUDA device as well.
+- `std.torch`: `randn`, `randperm`, `normal!` and `uniform!` take a
+  `std.random` generator as an optional last argument. The draws are made on
+  the CPU and copied to the device once, so a seed gives the same numbers on
+  the CPU and the GPU.
+- Cookbook: `cookbook/ml/sparse-net.eta`, a sparse-input net (embedding bag,
+  per-bucket layers, CReLU) trained, checkpointed and resumed, and
+  `cookbook/numerics/mc-pricer.eta`, a Monte Carlo pricer on tensors with
+  pseudo-random and Sobol paths and pathwise greeks checked against
+  `std.aad`. `stdlib/tests/torch.test.eta` matches a sparse net's output and
+  gradients to PyTorch's to 1e-6.
+- Cookbook: `cookbook/numerics/mc-pool.eta`, Monte Carlo on an actor pool
+  with a stream per job, comparing pseudo-random with randomised Sobol and a
+  Brownian bridge; `cookbook/numerics/implied-vol.eta`, Black-Scholes greeks
+  by AAD, implied volatility by `find-root` and its sensitivities through the
+  solve; `cookbook/numerics/factor-desks.eta`, per-desk statistics and factor
+  regressions on a fact table loaded from CSV.
 
 ### Changed
 
@@ -191,6 +225,13 @@
 - `std.torch`: `sgd` and `adam` take an optional association list of
   options, and a list of tensors as well as a module; a tensor that does not
   require grad is an error, where libtorch skipped it.
+- `std.torch`: **the default dtype is `float32`** (was `float64`), as in
+  PyTorch, everywhere and not only on the GPU: consumer GPUs run float64 at a
+  small fraction of float32's rate, PyTorch's checkpoints are float32, and a
+  default that changed with the device would make CPU and GPU runs differ.
+  `(set-default-dtype! 'float64)` restores the old default for the process;
+  a constructor given `'float64` is unaffected. Code that compared exact
+  float64 results of default tensors needs `'float64` or a tolerance.
 
 - nng is 2.1 (was 1.11), built with Mbed TLS 4.1 (an LTS release, supported
   to March 2029). For `std.net` users:

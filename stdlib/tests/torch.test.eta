@@ -2,12 +2,31 @@
 
 ;; eta-lint:disable-file=ETA501
 (module torch.tests
-  (import std.test std.core std.torch std.fact_table std.random std.collections)
+  (import std.test std.core std.torch std.fact_table std.random std.collections std.fs)
   (begin
 
     ;; A fresh path ending in `suffix` (temp-file creates its file; drop it).
     (defun %temp-path (suffix)
       (let ((base (temp-file))) (delete-file base) (string-append base suffix)))
+
+    ;; stdlib/tests/fixtures/<name>, found from where std.torch's source is.
+    (defun %fixture-path (name)
+      (fs:path-normalize
+        (fs:path-join (fs:module-source-path 'std.torch) ".." ".." "tests" "fixtures" name)))
+
+    ;; The net of fixtures/make_sparse_net_fixture.py: an embedding bag over
+    ;; sparse features, a per-bucket layer picked by `index`, CReLU by
+    ;; clamp, a sigmoid output. `p` maps each parameter name to its tensor.
+    (defun %sparse-net (p indices offsets buckets)
+      (let* ((h (tclamp (embedding-bag (cdr (assq 'embedding p)) indices offsets 'sum) 0.0 1.0))
+             (w (index (cdr (assq 'bucket-weight p)) buckets))
+             (b (index (cdr (assq 'bucket-bias p)) buckets))
+             (z (tclamp (t+ (reshape (bmm (unsqueeze h 1) w) (shape b)) b) 0.0 1.0)))
+        (sigmoid (matmul z (cdr (assq 'out p))))))
+
+    ;; The largest absolute difference between two tensors of one shape.
+    (defun %max-diff (a b)
+      (item (tmax (tabs (t- (to-device a "cpu") (to-device b "cpu"))))))
 
     ;;@doc (suite)
     ;;@category Tests
@@ -34,10 +53,10 @@
                      (l (cholesky cov))
                      (recon (matmul l (transpose l 0 1)))
                      (vals (to-list recon)))
-                (assert-approx-equal 4.0 (list-ref vals 0) 1e-8)
-                (assert-approx-equal 2.0 (list-ref vals 1) 1e-8)
-                (assert-approx-equal 2.0 (list-ref vals 2) 1e-8)
-                (assert-approx-equal 3.0 (list-ref vals 3) 1e-8))))
+                (assert-approx-equal 4.0 (list-ref vals 0) 1e-5)
+                (assert-approx-equal 2.0 (list-ref vals 1) 1e-5)
+                (assert-approx-equal 2.0 (list-ref vals 2) 1e-5)
+                (assert-approx-equal 3.0 (list-ref vals 3) 1e-5))))
           (make-test
             "mvnormal returns one sample with mean shape"
             (lambda ()
@@ -128,11 +147,12 @@
                 (assert-approx-equal 5.0 (list-ref vals 0) 1e-10)
                 (assert-approx-equal 13.0 (list-ref vals 1) 1e-10))))
           (make-test
-            "tensors are float64 unless a dtype is given"
+            "tensors are float32 unless a dtype is given"
             (lambda ()
-              (assert-equal 'float64 (default-dtype))
-              (assert-equal 'float64 (dtype (zeros '(2))))
-              (assert-equal 'float64 (dtype (from-list '(1 2))))
+              (assert-equal 'float32 (default-dtype))
+              (assert-equal 'float32 (dtype (zeros '(2))))
+              (assert-equal 'float32 (dtype (from-list '(1 2))))
+              (assert-equal 'float64 (dtype (from-list '(1 2) 'float64)))
               (assert-equal 'int64 (dtype (zeros '(2) 'int64)))
               (assert-equal 'int32 (dtype (ones '(2) 'int32)))
               (assert-equal 'float32 (dtype (randn '(2) 'float32)))
@@ -155,19 +175,19 @@
           (make-test
             "set-default-dtype! changes floating constructors and new modules"
             (lambda ()
-              (set-default-dtype! 'float32)
+              (set-default-dtype! 'float64)
               (let ((z (dtype (zeros '(2))))
                     (w (dtype (car (parameters (linear 2 1))))))
-                (set-default-dtype! 'float64)
-                (assert-equal 'float32 z)
-                (assert-equal 'float32 w)
-                (assert-equal 'float64 (dtype (zeros '(2)))))))
+                (set-default-dtype! 'float32)
+                (assert-equal 'float64 z)
+                (assert-equal 'float64 w)
+                (assert-equal 'float32 (dtype (zeros '(2)))))))
           (make-test
             "set-default-dtype! accepts only floating dtypes"
             (lambda ()
               (let ((p (catch 'runtime.error (set-default-dtype! 'int64))))
                 (assert-equal 'runtime-error (car p))
-                (assert-equal 'float64 (default-dtype)))))
+                (assert-equal 'float32 (default-dtype)))))
           (make-test
             "arithmetic takes a number for either argument"
             (lambda ()
@@ -177,7 +197,7 @@
                 (assert-equal '(0.0 -1.0 -3.0) (to-list (t- 1 x)))
                 (assert-equal '(2.0 4.0 8.0) (to-list (t* x 2.0)))
                 (assert-equal '(1.0 0.5 0.25) (to-list (t/ 1 x)))
-                (assert-equal 'float64 (dtype (t* x 2))))))
+                (assert-equal 'float32 (dtype (t* x 2))))))
           (make-test
             "a number does not change a tensor dtype, except a flonum with integers"
             (lambda ()
@@ -185,8 +205,8 @@
                     (f (zeros '(2) 'float32)))
                 (assert-equal 'int64 (dtype (t* i 2)))
                 (assert-equal '(0 2 4) (to-list (t* i 2)))
-                (assert-equal 'float64 (dtype (t* i 0.5)))
-                (assert-equal 'float32 (dtype (t+ f 1.5))))))
+                (assert-equal 'float32 (dtype (t* i 0.5)))
+                (assert-equal 'float64 (dtype (t+ (zeros '(2) 'float64) 1.5))))))
           (make-test
             "two numbers are not a tensor operation"
             (lambda ()
@@ -313,11 +333,11 @@
             "a tensor fill gives the vector fill of the same generator state"
             (lambda ()
               (assert-equal (vector->list (random:normal-vector! (random:new 5 'stream 2) 6))
-                            (to-list (fill-normal! (zeros '(6)) (random:new 5 'stream 2))))
+                            (to-list (fill-normal! (zeros '(6) 'float64) (random:new 5 'stream 2))))
               (assert-equal (vector->list (random:normal-vector! (random:new 5 'xoshiro) 6 'antithetic 'ziggurat))
-                            (to-list (fill-normal! (zeros '(6)) (random:new 5 'xoshiro) 'antithetic 'ziggurat)))
+                            (to-list (fill-normal! (zeros '(6) 'float64) (random:new 5 'xoshiro) 'antithetic 'ziggurat)))
               (assert-equal (vector->list (random:uniform-vector! (random:new 8) 4))
-                            (to-list (reshape (fill-uniform! (zeros '(2 2)) (random:new 8)) '(4))))
+                            (to-list (reshape (fill-uniform! (zeros '(2 2) 'float64) (random:new 8)) '(4))))
               (let ((g (random:new 3)) (h (random:new 3)))
                 (fill-uniform! (zeros '(5)) g)
                 (random:uniform-vector! h 5)
@@ -325,8 +345,66 @@
           (make-test
             "a float32 fill rounds the same draws"
             (lambda ()
-              (assert-equal (to-list (to-dtype (fill-normal! (zeros '(4)) (random:new 1)) 'float32))
+              (assert-equal (to-list (to-dtype (fill-normal! (zeros '(4) 'float64) (random:new 1)) 'float32))
                             (to-list (fill-normal! (zeros '(4) 'float32) (random:new 1))))))
+          (make-test
+            "randn, randperm, normal! and uniform! draw from a std.random generator"
+            (lambda ()
+              (assert-equal (vector->list (random:normal-vector! (random:new 4) 6))
+                            (to-list (randn '(6) 'float64 (random:new 4))))
+              (assert-equal (to-list (randn '(2 3) (random:new 4) 'float64))
+                            (to-list (randn '(6) 'float64 (random:new 4))))
+              (assert-equal 'float32 (dtype (randn '(3) (random:new 4))))
+              (let ((p (randperm 10 (random:new 9))))
+                (assert-equal (to-list p) (to-list (randperm 10 (random:new 9))))
+                (assert-equal 'int64 (dtype p))
+                (assert-equal 45 (item (tsum p)))
+                (assert-equal 'int32 (dtype (randperm 4 'int32 (random:new 9)))))
+              (assert-equal (map (lambda (z) (+ 1.0 (* 2.0 z))) (vector->list (random:normal-vector! (random:new 2) 3)))
+                            (to-list (normal! (zeros '(3) 'float64) 1.0 2.0 (random:new 2))))
+              (assert-equal (vector->list (random:normal-vector! (random:new 2) 3))
+                            (to-list (normal! (zeros '(3) 'float64) (random:new 2))))
+              (assert-equal (map (lambda (u) (+ -1.0 (* 2.0 u))) (vector->list (random:uniform-vector! (random:new 2) 3)))
+                            (to-list (uniform! (zeros '(3) 'float64) -1.0 1.0 (random:new 2))))
+              (assert-equal 'runtime-error (car (catch 'runtime.error (randn '(2) 'int64 (random:new 1)))))))
+          (make-test
+            "a sparse net matches PyTorch's output and gradients to 1e-6"
+            (lambda ()
+              (let* ((d (load-tensors (%fixture-path "sparse-net.pt")))
+                     (on (lambda (name) (to-device (cdr (assq name d)) (default-device))))
+                     (p (map (lambda (name) (cons name (parameter (on name))))
+                             '(embedding bucket-weight bucket-bias out)))
+                     (y (%sparse-net p (on 'indices) (on 'offsets) (on 'buckets)))
+                     (loss (mse-loss y (on 'target))))
+                (assert-equal 'float32 (dtype y))
+                (assert-true (< (%max-diff y (cdr (assq 'y d))) 1e-6))
+                (assert-approx-equal (item (cdr (assq 'loss d))) (item loss) 1e-6)
+                (backward loss)
+                (for-each
+                  (lambda (entry)
+                    (let ((expected (cdr (assq (string->symbol (string-append "grad-" (symbol->string (car entry)))) d))))
+                      (assert-equal (shape expected) (shape (grad (cdr entry))))
+                      (assert-true (< (%max-diff (grad (cdr entry)) expected) 1e-6))))
+                  p))))
+          (make-test
+            "new tensors and modules are made on the default device"
+            (lambda ()
+              (let ((d (default-device)))
+                (assert-true (or (equal? d "cpu") (equal? d "cuda:0")))
+                (assert-equal (if (gpu-available?) "cuda:0" "cpu") d)
+                (assert-equal d (device (zeros '(2))))
+                (assert-equal d (device (from-list '(1 2))))
+                (assert-equal d (device (randn '(2) (random:new 1))))
+                (assert-equal d (device (car (parameters (linear 2 1)))))
+                (set-default-device! "cpu")
+                (assert-equal "cpu" (device (ones '(2))))
+                (set-default-device! d)
+                (assert-equal d (default-device))
+                (assert-equal 'runtime-error (car (catch 'runtime.error (set-default-device! "meta"))))
+                (unless (gpu-available?)
+                  (assert-equal 'runtime-error (car (catch 'runtime.error (set-default-device! "cuda"))))
+                  (assert-equal 'runtime-error (car (catch 'runtime.error (cuda-memory)))))
+                (cuda-synchronize))))
           (make-test
             "a fill needs a floating tensor and a generator"
             (lambda ()

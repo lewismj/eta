@@ -152,6 +152,15 @@ mkdir -p "$EDITORS_DIR"
 
 # ── 6. Copy helpers + docs ───────────────────────────────────────────
 echo "▸ [6/7] Copying install script, docs, cookbook and demos..."
+# install.sh offers the CUDA build of the libtorch this build used: the two
+# versions must agree, or std.torch would find no CUDA libtorch to load.
+BUILT_TORCH_VER="$(sed -n 's/^ETA_LIBTORCH_VER:STRING=//p' "$BUILD_DIR/CMakeCache.txt")"
+OFFERED_TORCH_VER="$(sed -n 's/^TORCH_VERSION="\([^"]*\)"$/\1/p' "$PROJECT_ROOT/scripts/install.sh")"
+if [ -z "$BUILT_TORCH_VER" ] || [ "$BUILT_TORCH_VER" != "$OFFERED_TORCH_VER" ]; then
+    echo "error: install.sh offers libtorch '${OFFERED_TORCH_VER}' but this build uses '${BUILT_TORCH_VER}':" >&2
+    echo "       update TORCH_VERSION in scripts/install.sh and \$TorchVersion in scripts/install.ps1" >&2
+    exit 1
+fi
 [ -f "$PROJECT_ROOT/scripts/install.sh" ]  && cp "$PROJECT_ROOT/scripts/install.sh" "$PREFIX/" && chmod +x "$PREFIX/install.sh"
 [ -f "$PROJECT_ROOT/docs/quickstart.md" ]  && cp "$PROJECT_ROOT/docs/quickstart.md" "$PREFIX/"
 

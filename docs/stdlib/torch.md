@@ -3,6 +3,16 @@
 libtorch bindings: tensors, neural-network modules, optimizers, and
 device management. Part of every Eta build.
 
+New tensors and modules are made on the default device: the GPU when CUDA
+started, else the CPU. The bundle carries the CPU libtorch; on a machine
+with an NVIDIA driver, the installer offers the CUDA build of the same
+version that the driver supports (2 to 3 GB; `install.cmd -CudaOnly` or
+`install.sh --cuda-only` fetches it later), and from the next
+run std.torch uses the GPU. Without it, or when CUDA does not start,
+everything runs on the CPU and one line says why. `ETA_TORCH_DEVICE=cpu` keeps to the CPU without that
+line; `ETA_TORCH_DEVICE=cuda` makes every torch primitive an error when CUDA
+did not start, for runs that must not train on the CPU by mistake.
+
 ```scheme
 (import std.torch)
 ```
@@ -11,19 +21,20 @@ device management. Part of every Eta build.
 
 `dtype` is one of `float32`, `float64`, `float16`, `bfloat16`, `int64`,
 `int32`, `int16`, `int8`, `uint8`, `bool`. Without one, a tensor gets the
-default dtype, `float64` unless `set-default-dtype!` changed it.
+default dtype, `float32` (as in PyTorch) unless `set-default-dtype!`
+changed it. Give `'float64` for Eta's own precision.
 
 | Symbol | Description |
 | --- | --- |
 | `(tensor x option ...)` | Tensor from a number (0-d) or a flat list. Each option is a dtype or `#t` (requires grad). |
 | `(ones shape [dtype])` | Tensor of ones. |
 | `(zeros shape [dtype])` | Tensor of zeros. |
-| `(randn shape [dtype])` | Standard-normal samples; `dtype` floating. |
-| `(randperm n [dtype])` | The integers 0 .. n-1 in a random order; `int64` unless `dtype` says otherwise. Seeded by `manual-seed`. |
+| `(randn shape [dtype] [g])` | Standard-normal samples; `dtype` floating. With `g`, a std.random generator, the normals `random:normal-vector!` would draw from it, made on the CPU and copied over once, so a seed gives the same numbers on any device; without it, libtorch's generator on the device, seeded by `manual-seed`. |
+| `(randperm n [dtype] [g])` | The integers 0 .. n-1 in a random order; `int64` unless `dtype` says otherwise. With `g`, a Fisher-Yates shuffle drawing from it; without it, seeded by `manual-seed`. |
 | `(arange start end step [dtype])` | 1-D range tensor. |
 | `(linspace start end n)` | Linearly spaced 1-D tensor. |
 | `(from-list xs [dtype])` | 1-D tensor from a flat list of numbers or booleans (`#t` is 1). |
-| `(manual-seed n)` | Set the global RNG seed. |
+| `(manual-seed n)` | Seed libtorch's generators, the CPU's and every CUDA device's. |
 | `(fill-uniform! t g [antithetic])` | Fill a floating tensor with the uniforms `random:uniform-vector!` would draw from the std.random generator `g`. |
 | `(fill-normal! t g [antithetic] [inverse \| ziggurat])` | The same with `random:normal-vector!`'s normals, so a GPU Monte Carlo uses the same streams as one on vectors. |
 | `(tensor? x)` | True when `x` is a tensor. |
@@ -36,7 +47,7 @@ default dtype, `float64` unless `set-default-dtype!` changed it.
 | `(to-dtype t dtype)` | `t` converted to `dtype`. |
 | `(view-dtype t dtype)` | The bytes of `t` read as `dtype`, without a copy; the last dimension scales by the ratio of the element sizes. |
 | `(default-dtype)` | The dtype of new floating tensors and modules. |
-| `(set-default-dtype! dtype)` | Set it to `float32` or `float64`. It applies to the whole process, every actor included. |
+| `(set-default-dtype! dtype)` | Set it to `float32` or `float64`. It applies to the whole process, every actor included. Before 0.5.0 the default was `float64`; `(set-default-dtype! 'float64)` restores it. |
 
 Errors from libtorch, such as a shape mismatch, are runtime errors whose
 message starts with the primitive's name, e.g. `torch/add: The size of
@@ -176,7 +187,7 @@ loading saved values.
 | `(add! t x [alpha])` | `t + alpha * x`; `x` a tensor or a number, `alpha` 1 by default. |
 | `(mul! t x)` | `t * x`; `x` a tensor or a number. |
 | `(fill! t x)`, `(zero! t)` | Every element `x`, or 0. |
-| `(normal! t [mean [std]])`, `(uniform! t [low [high]])` | Draws from the generator `manual-seed` seeds; N(0, 1) and U(0, 1) by default. For std.random streams use `fill-normal!` and `fill-uniform!`. |
+| `(normal! t [mean [std]] [g])`, `(uniform! t [low [high]] [g])` | N(0, 1) and U(0, 1) by default. The draws come from the generator `manual-seed` seeds, or with `g`, a std.random generator, from `g` (as `fill-normal!` and `fill-uniform!`, which also take `'antithetic`). |
 
 ## Modules
 
@@ -248,6 +259,10 @@ A resumable checkpoint is the model's parameters and the optimizer's state:
 | --- | --- |
 | `(gpu-available?)` | True when CUDA is available. |
 | `(gpu-count)` | Number of CUDA devices. |
+| `(default-device)` | Where new tensors and modules are made: `"cuda:0"` when CUDA started, else `"cpu"`. Tensors read from files (`load-tensors`, `tensor-from-file`) start on the CPU. |
+| `(set-default-device! device)` | Make new tensors and modules on `device` (`"cpu"`, `"cuda"`, `"cuda:1"`), for the whole process. A CUDA device is an error without CUDA. |
+| `(cuda-synchronize [index])` | Wait until the work queued on the CUDA device is done, so a timing measures the work and not the queueing. Does nothing without CUDA. |
+| `(cuda-memory [index])` | The device's memory in bytes, as an association list: `allocated` and `peak-allocated` (by tensors), `reserved` (held by libtorch's caching allocator), `free` and `total`. An error without CUDA. |
 | `(device t)` | Device that holds `t`. |
 | `(to-device t device ['non-blocking])` | Move tensor to a named device (`"cpu"`, `"cuda"`, `"cuda:1"`). `'non-blocking` lets a copy from pinned memory overlap with queued GPU work. |
 | `(to-gpu t)` | Move tensor to GPU 0. |

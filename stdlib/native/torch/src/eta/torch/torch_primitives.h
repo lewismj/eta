@@ -10,10 +10,13 @@
 #include "eta/runtime/primitive_runtime.h"
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
+#include <iostream>
 #include <mutex>
 #include <algorithm>
 #include <optional>
+#include <span>
 #include <utility>
 #include <sstream>
 #include <string>
@@ -22,6 +25,7 @@
 
 #include <torch/torch.h>
 #include <torch/csrc/jit/serialization/pickle.h>
+#include <ATen/DeviceAccelerator.h>
 #include <ATen/ScalarOps.h>
 
 #include <eta/runtime/builtin_env.h>
@@ -32,6 +36,7 @@
 #include <eta/runtime/numeric_value.h>
 #include <eta/runtime/random_engines.h>
 #include <eta/runtime/vm/vm.h>
+#include <eta/native/libtorch_runtime.h>
 
 #include "tensor_ptr.h"
 #include "nn_module_ptr.h"
@@ -169,12 +174,93 @@ optional_dtype(const std::string& who, Args args, std::size_t index, InternTable
 }
 
 /**
- * Tensors start in float64, Eta's number type, not libtorch's float32.
- * The default is process-wide: set-default-dtype! changes it for every actor.
+ * The device new tensors and modules are made on: CUDA device 0 when CUDA
+ * came up, else the CPU. Process-wide, as the default dtype is:
+ * set-default-device! changes it for every actor. Kept as one atomic word,
+ * the device type and index + 1.
  */
-inline void use_float64_by_default() {
+class DefaultDevice {
+public:
+    static ::torch::Device get() {
+        const auto code = word().load(std::memory_order_relaxed);
+        return {static_cast<c10::DeviceType>(code >> 8), static_cast<c10::DeviceIndex>((code & 0xff) - 1)};
+    }
+    static void set(const ::torch::Device& d) {
+        word().store((static_cast<std::int32_t>(d.type()) << 8) | ((d.index() + 1) & 0xff),
+                     std::memory_order_relaxed);
+    }
+
+private:
+    static std::atomic<std::int32_t>& word() {
+        static std::atomic<std::int32_t> code{static_cast<std::int32_t>(c10::DeviceType::CPU) << 8};
+        return code;
+    }
+};
+
+/// Options for a new tensor: @p dtype, on the default device.
+inline ::torch::TensorOptions new_tensor_options(::torch::ScalarType dtype) {
+    return ::torch::TensorOptions().dtype(dtype).device(DefaultDevice::get());
+}
+
+/// A tensor made on the CPU (from Eta values or a generator's draws), moved to the default device.
+inline ::torch::Tensor on_default_device(::torch::Tensor t) {
+    const auto device = DefaultDevice::get();
+    return t.device() == device ? std::move(t) : t.to(device);
+}
+
+/**
+ * Once per process, when std.torch first registers: the default device.
+ * CUDA when libtorch reports it available and ETA_TORCH_DEVICE is not "cpu";
+ * else the CPU, with one line saying why when there is something to fix
+ * (native/libtorch_runtime.h). ETA_TORCH_DEVICE=cuda without CUDA makes
+ * every torch primitive an error instead (cuda_required_but_missing).
+ */
+inline bool& cuda_required_but_missing() {
+    static bool missing = false;
+    return missing;
+}
+
+inline void choose_default_device() {
     static std::once_flag once;
-    std::call_once(once, [] { c10::set_default_dtype(c10::scalarTypeToTypeMeta(::torch::kDouble)); });
+    std::call_once(once, [] {
+        namespace lt = eta::native::libtorch;
+        const auto requested = lt::requested_device();
+        if (requested == "cpu") return;
+        if (::torch::cuda::is_available()) {
+            DefaultDevice::set(::torch::Device(::torch::kCUDA, 0));
+            return;
+        }
+        if (requested == "cuda") {
+            cuda_required_but_missing() = true;
+            return;
+        }
+        if (const auto reason = lt::cpu_reason(); !reason.empty()) std::cerr << reason << "\n";
+    });
+}
+
+/// The error every torch primitive gives under ETA_TORCH_DEVICE=cuda when CUDA did not start.
+inline std::string cuda_required_message() {
+    auto reason = eta::native::libtorch::cpu_reason();
+    return "ETA_TORCH_DEVICE=cuda but CUDA is not available"
+        + (reason.empty() ? std::string(" (no NVIDIA driver was found)") : "; " + reason);
+}
+
+/// A std.random generator argument, or nullptr.
+inline types::ByteVector* generator_arg(Heap& heap, LispVal v) {
+    auto* g = ops::is_boxed(v) && ops::tag(v) == Tag::HeapObject
+        ? heap.try_get_as<ObjectKind::ByteVector, types::ByteVector>(ops::payload(v)) : nullptr;
+    return g && random::kind_of(g->data) ? g : nullptr;
+}
+
+/// @p n draws from generator @p g, normal or uniform, as a float64 CPU tensor of @p shape.
+inline std::expected<::torch::Tensor, std::string>
+generator_draws(types::ByteVector& g, at::IntArrayRef shape, bool normal) {
+    auto out = ::torch::empty(shape, ::torch::kFloat64);
+    std::span<double> xs(out.data_ptr<double>(), static_cast<std::size_t>(out.numel()));
+    auto filled = normal ? random::fill_normal(g.data, xs, random::NormalMethod::Inverse, false)
+                         : random::fill_uniform(g.data, xs, false);
+    if (!filled) return std::unexpected(filled.error());
+    return out;
 }
 
 /// Conversions
@@ -200,8 +286,8 @@ list_to_tensor(LispVal v, Heap& heap, std::optional<::torch::ScalarType> dtype =
         }
         v = cons->cdr;
     }
-    return ::torch::tensor(vals, ::torch::kFloat64)
-        .to(dtype.value_or(c10::get_default_dtype_as_scalartype()));
+    return on_default_device(::torch::tensor(vals, ::torch::kFloat64)
+        .to(dtype.value_or(c10::get_default_dtype_as_scalartype())));
 }
 
 /**
@@ -261,6 +347,16 @@ inline std::optional<::torch::Tensor> tensor_operand(Heap& heap, LispVal v) {
     if (auto* t = get_tensor(heap, v)) return t->tensor;
     if (auto s = to_scalar(v, heap)) return at::native::wrapped_scalar_tensor(*s);
     return std::nullopt;
+}
+
+/**
+ * A clamp bound, a number or a tensor, on @p device. The arithmetic operators
+ * take a number's CPU scalar tensor beside a GPU tensor; clamp does not.
+ */
+inline std::optional<::torch::Tensor> clamp_bound(Heap& heap, LispVal v, const ::torch::Device& device) {
+    auto b = tensor_operand(heap, v);
+    if (b && b->device() != device) b = b->to(device);
+    return b;
 }
 
 /// The two operands of a binary operator: tensors or numbers, at least one a tensor.
@@ -493,18 +589,20 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
                                        [[maybe_unused]] vm::VM* vm = nullptr) {
     const auto rt = eta::runtime::PrimitiveRuntime::for_registration(heap, intern_table, vm);
 
-    use_float64_by_default();
+    choose_default_device();
 
     /**
      * Every primitive is registered through `def`, which turns an exception
      * from libtorch (a shape mismatch, a dtype it does not support, a failed
      * file read) into a runtime error naming the primitive, and runs the call
      * without recording a graph when with-no-grad is in effect in its VM.
+     * Under ETA_TORCH_DEVICE=cuda without CUDA, every call is an error.
      */
     auto def = [&env, rt](std::string name, uint32_t arity, bool has_rest, auto fn) {
         env.register_builtin(name, arity, has_rest,
             [rt, name, fn = std::move(fn)](Args args) -> std::expected<LispVal, RuntimeError> {
                 try {
+                    if (cuda_required_but_missing()) return std::unexpected(torch_error(name + ": " + cuda_required_message()));
                     std::optional<::torch::NoGradGuard> no_grad;
                     auto& modes = GradModes::instance();
                     if (modes.any_off() && modes.off(rt.vm())) no_grad.emplace();
@@ -535,7 +633,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         }
         ::torch::Tensor t;
         if (auto s = to_scalar(args[0], heap)) {
-            t = ::torch::scalar_tensor(*s, ::torch::TensorOptions().dtype(dtype));
+            t = ::torch::scalar_tensor(*s, new_tensor_options(dtype));
         } else {
             auto list = list_to_tensor(args[0], heap, dtype);
             if (!list) return std::unexpected(torch_error("torch/tensor: a number or a list of numbers required"));
@@ -552,7 +650,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         if (shape.empty()) return std::unexpected(torch_error("torch/ones: invalid shape"));
         auto dtype = optional_dtype("torch/ones", args, 1, rt.intern_table());
         if (!dtype) return std::unexpected(dtype.error());
-        return factory::make_tensor(heap, ::torch::ones(shape, *dtype));
+        return factory::make_tensor(heap, ::torch::ones(shape, new_tensor_options(*dtype)));
     });
 
     /// (torch/zeros shape-list [dtype])
@@ -562,32 +660,64 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         if (shape.empty()) return std::unexpected(torch_error("torch/zeros: invalid shape"));
         auto dtype = optional_dtype("torch/zeros", args, 1, rt.intern_table());
         if (!dtype) return std::unexpected(dtype.error());
-        return factory::make_tensor(heap, ::torch::zeros(shape, *dtype));
+        return factory::make_tensor(heap, ::torch::zeros(shape, new_tensor_options(*dtype)));
     });
 
-    /// (torch/randn shape-list [dtype]), dtype floating
+    /**
+     * (torch/randn shape-list [dtype] [g]), dtype floating. With g, a std.random
+     * generator, the draws are random:normal-vector!'s from g, made on the CPU
+     * and copied to the default device once; else libtorch's generator on that
+     * device, which manual-seed seeds.
+     */
     def("torch/randn", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         auto& heap = rt.heap();
+        const std::string who = "torch/randn";
         auto shape = list_to_shape(args[0], heap);
-        if (shape.empty()) return std::unexpected(torch_error("torch/randn: invalid shape"));
-        auto dtype = optional_dtype("torch/randn", args, 1, rt.intern_table());
-        if (!dtype) return std::unexpected(dtype.error());
-        return factory::make_tensor(heap, ::torch::randn(shape, *dtype));
-    });
-
-    /// (torch/randperm n [dtype]): 0 .. n-1 in a random order, int64 unless dtype says otherwise
-    def("torch/randperm", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        auto& heap = rt.heap();
-        auto n = to_int64(args[0], heap);
-        if (!n || *n < 0) return std::unexpected(torch_error("torch/randperm: a non-negative integer n required"));
-        if (args.size() > 2) return std::unexpected(torch_error("torch/randperm: too many arguments"));
-        auto dtype = ::torch::kLong;
-        if (args.size() == 2) {
-            auto d = dtype_from_symbol(args[1], rt.intern_table());
-            if (!d) return std::unexpected(torch_error("torch/randperm: unknown dtype; expected one of " + dtype_list()));
+        if (shape.empty()) return std::unexpected(torch_error(who + ": invalid shape"));
+        auto dtype = c10::get_default_dtype_as_scalartype();
+        types::ByteVector* g = nullptr;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (auto* gen = generator_arg(heap, args[i]); gen && !g) { g = gen; continue; }
+            auto d = dtype_from_symbol(args[i], rt.intern_table());
+            if (!d || i > 2) return std::unexpected(torch_error(who + ": options are a dtype (" + dtype_list()
+                + ") and a std.random generator"));
             dtype = *d;
         }
-        return factory::make_tensor(heap, ::torch::randperm(*n, ::torch::TensorOptions().dtype(dtype)));
+        if (!g) return factory::make_tensor(heap, ::torch::randn(shape, new_tensor_options(dtype)));
+        if (!c10::isFloatingType(dtype)) return std::unexpected(torch_error(who + ": the dtype must be floating"));
+        auto draws = generator_draws(*g, shape, true);
+        if (!draws) return std::unexpected(torch_error(who + ": " + draws.error()));
+        return factory::make_tensor(heap, on_default_device(draws->to(dtype)));
+    });
+
+    /**
+     * (torch/randperm n [dtype] [g]): 0 .. n-1 in a random order, int64 unless
+     * dtype says otherwise. With g, a std.random generator, a Fisher-Yates
+     * shuffle drawing from g (random:integer's draws), on the CPU.
+     */
+    def("torch/randperm", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        const std::string who = "torch/randperm";
+        auto n = to_int64(args[0], heap);
+        if (!n || *n < 0) return std::unexpected(torch_error(who + ": a non-negative integer n required"));
+        auto dtype = ::torch::kLong;
+        types::ByteVector* g = nullptr;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (auto* gen = generator_arg(heap, args[i]); gen && !g) { g = gen; continue; }
+            auto d = dtype_from_symbol(args[i], rt.intern_table());
+            if (!d || i > 2) return std::unexpected(torch_error(who + ": options are a dtype (" + dtype_list()
+                + ") and a std.random generator"));
+            dtype = *d;
+        }
+        if (!g) return factory::make_tensor(heap, ::torch::randperm(*n, new_tensor_options(dtype)));
+        auto perm = ::torch::arange(*n, ::torch::kLong);
+        auto* p = perm.data_ptr<int64_t>();
+        for (int64_t i = *n - 1; i > 0; --i) {
+            auto j = random::integer(g->data, i + 1);
+            if (!j) return std::unexpected(torch_error(who + ": " + j.error()));
+            std::swap(p[i], p[*j]);
+        }
+        return factory::make_tensor(heap, on_default_device(perm.to(dtype)));
     });
 
     /// (torch/manual-seed seed)
@@ -649,7 +779,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         if (!s || !e || !st) return std::unexpected(torch_error("torch/arange: numeric args required"));
         auto dtype = optional_dtype("torch/arange", args, 3, rt.intern_table());
         if (!dtype) return std::unexpected(dtype.error());
-        return factory::make_tensor(heap, ::torch::arange(*s, *e, *st, *dtype));
+        return factory::make_tensor(heap, ::torch::arange(*s, *e, *st, new_tensor_options(*dtype)));
     });
 
     /// (torch/linspace start end steps)
@@ -658,7 +788,8 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         auto s = to_double(args[0], heap), e = to_double(args[1], heap);
         auto n = to_int64(args[2], heap);
         if (!s || !e || !n) return std::unexpected(torch_error("torch/linspace: numeric args required"));
-        return factory::make_tensor(heap, ::torch::linspace(*s, *e, *n, c10::get_default_dtype_as_scalartype()));
+        return factory::make_tensor(heap, ::torch::linspace(*s, *e, *n,
+            new_tensor_options(c10::get_default_dtype_as_scalartype())));
     });
 
     /// (torch/from-list list [dtype])
@@ -790,9 +921,9 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         if (args[1] == False && args[2] == False)
             return std::unexpected(torch_error("torch/clamp: give min, max or both"));
         std::optional<Tensor> lo, hi;
-        if (args[1] != False && !(lo = tensor_operand(heap, args[1])))
+        if (args[1] != False && !(lo = clamp_bound(heap, args[1], t->device())))
             return std::unexpected(torch_error("torch/clamp: min must be a number, a tensor or #f"));
-        if (args[2] != False && !(hi = tensor_operand(heap, args[2])))
+        if (args[2] != False && !(hi = clamp_bound(heap, args[2], t->device())))
             return std::unexpected(torch_error("torch/clamp: max must be a number, a tensor or #f"));
         return factory::make_tensor(heap, ::torch::clamp(*t, lo, hi));
     });
@@ -1128,7 +1259,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
                 data[r * col_count + c] = n.as_double();
             }
         }
-        return factory::make_tensor(heap, tensor.to(c10::get_default_dtype_as_scalartype()));
+        return factory::make_tensor(heap, on_default_device(tensor.to(c10::get_default_dtype_as_scalartype())));
     });
 
     /// (torch/column-l2-norm t axis)
@@ -1343,8 +1474,8 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     def_in_place("torch/clamp!", 3, false, [](Heap& heap, Tensor& t, Args args) -> Failure {
         if (args[1] == False && args[2] == False) return "give min, max or both";
         std::optional<Tensor> lo, hi;
-        if (args[1] != False && !(lo = tensor_operand(heap, args[1]))) return "min must be a number, a tensor or #f";
-        if (args[2] != False && !(hi = tensor_operand(heap, args[2]))) return "max must be a number, a tensor or #f";
+        if (args[1] != False && !(lo = clamp_bound(heap, args[1], t.device()))) return "min must be a number, a tensor or #f";
+        if (args[2] != False && !(hi = clamp_bound(heap, args[2], t.device()))) return "max must be a number, a tensor or #f";
         t.clamp_(lo, hi);
         return std::nullopt;
     });
@@ -1391,23 +1522,43 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return std::nullopt;
     });
 
-    /// (torch/normal! t [mean [std]]): draws from the generator manual-seed seeds; 0 and 1 by default
+    /**
+     * (torch/normal! t [mean [std]] [g]): 0 and 1 by default. The draws are
+     * libtorch's, from the generator manual-seed seeds, or with g, a std.random
+     * generator, random:normal-vector!'s from g, copied in once.
+     */
     def_in_place("torch/normal!", 1, true, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        auto* g = args.size() > 1 ? generator_arg(heap, args.back()) : nullptr;
+        if (g) args = args.first(args.size() - 1);
         if (args.size() > 3) return "too many arguments";
         if (!t.is_floating_point()) return "the tensor must have a floating dtype";
         auto mean = optional_number(heap, args, 1, 0.0), sd = optional_number(heap, args, 2, 1.0);
         if (!mean || !sd || *sd < 0.0) return "mean must be a number and std a non-negative number";
-        t.normal_(*mean, *sd);
+        if (!g) {
+            t.normal_(*mean, *sd);
+            return std::nullopt;
+        }
+        auto draws = generator_draws(*g, t.sizes(), true);
+        if (!draws) return draws.error();
+        t.copy_(draws->mul_(*sd).add_(*mean));
         return std::nullopt;
     });
 
-    /// (torch/uniform! t [low [high]]): draws from the generator manual-seed seeds; 0 and 1 by default
+    /// (torch/uniform! t [low [high]] [g]): 0 and 1 by default; draws as torch/normal!'s
     def_in_place("torch/uniform!", 1, true, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        auto* g = args.size() > 1 ? generator_arg(heap, args.back()) : nullptr;
+        if (g) args = args.first(args.size() - 1);
         if (args.size() > 3) return "too many arguments";
         if (!t.is_floating_point()) return "the tensor must have a floating dtype";
         auto low = optional_number(heap, args, 1, 0.0), high = optional_number(heap, args, 2, 1.0);
         if (!low || !high || *low > *high) return "low and high must be numbers, low <= high";
-        t.uniform_(*low, *high);
+        if (!g) {
+            t.uniform_(*low, *high);
+            return std::nullopt;
+        }
+        auto draws = generator_draws(*g, t.sizes(), false);
+        if (!draws) return draws.error();
+        t.copy_(draws->mul_(*high - *low).add_(*low));
         return std::nullopt;
     });
 
@@ -1418,6 +1569,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         auto in_f = to_int64(args[0], heap), out_f = to_int64(args[1], heap);
         if (!in_f || !out_f) return std::unexpected(torch_error("nn/linear: (in, out) required"));
         auto mod = ::torch::nn::Linear(::torch::nn::LinearOptions(*in_f, *out_f));
+        if (const auto device = DefaultDevice::get(); !device.is_cpu()) mod->to(device);
         auto name = "Linear(" + std::to_string(*in_f) + ", " + std::to_string(*out_f) + ")";
         return factory::make_nn_module(heap, mod.ptr(), std::move(name));
     });
@@ -1764,7 +1916,7 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
             return std::unexpected(torch_error(who + ": the shape must hold exactly the bytevector's "
                 + std::to_string(bv->data.size()) + " bytes"));
         auto bytes = ::torch::from_blob(bv->data.data(), {static_cast<int64_t>(bv->data.size())}, ::torch::kByte);
-        return factory::make_tensor(heap, bytes.clone().view(*dtype).reshape(shape));
+        return factory::make_tensor(heap, on_default_device(bytes.clone().view(*dtype).reshape(shape)));
     });
 
     /**
@@ -1834,6 +1986,99 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     def("torch/cuda-device-count", 0, false, []([[maybe_unused]] Args args) -> std::expected<LispVal, RuntimeError> {
         return ops::encode(static_cast<int64_t>(::torch::cuda::device_count()));
+    });
+
+    /// (torch/default-device) -> "cpu" or "cuda:0": where new tensors and modules are made
+    def("torch/default-device", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        std::ostringstream oss;
+        oss << DefaultDevice::get();
+        auto id = rt.intern_table().intern(oss.str());
+        if (!id) return std::unexpected(torch_error("torch/default-device: intern failed"));
+        return ops::box(Tag::String, *id);
+    });
+
+    /// (torch/set-default-device! device-string), e.g. "cpu", "cuda", "cuda:1"; for every actor
+    def("torch/set-default-device!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        const std::string who = "torch/set-default-device!";
+        auto name = string_arg(rt.intern_table(), args[0], who, "the device");
+        if (!name) return std::unexpected(name.error());
+        ::torch::Device device(*name);
+        if (device.is_cuda()) {
+            if (!::torch::cuda::is_available())
+                return std::unexpected(torch_error(who + ": CUDA is not available"));
+            if (!device.has_index()) device.set_index(0);
+            if (device.index() >= static_cast<c10::DeviceIndex>(::torch::cuda::device_count()))
+                return std::unexpected(torch_error(who + ": there is no device " + *name));
+        } else if (!device.is_cpu()) {
+            return std::unexpected(torch_error(who + ": the device must be the CPU or a CUDA device"));
+        }
+        DefaultDevice::set(device);
+        return args[0];
+    });
+
+    /// The CUDA device a CUDA primitive's optional index argument names: the default device's when absent.
+    const auto cuda_index = [](Heap& heap, Args args, const std::string& who) -> std::expected<c10::DeviceIndex, RuntimeError> {
+        if (args.size() > 1) return std::unexpected(torch_error(who + ": too many arguments"));
+        if (args.empty()) {
+            const auto d = DefaultDevice::get();
+            return d.is_cuda() && d.has_index() ? d.index() : c10::DeviceIndex{0};
+        }
+        auto i = to_int64(args[0], heap);
+        if (!i || *i < 0 || *i >= static_cast<int64_t>(::torch::cuda::device_count()))
+            return std::unexpected(torch_error(who + ": not a CUDA device index"));
+        return static_cast<c10::DeviceIndex>(*i);
+    };
+
+    /**
+     * (torch/cuda-synchronize [index]): waits until the work queued on the
+     * device is done, so a timing reads the work and not the queueing. Nothing
+     * to wait for without CUDA.
+     */
+    def("torch/cuda-synchronize", 0, true, [rt, cuda_index](Args args) -> std::expected<LispVal, RuntimeError> {
+        if (!::torch::cuda::is_available()) return Nil;
+        auto index = cuda_index(rt.heap(), args, "torch/cuda-synchronize");
+        if (!index) return std::unexpected(index.error());
+        ::torch::cuda::synchronize(*index);
+        return Nil;
+    });
+
+    /**
+     * (torch/cuda-memory [index]) -> alist of bytes: allocated and
+     * peak-allocated (tensors), reserved (held by libtorch's caching
+     * allocator), free and total (the device's, as the driver reports them).
+     */
+    def("torch/cuda-memory", 0, true, [rt, cuda_index](Args args) -> std::expected<LispVal, RuntimeError> {
+        const std::string who = "torch/cuda-memory";
+        if (!::torch::cuda::is_available()) return std::unexpected(torch_error(who + ": CUDA is not available"));
+        auto& heap = rt.heap();
+        auto index = cuda_index(heap, args, who);
+        if (!index) return std::unexpected(index.error());
+        const auto stats = at::accelerator::getDeviceStats(*index);
+        const auto [free_bytes, total_bytes] = at::accelerator::getMemoryInfo(*index);
+        constexpr auto all = static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE);
+        const std::pair<const char*, int64_t> fields[] = {
+            {"allocated", stats.allocated_bytes[all].current},
+            {"peak-allocated", stats.allocated_bytes[all].peak},
+            {"reserved", stats.reserved_bytes[all].current},
+            {"free", static_cast<int64_t>(free_bytes)},
+            {"total", static_cast<int64_t>(total_bytes)},
+        };
+        auto roots = heap.make_external_root_frame();
+        LispVal result = Nil;
+        for (auto it = std::rbegin(fields); it != std::rend(fields); ++it) {
+            auto key = memory::factory::make_symbol(rt.intern_table(), it->first);
+            if (!key) return std::unexpected(key.error());
+            auto value = ops::encode(it->second);
+            if (!value) return std::unexpected(torch_error(who + ": a byte count outside the fixnum range"));
+            auto pair = memory::factory::make_cons(heap, *key, *value);
+            if (!pair) return std::unexpected(pair.error());
+            roots.push(*pair);
+            auto cell = memory::factory::make_cons(heap, *pair, result);
+            if (!cell) return std::unexpected(cell.error());
+            result = *cell;
+            roots.push(result);
+        }
+        return result;
     });
 
     def("torch/device", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {

@@ -21,7 +21,9 @@ etai cookbook/ml/torch.eta
 > [!NOTE]
 > libtorch is a required dependency.  If not found by `find_package(Torch)`
 > the build system downloads the official pre-built CPU archive automatically
-> (~200 MB).  Pass `-DETA_TORCH_BACKEND=cu126` to select a CUDA variant (~2 GB).
+> (~200 MB). The release bundle carries that CPU libtorch; on a machine with an
+> NVIDIA driver, the installer adds the CUDA build of the same version when
+> asked, and std.torch uses the GPU (see Device Management below).
 
 ---
 
@@ -326,7 +328,56 @@ thread runs it.
 
 ## Device Management (GPU)
 
-Tensors and modules can be moved between CPU and GPU:
+New tensors and modules are made on the default device. That is the GPU when
+CUDA started, else the CPU, so the same program trains on either without a
+change.
+
+The release bundle carries the CPU libtorch, so std.torch works everywhere
+out of the box. A GitHub release file must be under 2 GiB and the CUDA
+libtorch alone is 2 to 4 GB zipped, so it is downloaded instead, once, from
+download.pytorch.org, by the installer. When `install.cmd` (`install.ps1`)
+or `install.sh` finds an NVIDIA driver, it reads the newest CUDA version the
+driver supports from `nvidia-smi` and picks the newest CUDA build of the
+bundle's libtorch version that runs on it:
+
+| Driver supports | Build |
+|-----------------|-------|
+| CUDA 13.0 or later | cu130 |
+| CUDA 12.8 to 12.9 | cu128 |
+| CUDA 12.6 to 12.7 | cu126 |
+| older | none: update the driver |
+
+It asks whether to fetch that build, giving its size, and unpacks it into
+`~/.eta/torch/<version>-cuda`. A CUDA toolkit is not needed and not used:
+libtorch carries its own CUDA runtime. `-Cuda` / `--cuda` fetch it without
+asking, `-CudaBuild cu128` / `--cuda-build=cu128` choose the build, and
+`-NoCuda` / `--no-cuda` skip the question, for unattended installs.
+`install.cmd -CudaOnly` or `./install.sh --cuda-only` runs only this step,
+installing nothing else: to add it to an install made without it, to repair
+it, or after a driver update (a newer build then replaces the old one). To remove it, delete
+`~/.eta/torch`. A PyTorch install or the Python on the PATH is never used.
+
+At the first load of a sidecar, Eta loads the CUDA libtorch in place of the
+bundled one when it is installed and a driver is present. If it is missing,
+or CUDA does not start, std.torch runs on the CPU and prints one line saying
+why and how to fix it; on a machine without an NVIDIA driver it says nothing.
+
+| `ETA_TORCH_DEVICE` | Effect |
+|--------------------|--------|
+| unset | CUDA when it starts, else the CPU with the one line |
+| `cpu` | The CPU, without the line; the CUDA libtorch is not loaded |
+| `cuda` | CUDA, or every torch primitive is an error saying why: for runs that must not train on the CPU by mistake |
+
+```scheme
+(println (default-device))       ;; "cuda:0" when CUDA started, else "cpu"
+(set-default-device! "cpu")      ;; new tensors on the CPU from now on (every actor)
+(cuda-synchronize)               ;; wait for queued GPU work, before reading a timer
+(cuda-memory)                    ;; ((allocated . n) (peak-allocated . n) (reserved . n) (free . n) (total . n))
+```
+
+Tensors read from files (`load-tensors`, `tensor-from-file`,
+`tensor-load`) start on the CPU; move them with `to-device`. Tensors and
+modules can also be moved explicitly:
 
 ```scheme
 (println (gpu-available?))       ;; #t if CUDA is present
@@ -356,9 +407,9 @@ a tensor from `tensor-from-file`) overlap with work already queued on the GPU.
 | `tensor` | `(val option ...)` | Scalar or list → tensor; each option is a dtype or `#t` (requires grad) |
 | `ones` | `(shape [dtype])` | Tensor filled with 1 |
 | `zeros` | `(shape [dtype])` | Tensor filled with 0 |
-| `randn` | `(shape [dtype])` | Tensor from normal distribution (floating dtype) |
-| `randperm` | `(n [dtype])` | 0 .. n-1 in a random order, `int64` by default; seeded by `manual-seed` |
-| `manual-seed` | `(seed)` | Set torch RNG seed for reproducible sampling |
+| `randn` | `(shape [dtype] [g])` | Tensor from normal distribution (floating dtype); with `g`, a std.random generator, `random:normal-vector!`'s draws, the same on any device |
+| `randperm` | `(n [dtype] [g])` | 0 .. n-1 in a random order, `int64` by default; with `g`, a Fisher-Yates shuffle drawing from it, else seeded by `manual-seed` |
+| `manual-seed` | `(seed)` | Seed libtorch's generators, the CPU's and every CUDA device's |
 | `fill-uniform!` | `(t g [antithetic])` | Fill floating `t` with the uniforms `random:uniform-vector!` would draw from the std.random generator `g`; returns `t` |
 | `fill-normal!` | `(t g [antithetic] [inverse \| ziggurat])` | The same with normals: the streams of a vector Monte Carlo, on the tensor's device |
 | `arange` | `(start end step [dtype])` | Range tensor |
@@ -368,7 +419,7 @@ a tensor from `tensor-from-file`) overlap with work already queued on the GPU.
 
 ### Dtypes
 
-A dtype is a symbol: `float32`, `float64`, `float16`, `bfloat16`, `int64`, `int32`, `int16`, `int8`, `uint8` or `bool`. Floating constructors and new modules (`linear`) use the default dtype, which is `float64`, matching Eta's numbers. Training code that wants libtorch's usual `float32` sets it once with `(set-default-dtype! 'float32)`; the setting is process-wide, so it applies to every actor.
+A dtype is a symbol: `float32`, `float64`, `float16`, `bfloat16`, `int64`, `int32`, `int16`, `int8`, `uint8` or `bool`. Floating constructors and new modules (`linear`) use the default dtype, which is `float32`, as in PyTorch: consumer GPUs run float64 at a small fraction of float32's rate, and PyTorch's checkpoints and `state_dict`s are float32. Code that wants Eta's own precision gives `'float64` to a constructor, or sets it once with `(set-default-dtype! 'float64)` (the default before 0.5.0); the setting is process-wide, so it applies to every actor.
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
@@ -492,7 +543,7 @@ Each changes its tensor and returns it, without recording a graph, so it may cha
 | `add!` | `(t x [alpha])` — `t + alpha * x` |
 | `mul!` | `(t x)` — `t * x` |
 | `fill!` / `zero!` | `(t x)` / `(t)` |
-| `normal!` / `uniform!` | `(t [mean [std]])` / `(t [low [high]])` — draws from the `manual-seed` generator |
+| `normal!` / `uniform!` | `(t [mean [std]] [g])` / `(t [low [high]] [g])` — draws from the `manual-seed` generator, or from the std.random generator `g` |
 
 ### Neural Network Layers
 
@@ -552,13 +603,16 @@ Binary records come in with one read and are split into fields as views:
 
 ```bash
 cmake -B build                                       # CPU-only (auto-downloads libtorch)
-cmake -B build -DETA_TORCH_BACKEND=cu126             # CUDA 12.6
+cmake -B build -DETA_TORCH_BACKEND=cu126             # build against CUDA 12.6 libtorch
 ```
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `ETA_TORCH_BACKEND` | `cpu` | libtorch variant: `cpu`, `cu126`, `cu128`, or `cu130` |
-| `ETA_LIBTORCH_VER` | `2.11.0` | libtorch version to download |
+| `ETA_LIBTORCH_VER` | `2.11.0` | libtorch version to download; the installers offer a CUDA build of the same version (their `TorchVersion` / `TORCH_VERSION`, which `build-release` checks against this) |
+
+Releases need no CUDA build: the one torch sidecar, built against the CPU
+libtorch, runs on the CUDA libtorch of the same version.
 
 libtorch is downloaded automatically if not found by `find_package(Torch)`.
 The build system fetches the official pre-built archive from
@@ -632,9 +686,12 @@ ctest --test-dir build -R torch
 
 The integration is structured as three layers:
 
-1. **`eta/builtins/torch/`** — C++ header-only library
-   ([`torch_primitives.h`](../../../eta/builtins/torch/src/eta/torch/torch_primitives.h))
-   that registers ~60 builtins with the VM's `BuiltinEnvironment`.
+1. **`stdlib/native/torch/`** — the `eta-torch` sidecar, built on a C++
+   header-only library
+   ([`torch_primitives.h`](../../../stdlib/native/torch/src/eta/torch/torch_primitives.h))
+   that registers about 140 builtins with the VM's `BuiltinEnvironment`.
+   Which libtorch it runs on is decided before it loads
+   ([`libtorch_runtime.h`](../../../eta/core/src/eta/native/libtorch_runtime.h)).
 
 2. **`stdlib/std/torch.eta`** — Eta wrapper module that re-exports the
    builtins under clean names (`t+`, `matmul`, `forward`, etc.) and
@@ -642,6 +699,10 @@ The integration is structured as three layers:
 
 3. **`cookbook/ml/torch.eta`** — End-to-end example covering tensor creation,
    autograd, network construction, and training with both SGD and Adam.
+   **`cookbook/ml/sparse-net.eta`** trains a sparse-input net (embedding
+   bag, per-bucket layers, CReLU) with a checkpoint and resume, and
+   **`cookbook/numerics/mc-pricer.eta`** prices an option on tensors with
+   std.random paths and pathwise greeks checked against std.aad.
 
 4. **`cookbook/tests/torch/`** — 10-file integration test suite covering
    every exported function in `std.torch`.

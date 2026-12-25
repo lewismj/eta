@@ -6,6 +6,12 @@
 #   ./install.sh                     # install in-place (adds THIS dir to PATH)
 #   ./install.sh /usr/local          # copies bin/ + stdlib/ to /usr/local
 #   ./install.sh ~/.local            # copies to ~/.local/bin, ~/.local/stdlib
+#   ./install.sh --cuda              # also download the CUDA libtorch (2 to 3 GB) the
+#                                    # driver supports, without asking
+#   ./install.sh --cuda-build=cu128  # that CUDA build (cu126, cu128, cu130); implies --cuda
+#   ./install.sh --no-cuda           # do not offer the CUDA libtorch
+#   ./install.sh --cuda-only         # only the CUDA libtorch step: detect, ask, download;
+#                                    # nothing else is installed or changed
 #
 # When called with no argument, the bundle directory itself is used;
 # bin/ is added to PATH and ETA_MODULE_PATH is set in your shell rc.
@@ -19,10 +25,208 @@ set -euo pipefail
 
 BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# The libtorch the bundle's sidecars are built against (build-release checks
+# it against the build). std.torch uses the CUDA build of the same version
+# when it finds one in ~/.eta/torch/<version>-cuda.
+TORCH_VERSION="2.11.0"
+# Its CUDA builds and the CUDA version each needs from the driver, newest first.
+TORCH_CUDA_BUILDS="cu130:13.0 cu128:12.8 cu126:12.6"
+# SHA-256 of each Linux CUDA zip, pinned for a release; empty prints the digest instead.
+torch_cuda_sha256() {
+    case "$1" in
+        cu130) echo "" ;;
+        cu128) echo "" ;;
+        cu126) echo "" ;;
+    esac
+}
+
 # ── Parse argument ────────────────────────────────────────────────────
 TARGET=""
-if [ $# -ge 1 ]; then
-    TARGET="$1"
+CUDA_CHOICE="ask"
+CUDA_BUILD=""
+CUDA_ONLY="no"
+for arg in "$@"; do
+    case "$arg" in
+        --cuda)    CUDA_CHOICE="yes" ;;
+        --cuda-build=cu126|--cuda-build=cu128|--cuda-build=cu130)
+                   CUDA_BUILD="${arg#--cuda-build=}"; CUDA_CHOICE="yes" ;;
+        --cuda-build=*) echo "error: --cuda-build takes cu126, cu128 or cu130" >&2; exit 1 ;;
+        --no-cuda) CUDA_CHOICE="no" ;;
+        --cuda-only) CUDA_ONLY="yes" ;;
+        -*)        echo "error: unknown option: $arg" >&2; exit 1 ;;
+        *)         TARGET="$arg" ;;
+    esac
+done
+
+# ── The CUDA libtorch for std.torch (step 5, or alone with --cuda-only) ──
+# ── 5. CUDA libtorch for std.torch ───────────────────────────────────
+# The bundle carries the CPU libtorch. With an NVIDIA driver, offer the CUDA
+# build of the same version from download.pytorch.org that the driver runs:
+# nvidia-smi gives the newest CUDA version it supports. 2 to 3 GB, about
+# twice that unpacked; needs curl and unzip. A CUDA toolkit is not needed:
+# the zip carries its own CUDA runtime. To remove it, delete ~/.eta/torch.
+has_nvidia_driver() {
+    [ -e /proc/driver/nvidia/version ] || [ -e /usr/lib/wsl/lib/libcuda.so.1 ] \
+        || { command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q 'libcuda\.so\.1'; }
+}
+
+# The newest CUDA version the driver supports, from nvidia-smi, or nothing.
+driver_cuda_version() {
+    local smi=""
+    if command -v nvidia-smi >/dev/null 2>&1; then smi="nvidia-smi"
+    elif [ -x /usr/lib/wsl/lib/nvidia-smi ]; then smi="/usr/lib/wsl/lib/nvidia-smi"
+    fi
+    [ -n "$smi" ] || return 0
+    { "$smi" 2>/dev/null || true; } | sed -n 's/.*CUDA Version: *\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+# "12.6" as 1206, to compare.
+cuda_number() { echo $(( ${1%%.*} * 100 + ${1#*.} )); }
+
+# The CUDA version build $1 needs.
+cuda_build_needs() {
+    local entry
+    for entry in $TORCH_CUDA_BUILDS; do
+        [ "${entry%%:*}" = "$1" ] && { echo "${entry#*:}"; return 0; }
+    done
+    return 0
+}
+
+# The newest CUDA build of libtorch that runs on a driver for CUDA $1, or nothing.
+select_cuda_build() {
+    local entry
+    for entry in $TORCH_CUDA_BUILDS; do
+        if [ "$(cuda_number "$1")" -ge "$(cuda_number "${entry#*:}")" ]; then
+            echo "${entry%%:*}"
+            return 0
+        fi
+    done
+}
+
+cuda_libtorch_url() {
+    echo "https://download.pytorch.org/libtorch/$1/libtorch-shared-with-deps-${TORCH_VERSION}%2B$1.zip"
+}
+
+# The download's size, as "2.7 GB", or nothing when the server does not say.
+download_size() {
+    command -v curl >/dev/null 2>&1 || return 0
+    { curl -sIL "$1" 2>/dev/null || true; } | tr -d '\r' \
+        | sed -n 's/^[Cc]ontent-[Ll]ength: *\([0-9][0-9]*\)$/\1/p' | tail -n 1 \
+        | awk '$1 > 0 { printf "%.1f GB", $1 / 1e9 }'
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+    else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# A subshell, so a failure ends only this step. Called on the left of ||,
+# where set -e does not apply, so each step exits on failure itself.
+install_cuda_libtorch() (
+    build="$1"
+    root="$HOME/.eta/torch/${TORCH_VERSION}-cuda"
+    want="${TORCH_VERSION}+${build}"
+    if [ -f "$root/lib/libtorch_cuda.so" ] && [ -f "$root/build-version" ] \
+        && [ "$(tr -d ' \r\n' < "$root/build-version")" = "$want" ]; then
+        echo "  libtorch $want is already installed in $root"
+        exit 0
+    fi
+    for tool in curl unzip; do
+        command -v "$tool" >/dev/null 2>&1 || { echo "  ✗ $tool not found; install it and run ./install.sh --cuda-only" >&2; exit 1; }
+    done
+    url="$(cuda_libtorch_url "$build")"
+    sha256="$(torch_cuda_sha256 "$build")"
+    zip="$root.zip.partial"
+    staging="$root.partial"
+    mkdir -p "$(dirname "$root")" || exit 1
+
+    echo "  Downloading $url"
+    curl -fL --retry 3 -o "$zip" "$url" || { echo "  ✗ the download failed" >&2; exit 1; }
+    digest="$(sha256_of "$zip")" || exit 1
+    if [ -n "$sha256" ] && [ "$digest" != "$sha256" ]; then
+        rm -f "$zip"
+        echo "  ✗ SHA-256 mismatch: got $digest, expected $sha256" >&2
+        exit 1
+    fi
+    [ -n "$sha256" ] || echo "  SHA-256 $digest (this installer pins none)"
+
+    echo "  Unpacking..."
+    rm -rf "$staging"
+    mkdir -p "$staging" || exit 1
+    unzip -q "$zip" -d "$staging" || { echo "  ✗ unpacking failed" >&2; exit 1; }
+    [ -f "$staging/libtorch/lib/libtorch_cuda.so" ] || { echo "  ✗ the zip has no libtorch/lib/libtorch_cuda.so" >&2; exit 1; }
+    # libtorch's zips carry build-version ("2.11.0+cu126"); this check and
+    # std.torch's messages read it, so make sure it is there.
+    [ -f "$staging/libtorch/build-version" ] || echo "$want" > "$staging/libtorch/build-version"
+    rm -rf "$root"
+    mv "$staging/libtorch" "$root" || exit 1
+    rm -rf "$staging" "$zip"
+    echo "  Installed libtorch $want in $root"
+)
+
+# Step 5: say what the driver supports, ask (unless --cuda or --cuda-build), install.
+cuda_step() {
+    local build="" want_cuda="no" driver_cuda="" size="" answer="" oldest=""
+    echo
+    if [ "$CUDA_CHOICE" = "no" ]; then
+        echo "▸ CUDA libtorch: skipped (--no-cuda). Later: ./install.sh --cuda-only"
+    elif ! has_nvidia_driver && [ "$CUDA_CHOICE" != "yes" ]; then
+        echo "▸ No NVIDIA driver found — std.torch runs on the CPU."
+    else
+        driver_cuda=""
+        if has_nvidia_driver; then driver_cuda="$(driver_cuda_version)"; fi
+        if ! has_nvidia_driver; then
+            echo "▸ No NVIDIA driver found; installing a CUDA libtorch anyway, as asked."
+        elif [ -n "$driver_cuda" ]; then
+            echo "▸ An NVIDIA driver for CUDA ${driver_cuda} is installed."
+        else
+            echo "▸ An NVIDIA driver is installed, but nvidia-smi did not give its CUDA version."
+        fi
+        if [ -n "${CUDA_HOME:-}" ] || [ -d /usr/local/cuda ]; then
+            echo "  CUDA toolkit in ${CUDA_HOME:-/usr/local/cuda}: not used; libtorch carries its own CUDA runtime."
+        fi
+        if [ -n "$CUDA_BUILD" ]; then
+            build="$CUDA_BUILD"
+            if [ -n "$driver_cuda" ] \
+                && [ "$(cuda_number "$(cuda_build_needs "$build")")" -gt "$(cuda_number "$driver_cuda")" ]; then
+                echo "  ! $build needs a driver for CUDA $(cuda_build_needs "$build"); CUDA will not start until the driver is updated."
+            fi
+        elif [ -n "$driver_cuda" ]; then
+            build="$(select_cuda_build "$driver_cuda")"
+            if [ -z "$build" ]; then
+                oldest="${TORCH_CUDA_BUILDS##*:}"
+                echo "  No CUDA build of libtorch ${TORCH_VERSION} runs on it (the oldest needs CUDA ${oldest})."
+                echo "  Update the NVIDIA driver, then run ./install.sh --cuda-only. std.torch runs on the CPU."
+            fi
+        else
+            echo "  Choose a build with ./install.sh --cuda-build=cu126, cu128 or cu130 (each needs a"
+            echo "  driver for that CUDA version). std.torch runs on the CPU."
+        fi
+        if [ -n "$build" ]; then
+            size="$(download_size "$(cuda_libtorch_url "$build")")"
+            [ -n "$size" ] || size="2 to 3 GB"
+            if [ "$CUDA_CHOICE" = "yes" ]; then
+                want_cuda="yes"
+            else
+                echo "  std.torch can use the GPU with libtorch ${TORCH_VERSION}+${build} (${size} download)."
+                answer=""
+                if [ -t 0 ]; then read -r -p "  Download it now? [y/N] " answer || answer=""; fi
+                case "$answer" in
+                    y|Y|yes|YES) want_cuda="yes" ;;
+                    *) echo "  Skipped. Later: ./install.sh --cuda-only" ;;
+                esac
+            fi
+        fi
+    fi
+    if [ "$want_cuda" = "yes" ]; then
+        echo "▸ CUDA libtorch ${TORCH_VERSION}+${build} for std.torch..."
+        install_cuda_libtorch "$build" || echo "  ✗ CUDA libtorch not installed; std.torch runs on the CPU. Run ./install.sh --cuda-only to try again."
+    fi
+}
+
+if [ "$CUDA_ONLY" = "yes" ]; then
+    cuda_step
+    exit 0
 fi
 
 # ── If a target prefix was given, copy files there first ──────────────
@@ -185,6 +389,9 @@ if [ -x "${BIN_DIR}/eta_jupyter" ]; then
 else
     echo "    eta_jupyter not found in ${BIN_DIR}; kernel install unavailable."
 fi
+
+# ── 5. CUDA libtorch for std.torch ───────────────────────────────────
+cuda_step
 
 # ── Done ──────────────────────────────────────────────────────────────
 echo

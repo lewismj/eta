@@ -548,6 +548,16 @@ try {
 
 # -- 6. Copy helpers + docs ----------------------------------------------------
 Write-Host "> [6/7] Copying install script, docs, cookbook and demos..."
+# install.ps1 offers the CUDA build of the libtorch this build used: the two
+# versions must agree, or std.torch would find no CUDA libtorch to load.
+$CacheTorch = Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^ETA_LIBTORCH_VER:STRING=(.+)$'
+$ScriptTorch = Select-String -LiteralPath (Join-Path $ProjectRoot "scripts\install.ps1") -Pattern '^\$TorchVersion\s*=\s*"([^"]+)"'
+if (-not $CacheTorch -or -not $ScriptTorch) { throw "libtorch version not found in CMakeCache.txt or install.ps1" }
+$BuiltTorchVer = $CacheTorch.Matches[0].Groups[1].Value.Trim()
+$OfferedTorchVer = $ScriptTorch.Matches[0].Groups[1].Value
+if ($BuiltTorchVer -ne $OfferedTorchVer) {
+    throw "install.ps1 offers libtorch $OfferedTorchVer but this build uses ${BuiltTorchVer}: update `$TorchVersion in scripts\install.ps1 and TORCH_VERSION in scripts\install.sh"
+}
 $helpers = @(
     (Join-Path $ProjectRoot "scripts\install.ps1"),
     (Join-Path $ProjectRoot "scripts\install.cmd"),

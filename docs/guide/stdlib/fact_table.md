@@ -42,7 +42,7 @@ bridge. Built on the `%fact-table-*` runtime primitives.
 | `(fact-table-group-count t cols)` | Count rows per distinct combination of `cols`. |
 | `(fact-table-group-sum t cols sum-col)` | Sum `sum-col` per group. |
 | `(fact-table-group-by t cols)` | Group rows by `cols`. |
-| `(fact-table-partition t pred)` | Two tables: rows passing and rows failing `pred`. |
+| `(fact-table-partition t col)` | An alist `((value . table) ...)`: one table per distinct value of column index `col`, holding its rows, in first-seen order. |
 
 ## CSV bridge
 

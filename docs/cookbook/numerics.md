@@ -23,12 +23,114 @@ etai <file>.etac
 ## Contents
 
 - [European Option Greeks (AAD)](#european-option-greeks-aad)
+- [Monte Carlo on Tensors](#monte-carlo-on-tensors)
+- [Monte Carlo on an Actor Pool](#monte-carlo-on-an-actor-pool)
+- [Implied Volatility](#implied-volatility)
+- [Factor Regressions per Desk](#factor-regressions-per-desk)
 - [AAD — Tape-Based Reverse-Mode AD](#aad--tape-based-reverse-mode-ad)
 - [SABR Model](#sabr-model)
 - [Portfolio LP](#portfolio-lp)
 - [Causal Portfolio Engine](#causal-portfolio-engine)
 - [Fact Tables](#fact-tables)
 - [Statistics](#statistics)
+
+---
+
+## Monte Carlo on Tensors
+
+`cookbook/numerics/mc-pricer.eta` · [source](https://github.com/lewismj/eta/blob/main/cookbook/numerics/mc-pricer.eta)
+
+A European call under Black-Scholes, 16384 paths of 16 steps, priced on a
+tensor three ways: antithetic pseudo-random normals drawn straight into the
+tensor by `fill-normal!`; Owen-scrambled Sobol points turned into normals by
+`norm-inv` and into increments by `random:brownian-bridge`, so the first
+Sobol dimension sets W(T); and the closed form. S0 and sigma are tensors
+that require grad, so one `backward` gives the pathwise delta and vega; the
+closed-form greeks come from `std.aad`'s `grad` over the Black-Scholes
+formula, and the example checks that the two agree.
+
+```scheme
+(defun mc-call (dw)
+  (let* ((s0 (tensor spot 'float64 #t))
+         (sigma (tensor vol 'float64 #t))
+         (w-t (matmul dw (ones (list time-steps) 'float64)))
+         (drift (t* (t- rate (t* 0.5 (tsquare sigma))) expiry))
+         (s-t (t* s0 (texp (t+ drift (t* sigma w-t)))))
+         (payoff (t* (relu (t- s-t strike)) (exp (- (* rate expiry)))))
+         (price (mean payoff)))
+    (backward price)
+    (list (item price) (item (torch/grad s0)) (item (torch/grad sigma)))))
+```
+
+---
+
+## Monte Carlo on an Actor Pool
+
+`cookbook/numerics/mc-pool.eta` · [source](https://github.com/lewismj/eta/blob/main/cookbook/numerics/mc-pool.eta)
+
+The same European call, priced by jobs on a `std.actor.pool` of four local
+workers. Every job is an independent replicate of 2048 paths, so the spread
+of the jobs gives a standard error. Pseudo-random jobs draw from their own
+stream of one seed, `(random:new seed 'stream k)`: no two jobs share numbers,
+and a job gives the same answer on any worker. Sobol jobs each use their own
+Owen scrambling (randomised quasi-Monte Carlo), with a Brownian bridge that
+puts the first Sobol dimension on W(T). The example checks both against the
+closed form, and that the Sobol replicates spread less.
+
+```scheme
+(defun price-job (job)                      ; a job is plain data: (method k)
+  (if (eq? (car job) 'pseudo) (pseudo-price (cadr job)) (sobol-price (cadr job))))
+
+(define workers (pool:start 'handler price-job 'local 4))
+(define pseudo-results (pool:map workers (jobs 'pseudo)))
+(define sobol-results (pool:map workers (jobs 'sobol)))
+(pool:stop workers)
+```
+
+---
+
+## Implied Volatility
+
+`cookbook/numerics/implied-vol.eta` · [source](https://github.com/lewismj/eta/blob/main/cookbook/numerics/implied-vol.eta)
+
+A Black-Scholes price and its greeks (delta, vega, rho, theta) from one
+`grad` sweep, checked against their closed forms; implied volatilities solved
+by `find-root` from prices made off a smile; and the implied volatility's own
+sensitivities. `find-root` records its root on the tape by the
+implicit-function theorem, so `grad` through the solve gives
+d(iv)/d(price) = 1/vega and d(iv)/d(spot) = -delta/vega without
+differentiating the solver's iterations.
+
+```scheme
+(defun implied (s k price)
+  (find-root (lambda (v) (- (bs-call s k rate v expiry) price)) 0.01 2.0))
+
+;; d(iv)/d(price) and d(iv)/d(spot), through the solve
+(grad (lambda (price s) (implied s 110.0 price)) (list market-price spot))
+```
+
+---
+
+## Factor Regressions per Desk
+
+`cookbook/numerics/factor-desks.eta` · [source](https://github.com/lewismj/eta/blob/main/cookbook/numerics/factor-desks.eta)
+
+Three desks' daily returns, driven by market, size and value factors with
+different loadings, written to a CSV file and loaded as a fact table.
+`stats:aggregate` gives each desk's mean, standard deviation and count in one
+call; `fact-table-partition` splits the table by desk and `stats:ols-multi`
+regresses each desk's return on the factor columns by name, recovering the
+loadings the data was made with.
+
+```scheme
+(define returns (fact-table-load-csv path))
+(stats:aggregate returns 'desk '((mean ret) (stddev ret) (count)))
+
+(for-each (lambda (part)
+            (println (stats:ols-multi-coefficients
+                       (stats:ols-multi (cdr part) 'ret '(mkt smb hml)))))
+          (fact-table-partition returns 1))   ; column 1 is desk
+```
 
 ---
 

@@ -1,0 +1,117 @@
+;;; implied-vol.eta - Black-Scholes price, AAD greeks and implied volatility
+;;;
+;;;   * The price of a European call, and its greeks (delta, vega, rho and
+;;;     theta) from one reverse sweep of std.aad's `grad`, checked against
+;;;     their closed forms.
+;;;   * Implied volatility: for calls priced off a volatility smile, find-root
+;;;     solves for the volatility that gives each price back, recovering the
+;;;     smile.
+;;;   * The implied volatility's own sensitivities. find-root records the
+;;;     root on the tape by the implicit-function theorem, so `grad` through
+;;;     the solve gives d(iv)/d(price) = 1/vega and d(iv)/d(spot) =
+;;;     -delta/vega without differentiating the solver's iterations.
+;;;
+;;; The example checks every number against its closed form and raises if
+;;; one is off.
+;;;
+;;; Run:  etai cookbook/numerics/implied-vol.eta
+
+(module implied-vol
+  (import std.core std.io std.math std.aad)
+  (begin
+
+    (define spot 100.0)
+    (define rate 0.03)
+    (define expiry 0.5)
+
+    (defun bs-call (s k r sigma t)
+      (let* ((sd (* sigma (sqrt t)))
+             (d1 (/ (+ (log (/ s k)) (* (+ r (* 0.5 (* sigma sigma))) t)) sd))
+             (d2 (- d1 sd)))
+        (- (* s (norm-cdf d1)) (* (* k (exp (- 0.0 (* r t)))) (norm-cdf d2)))))
+
+    (defun check (what got want tolerance)
+      (when (> (abs (- got want)) (* tolerance (max 1.0 (abs want))))
+        (error "implied-vol: wrong" what got want)))
+
+    (defun show (label x)
+      (display label) (display (/ (round (* x 1000000.0)) 1000000.0)) (newline))
+
+    ;; -- Price and greeks by AAD ---------------------------------------------
+    (define strike 100.0)
+    (define vol 0.2)
+
+    ;; One sweep: the price and its gradient in (s sigma r t).
+    (define priced
+      (grad (lambda (s sigma r t) (bs-call s strike r sigma t))
+            (list spot vol rate expiry)))
+    (define price (car priced))
+    (define greeks (cadr priced))
+
+    ;; The closed forms.
+    (define sd (* vol (sqrt expiry)))
+    (define d1 (/ (+ (log (/ spot strike)) (* (+ rate (* 0.5 (* vol vol))) expiry)) sd))
+    (define d2 (- d1 sd))
+    (define discount (exp (- 0.0 (* rate expiry))))
+
+    (println "European call, S = 100, K = 100, r = 3%, sigma = 20%, T = 0.5")
+    (show "  price  " price)
+    (show "  delta  " (vector-ref greeks 0))
+    (show "  vega   " (vector-ref greeks 1))
+    (show "  rho    " (vector-ref greeks 2))
+    (show "  theta  " (- 0.0 (vector-ref greeks 3)))   ; theta is -dV/dT
+
+    (check "delta" (vector-ref greeks 0) (norm-cdf d1) 1e-10)
+    (check "vega" (vector-ref greeks 1) (* (* spot (norm-pdf d1)) (sqrt expiry)) 1e-10)
+    (check "rho" (vector-ref greeks 2) (* (* (* strike expiry) discount) (norm-cdf d2)) 1e-10)
+    (check "theta" (- 0.0 (vector-ref greeks 3))
+           (- (- 0.0 (/ (* (* spot (norm-pdf d1)) vol) (* 2.0 (sqrt expiry))))
+              (* (* (* rate strike) discount) (norm-cdf d2)))
+           1e-10)
+
+    ;; -- Implied volatility off a smile -------------------------------------
+    ;; Market prices made from a smile, then solved back for the volatility.
+    (defun smile (k) (+ 0.2 (* 0.4 (square (log (/ k spot))))))
+
+    (defun implied (s k price)
+      (find-root (lambda (v) (- (bs-call s k rate v expiry) price)) 0.01 2.0))
+
+    (newline)
+    (println "strike  price      implied vol  smile vol")
+    (for-each
+      (lambda (k)
+        (let* ((market (bs-call spot k rate (smile k) expiry))
+               (iv (implied spot k market)))
+          (display k) (display "    ")
+          (display (/ (round (* market 10000.0)) 10000.0)) (display "    ")
+          (display (/ (round (* iv 1000000.0)) 1000000.0)) (display "     ")
+          (display (/ (round (* (smile k) 1000000.0)) 1000000.0)) (newline)
+          (check "implied vol" iv (smile k) 1e-9)))
+      '(80.0 90.0 100.0 110.0 120.0))
+
+    ;; -- The implied volatility's sensitivities, through the solve ---------
+    ;; At K = 110: grad of the solve in (price spot).
+    (define k-wing 110.0)
+    (define market-wing (bs-call spot k-wing rate (smile k-wing) expiry))
+    (define iv-grad
+      (grad (lambda (price s) (implied s k-wing price)) (list market-wing spot)))
+    (define iv-wing (car iv-grad))
+
+    ;; delta and vega at the implied vol, from a second sweep.
+    (define at-iv
+      (cadr (grad (lambda (s sigma) (bs-call s k-wing rate sigma expiry)) (list spot iv-wing))))
+    (define wing-delta (vector-ref at-iv 0))
+    (define wing-vega (vector-ref at-iv 1))
+
+    (newline)
+    (println "implied vol at K = 110, and its sensitivities through find-root")
+    (show "  d(iv)/d(price)  " (vector-ref (cadr iv-grad) 0))
+    (show "  1 / vega        " (/ 1.0 wing-vega))
+    (show "  d(iv)/d(spot)   " (vector-ref (cadr iv-grad) 1))
+    (show "  -delta / vega   " (- 0.0 (/ wing-delta wing-vega)))
+
+    (check "d(iv)/d(price)" (vector-ref (cadr iv-grad) 0) (/ 1.0 wing-vega) 1e-6)
+    (check "d(iv)/d(spot)" (vector-ref (cadr iv-grad) 1) (- 0.0 (/ wing-delta wing-vega)) 1e-6)
+
+    (newline)
+    (println "greeks and implied vols match their closed forms")))

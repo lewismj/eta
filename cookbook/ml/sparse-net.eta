@@ -1,0 +1,163 @@
+;;; sparse-net.eta - a sparse-input net, trained, checkpointed and resumed
+;;;
+;;; The shape of an NNUE-style evaluator: each sample is a bag of a few
+;;; active features out of many, summed by an embedding bag; a bucket number
+;;; per sample picks one of several small layers (`index` into a stack of
+;;; weights, applied with `bmm`); CReLU is `tclamp` to [0, 1]. The net learns
+;;; to imitate a "teacher" net of the same shape with other weights.
+;;;
+;;; It uses each part of std.torch a training loop needs: free parameters
+;;; drawn from std.random generators (the same numbers on CPU and GPU),
+;;; integer tensors, Adam over a list of tensors, a learning-rate drop,
+;;; weight clipping in place, with-no-grad, and a checkpoint of parameters
+;;; and optimiser state from which a second run resumes.
+;;;
+;;; It runs on the default device: the GPU when the CUDA libtorch is
+;;; installed (install.cmd -CudaOnly, install.sh --cuda-only) on a machine with an
+;;; NVIDIA driver, else the CPU. ETA_TORCH_DEVICE=cpu
+;;; keeps it on the CPU.
+;;;
+;;; Run:  etai cookbook/ml/sparse-net.eta
+
+(module sparse-net
+  (import std.core std.io std.random std.time std.torch)
+  (begin
+
+    (define features 512)    ; sparse inputs
+    (define active 8)        ; active features per sample
+    (define hidden 16)       ; embedding width
+    (define buckets 4)       ; per-bucket layers
+    (define outputs 8)       ; width of each bucket layer
+    (define batch 1024)
+    (define steps 60)
+    (define resume-at 30)
+
+    ;; -- Parameters ------------------------------------------------------
+    ;; Each is a free parameter (any shape), drawn from a std.random
+    ;; generator, so a seed gives the same net on any device.
+
+    (defun scaled-normals (shape scale g)
+      (parameter (t* (randn shape g) scale)))
+
+    (defun make-net (seed)
+      (let ((g (random:new seed)))
+        (list (cons 'embedding (parameter (t+ (t* (randn (list features hidden) g) 0.05) (/ 0.8 active))))
+              (cons 'bucket-weight (scaled-normals (list buckets hidden outputs) (/ 1.0 hidden) g))
+              (cons 'bucket-bias (parameter (fill! (zeros (list buckets outputs)) 0.25)))
+              (cons 'out (scaled-normals (list outputs) 1.0 g)))))
+
+    (defun param (net name) (cdr (assq name net)))
+
+    ;; -- The net -----------------------------------------------------------
+    ;; indices: the active features of every sample, one after another;
+    ;; offsets: where each sample's start; bucket: one per sample.
+    (defun net-forward (net indices offsets bucket)
+      (let* ((h (tclamp (embedding-bag (param net 'embedding) indices offsets 'sum) 0.0 1.0))
+             (w (index (param net 'bucket-weight) bucket))
+             (b (index (param net 'bucket-bias) bucket))
+             (z (tclamp (t+ (reshape (bmm (unsqueeze h 1) w) (shape b)) b) 0.0 1.0)))
+        (sigmoid (matmul z (param net 'out)))))
+
+    ;; -- Data --------------------------------------------------------------
+    ;; Integer tensors from uniform draws: floor(u * n) for u in [0, 1).
+    (defun random-integers (count n g)
+      (to-dtype (t* (uniform! (zeros (list count) 'float64) g) n) 'int64))
+
+    (define data-g (random:new 7 'stream 1))
+    (define indices (random-integers (* batch active) features data-g))
+    (define offsets (arange 0 (* batch active) active 'int64))
+    (define bucket (random-integers batch buckets data-g))
+    (define teacher (make-net 99))
+    (define target (with-no-grad (lambda () (net-forward teacher indices offsets bucket))))
+
+    ;; -- Training ----------------------------------------------------------
+
+    (defun loss-of (net) (mse-loss (net-forward net indices offsets bucket) target))
+
+    ;; Steps from .. to-1: Adam, the learning rate halved at step 40, and the
+    ;; bucket weights clipped to [-2, 2] after each step. Returns the last loss.
+    (defun fit! (net opt from to)
+      (let loop ((k from) (loss-value 0.0))
+        (if (= k to)
+          loss-value
+          (begin
+            (when (= k 40) (set-optim-lr! opt (/ (optim-lr opt) 2.0)))
+            (optim-zero-grad! opt)
+            (let ((loss (loss-of net)))
+              (backward loss)
+              (step! opt)
+              (clamp! (param net 'bucket-weight) -2.0 2.0)
+              (loop (+ k 1) (item loss)))))))
+
+    (defun adam-for (net) (adam (map cdr net) 0.02))
+
+    (defun temp-path (suffix)
+      (let ((base (temp-file))) (delete-file base) (string-append base suffix)))
+
+    (display "sparse-net on ")
+    (display (default-device))
+    (display ": ")
+    (display batch)
+    (display " samples, ")
+    (display active)
+    (display " of ")
+    (display features)
+    (display " features active, ")
+    (display buckets)
+    (display " buckets")
+    (newline)
+
+    (define net (make-net 1))
+    (define opt (adam-for net))
+    (define first-loss (item (loss-of net)))
+
+    (define start (time:monotonic-ms))
+    (fit! net opt 0 resume-at)
+    (cuda-synchronize)
+    (define elapsed (max 1 (- (time:monotonic-ms) start)))
+
+    ;; -- Checkpoint at step 30, then on to the end ---------------------------
+    (define params-path (temp-path ".pt"))
+    (define optim-path (temp-path ".pt"))
+    (save-tensors net params-path)
+    (optim-save opt optim-path)
+    (define final-loss (fit! net opt resume-at steps))
+
+    ;; -- A second run from the checkpoint: new tensors, new optimiser -----
+    (define resumed
+      (map (lambda (entry) (cons (car entry) (parameter (to-device (cdr entry) (default-device)))))
+           (load-tensors params-path)))
+    (define resumed-opt (adam-for resumed))
+    (optim-load! resumed-opt optim-path)
+    (define resumed-loss (fit! resumed resumed-opt resume-at steps))
+    (delete-file params-path)
+    (delete-file optim-path)
+
+    (display "  loss: ")
+    (display first-loss)
+    (display " at the start, ")
+    (display final-loss)
+    (display " after ")
+    (display steps)
+    (display " steps")
+    (newline)
+    (display "  resumed from step ")
+    (display resume-at)
+    (display ": ")
+    (display resumed-loss)
+    (display " (differs by ")
+    (display (abs (- resumed-loss final-loss)))
+    (display ")")
+    (newline)
+    (display "  ")
+    (display (exact (round (/ (* resume-at 1000.0) elapsed))))
+    (display " steps per second")
+    (newline)
+
+    ;; Training must have made progress, and the resumed run must be the
+    ;; same run. On the GPU, embedding-bag's backward adds in no fixed order,
+    ;; so the two agree to rounding there rather than exactly.
+    (unless (< final-loss first-loss)
+      (error "sparse-net: the loss did not fall" first-loss final-loss))
+    (unless (< (abs (- resumed-loss final-loss)) 1e-5)
+      (error "sparse-net: the resumed run differs" final-loss resumed-loss))))

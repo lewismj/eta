@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "eta/native/libtorch_runtime.h"
 #include "eta/native/sdk.h"
 #include "eta/native/runtime_binding.h"
 #include "eta/package/lockfile.h"
@@ -482,6 +483,9 @@ std::expected<void, SidecarLoaderError> SidecarLoader::load_impl(
             });
         }
     }
+
+    /// Before the library loads: which libtorch it will bind to (libtorch_runtime.h).
+    libtorch::prepare_for_sidecar(sidecar.spec.entrypoint == "eta_register_torch_extension_v1");
 
 #if defined(_WIN32)
     const auto load_result = load_library_with_dependencies(sidecar.artifact_path);

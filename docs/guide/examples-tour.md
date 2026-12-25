@@ -53,6 +53,9 @@ sections build on each other and culminate in
 | :-------------------------------------------- | :------------------------------------------------- | :---------- |
 | [`aad.eta`](../../cookbook/numerics/aad.eta)           | Reverse-mode AD primer, `grad`                     | [AAD](./reference/aad.md) |
 | [`european.eta`](../../cookbook/numerics/european.eta) | Black–Scholes Greeks (1st & 2nd order)             | [European options](./reference/european.md) |
+| [`mc-pricer.eta`](../../cookbook/numerics/mc-pricer.eta) | Monte Carlo on tensors: pseudo-random and Sobol paths, pathwise greeks vs std.aad | [Numerics cookbook](../cookbook/numerics.md#monte-carlo-on-tensors) |
+| [`mc-pool.eta`](../../cookbook/numerics/mc-pool.eta) | Monte Carlo on an actor pool: per-job streams, randomised Sobol with a Brownian bridge | [Numerics cookbook](../cookbook/numerics.md#monte-carlo-on-an-actor-pool) |
+| [`implied-vol.eta`](../../cookbook/numerics/implied-vol.eta) | Black–Scholes greeks by AAD, implied vol by `find-root`, its sensitivities through the solve | [Numerics cookbook](../cookbook/numerics.md#implied-volatility) |
 | [`sabr.eta`](../../cookbook/numerics/sabr.eta)         | SABR vol surface, Hagan approximation              | [SABR](./reference/sabr.md) |
 | [`xva.eta`](../../cookbook/numerics/xva.eta)           | CVA / FVA sensitivities via AAD                    | [XVA](./reference/xva.md) |
 | [`xva-wwr/`](../../cookbook/xva-wwr/)         | Wrong-Way Risk via do-interventions                | [XVA with WWR](../featured/xva-wwr.md) |
@@ -65,7 +68,9 @@ sections build on each other and culminate in
 | Example                                       | Topic                                  |
 | :-------------------------------------------- | :------------------------------------- |
 | [`stats.eta`](../../cookbook/numerics/stats.eta)       | Descriptive stats, OLS                 |
+| [`factor-desks.eta`](../../cookbook/numerics/factor-desks.eta) | Fact table from CSV: per-desk statistics, factor regressions by column name |
 | [`torch.eta`](../../cookbook/ml/torch.eta)       | libtorch tensor / autograd basics      |
+| [`sparse-net.eta`](../../cookbook/ml/sparse-net.eta) | Sparse-input net: embedding bag, per-bucket layers, checkpoint and resume |
 | [`tests/torch/`](../../cookbook/tests/torch/) | Layer / optimiser smoke tests          |
 
 > Reference: [Stats](./reference/stats.md), [Torch](./reference/torch.md).

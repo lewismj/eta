@@ -743,7 +743,7 @@ BOOST_AUTO_TEST_CASE(prim_nn_sequential_forward_via_env) {
     BOOST_TEST(is_mod == True);
 
     /// Forward pass
-    auto input = expect_ok(tf::make_tensor(heap, torch::randn({1, 4}, torch::kFloat64)));
+    auto input = expect_ok(tf::make_tensor(heap, torch::randn({1, 4}, torch::kFloat32)));
     auto output = expect_ok(env.specs()[*fwd_idx].func({seq, input}));
     auto* tp = heap.try_get_as<ObjectKind::Tensor, TensorPtr>(ops::payload(output));
     BOOST_REQUIRE(tp);
@@ -768,7 +768,7 @@ BOOST_AUTO_TEST_CASE(prim_nn_sequential_single_layer) {
     auto l1  = expect_ok(env.specs()[lin_idx].func({mk(3), mk(2)}));
     auto seq = expect_ok(env.specs()[seq_idx].func({l1}));
 
-    auto input  = expect_ok(tf::make_tensor(heap, torch::randn({1, 3}, torch::kFloat64)));
+    auto input  = expect_ok(tf::make_tensor(heap, torch::randn({1, 3}, torch::kFloat32)));
     auto output = expect_ok(env.specs()[fwd_idx].func({seq, input}));
     auto* tp = get_tensor(heap, output);
     BOOST_REQUIRE(tp);
@@ -797,7 +797,7 @@ BOOST_AUTO_TEST_CASE(prim_nn_sequential_deep_network) {
     auto seq = expect_ok(env.specs()[seq_idx].func({l1, r1, l2, r2, l3}));
 
     /// Forward with batch of 5
-    auto input  = expect_ok(tf::make_tensor(heap, torch::randn({5, 2}, torch::kFloat64)));
+    auto input  = expect_ok(tf::make_tensor(heap, torch::randn({5, 2}, torch::kFloat32)));
     auto output = expect_ok(env.specs()[fwd_idx].func({seq, input}));
     auto* tp = get_tensor(heap, output);
     BOOST_REQUIRE(tp);
@@ -823,7 +823,7 @@ BOOST_AUTO_TEST_CASE(prim_nn_sequential_with_sigmoid) {
     auto sig = expect_ok(env.specs()[sig_idx].func({}));
     auto seq = expect_ok(env.specs()[seq_idx].func({l1, sig}));
 
-    auto input  = expect_ok(tf::make_tensor(heap, torch::randn({1, 4}, torch::kFloat64)));
+    auto input  = expect_ok(tf::make_tensor(heap, torch::randn({1, 4}, torch::kFloat32)));
     auto output = expect_ok(env.specs()[fwd_idx].func({seq, input}));
     auto* tp = get_tensor(heap, output);
     BOOST_REQUIRE(tp);
@@ -851,7 +851,7 @@ BOOST_AUTO_TEST_CASE(prim_nn_sequential_with_dropout) {
     auto l2   = expect_ok(env.specs()[lin_idx].func({mk(4), mk(1)}));
     auto seq  = expect_ok(env.specs()[seq_idx].func({l1, drop, l2}));
 
-    auto input = expect_ok(tf::make_tensor(heap, torch::ones({1, 4}, torch::kFloat64)));
+    auto input = expect_ok(tf::make_tensor(heap, torch::ones({1, 4}, torch::kFloat32)));
     auto out = expect_ok(env.specs()[fwd_idx].func({seq, input}));
     auto* tp = get_tensor(heap, out);
     BOOST_REQUIRE(tp);
@@ -1091,8 +1091,10 @@ BOOST_AUTO_TEST_CASE(prim_torch_fact_table_to_tensor_via_env) {
     BOOST_REQUIRE(tp);
     BOOST_TEST(tp->tensor.sizes() == std::vector<int64_t>({2, 2}));
 
-    auto expected = torch::tensor({{1.0, 100.0}, {3.0, 300.0}}, torch::kFloat64);
-    BOOST_TEST(torch::allclose(tp->tensor, expected, 1e-10, 1e-10));
+    /// The default dtype, float32; the values are exact in it.
+    BOOST_TEST(tp->tensor.scalar_type() == torch::kFloat32);
+    auto expected = torch::tensor({{1.0, 100.0}, {3.0, 300.0}}, torch::kFloat32);
+    BOOST_TEST(torch::equal(tp->tensor, expected));
 }
 
 BOOST_AUTO_TEST_CASE(prim_torch_column_l2_norm_via_env) {
@@ -1480,7 +1482,7 @@ BOOST_AUTO_TEST_CASE(prim_nn_linear_forward_via_env) {
     BOOST_TEST(count_list(heap, params) == 2);
 
     /// forward
-    auto input  = expect_ok(tf::make_tensor(heap, torch::randn({1, 4}, torch::kFloat64)));
+    auto input  = expect_ok(tf::make_tensor(heap, torch::randn({1, 4}, torch::kFloat32)));
     auto output = expect_ok(env.specs()[*env.lookup("nn/forward")].func({lin, input}));
     auto* tp = get_tensor(heap, output);
     BOOST_REQUIRE(tp);
@@ -1541,9 +1543,9 @@ BOOST_AUTO_TEST_CASE(prim_sequential_training_converges_via_env) {
     auto opt = expect_ok(env.specs()[adam_idx].func({net, mk_dbl(0.01)}));
 
     auto x = expect_ok(tf::make_tensor(heap,
-        torch::tensor({{1.0},{2.0},{3.0},{4.0}}, torch::kFloat64)));
+        torch::tensor({{1.0},{2.0},{3.0},{4.0}}, torch::kFloat32)));
     auto y = expect_ok(tf::make_tensor(heap,
-        torch::tensor({{3.0},{5.0},{7.0},{9.0}}, torch::kFloat64)));
+        torch::tensor({{3.0},{5.0},{7.0},{9.0}}, torch::kFloat32)));
 
     double first_loss = 0, last_loss = 0;
     for (int epoch = 0; epoch < 300; ++epoch) {
@@ -1664,10 +1666,11 @@ BOOST_AUTO_TEST_CASE(a_libtorch_exception_becomes_an_error_naming_the_primitive)
                    .rfind("torch/reshape: ", 0) == 0u);
 }
 
-BOOST_AUTO_TEST_CASE(tensors_default_to_float64_and_take_a_dtype) {
+BOOST_AUTO_TEST_CASE(tensors_default_to_float32_and_take_a_dtype) {
     TorchEnv e;
     auto two = expect_ok(make_cons(e.heap, expect_ok(ops::encode(int64_t(2))), Nil));
-    BOOST_TEST(e.get(expect_ok(e.call("torch/zeros", {two}))).scalar_type() == torch::kFloat64);
+    BOOST_TEST(e.get(expect_ok(e.call("torch/zeros", {two}))).scalar_type() == torch::kFloat32);
+    BOOST_TEST(e.get(expect_ok(e.call("torch/zeros", {two, e.sym("float64")}))).scalar_type() == torch::kFloat64);
     BOOST_TEST(e.get(expect_ok(e.call("torch/zeros", {two, e.sym("int32")}))).scalar_type() == torch::kInt32);
     BOOST_TEST(e.get(expect_ok(e.call("torch/ones", {two, e.sym("uint8")}))).scalar_type() == torch::kUInt8);
     BOOST_TEST(e.get(expect_ok(e.call("torch/randn", {two, e.sym("float32")}))).scalar_type() == torch::kFloat32);
@@ -1681,18 +1684,18 @@ BOOST_AUTO_TEST_CASE(tensors_default_to_float64_and_take_a_dtype) {
 BOOST_AUTO_TEST_CASE(set_default_dtype_changes_new_tensors_and_modules) {
     TorchEnv e;
     auto two = expect_ok(make_cons(e.heap, expect_ok(ops::encode(int64_t(2))), Nil));
-    BOOST_TEST(e.symbol_name(expect_ok(e.call("torch/default-dtype", {}))) == "float64");
-    expect_ok(e.call("torch/set-default-dtype!", {e.sym("float32")}));
+    BOOST_TEST(e.symbol_name(expect_ok(e.call("torch/default-dtype", {}))) == "float32");
+    expect_ok(e.call("torch/set-default-dtype!", {e.sym("float64")}));
     auto z = e.get(expect_ok(e.call("torch/zeros", {two}))).scalar_type();
     auto lin = expect_ok(e.call("nn/linear", {expect_ok(ops::encode(int64_t(2))), expect_ok(ops::encode(int64_t(1)))}));
     auto* mp = e.heap.try_get_as<ObjectKind::NNModule, NNModulePtr>(ops::payload(lin));
     BOOST_REQUIRE(mp);
     auto w = mp->module->parameters()[0].scalar_type();
-    expect_ok(e.call("torch/set-default-dtype!", {e.sym("float64")}));
-    BOOST_TEST(z == torch::kFloat32);
-    BOOST_TEST(w == torch::kFloat32);
+    expect_ok(e.call("torch/set-default-dtype!", {e.sym("float32")}));
+    BOOST_TEST(z == torch::kFloat64);
+    BOOST_TEST(w == torch::kFloat64);
     BOOST_TEST(!e.call("torch/set-default-dtype!", {e.sym("int64")}).has_value());
-    BOOST_TEST(e.symbol_name(expect_ok(e.call("torch/default-dtype", {}))) == "float64");
+    BOOST_TEST(e.symbol_name(expect_ok(e.call("torch/default-dtype", {}))) == "float32");
 }
 
 BOOST_AUTO_TEST_CASE(to_list_and_item_follow_the_dtype) {
@@ -1729,7 +1732,7 @@ BOOST_AUTO_TEST_CASE(arithmetic_takes_a_number_for_either_argument) {
     BOOST_TEST(e.get(expect_ok(e.call("torch/mul", {f, half}))).scalar_type() == torch::kFloat32);
     auto i = e.tensor(torch::ones({2}, torch::kInt64));
     BOOST_TEST(e.get(expect_ok(e.call("torch/mul", {i, two}))).scalar_type() == torch::kInt64);
-    BOOST_TEST(e.get(expect_ok(e.call("torch/mul", {i, half}))).scalar_type() == torch::kFloat64);
+    BOOST_TEST(e.get(expect_ok(e.call("torch/mul", {i, half}))).scalar_type() == torch::kFloat32);
 
     /// Gradients flow through the tensor operand.
     auto g = torch::tensor({3.0}, torch::TensorOptions().dtype(torch::kFloat64).requires_grad(true));

@@ -66,9 +66,17 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 
 ### Statistics and machine learning
 
+Which module a numeric name is in:
+
+- `std.math` takes numbers or functions and gives numbers: elementary and special functions, root finding, integration, 1-D minimisation.
+- `std.random` makes random and quasi-random numbers: generators, streams, uniform, normal and integer draws, Sobol points, Brownian bridges.
+- `std.stats` is about data and probability: samples, regression, tests, distributions. `stats:sample` draws from a distribution with a `std.random` generator.
+- `std.aad` holds the differentiation drivers (`grad`, `check-grad`, ...); the derivatives of `std.math` functions are on the tape, so differentiating needs no other import.
+- `std.torch` is tensors: anything over a whole array, on the CPU or the GPU. Its random draws can take a `std.random` generator.
+
 - [std.stats](stdlib/stats.md) - Descriptive statistics, t-tests and OLS on sequences or fact tables; distributions, fitting, goodness-of-fit tests, rolling and exponentially weighted windows.
 - [std.aad](stdlib/aad.md) - Reverse-mode AD helpers.
-- [std.torch](stdlib/torch.md) - libtorch tensors, NN, optimizers over modules or free parameters, no-grad, binary data in, checkpoints PyTorch can read.
+- [std.torch](stdlib/torch.md) - libtorch tensors, NN, optimizers over modules or free parameters, no-grad, binary data in, checkpoints PyTorch can read; on the GPU when the installer has added the CUDA libtorch.
 - [std.ml.tree](stdlib/ml/tree.md) - Regression CART.
 - [std.ml.forest](stdlib/ml/forest.md) - Bagged regression forests.
 - [std.random](stdlib/random.md) - Random numbers that replay from a seed (Philox, xoshiro), streams for actors, bulk fills, Sobol points, Brownian bridges, secure bytes.

@@ -1,0 +1,118 @@
+;;; factor-desks.eta - factor regressions and per-desk statistics on a CSV
+;;;
+;;; Three desks' daily returns, each driven by three factors (market, size,
+;;; value) with its own loadings, are written to a CSV file and loaded back
+;;; as a fact table. Then, on the table:
+;;;
+;;;   * stats:aggregate gives each desk's mean, standard deviation and count
+;;;     in one call;
+;;;   * fact-table-partition splits the table by desk, and stats:ols-multi
+;;;     regresses each desk's return on the factor columns by name,
+;;;     recovering the loadings the data was made with.
+;;;
+;;; The data comes from a std.random generator with a fixed seed, so every
+;;; run gives the same numbers. The example checks the fitted loadings
+;;; against the true ones and raises if they are off.
+;;;
+;;; Run:  etai cookbook/numerics/factor-desks.eta
+
+(module factor-desks
+  (import std.core std.io std.fs std.random std.stats std.fact_table)
+  (begin
+
+    (define days 250)
+    (define factor-sd 0.01)
+    (define noise-sd 0.002)
+
+    ;; Each desk: name, daily alpha, then its market, size and value loadings.
+    (define desks
+      '(("rates"    0.0002 0.2 -0.1  0.5)
+        ("equities" 0.0004 1.1  0.4 -0.2)
+        ("credit"   0.0001 0.5  0.1  0.3)))
+
+    ;; -- The CSV -------------------------------------------------------------
+    ;; day,desk,mkt,smb,hml,ret: one row per desk per day, the factors shared
+    ;; by the desks on a day.
+    (defun write-line (port fields)
+      (let loop ((cells fields) (first? #t))
+        (when (pair? cells)
+          (unless first? (display "," port))
+          (display (car cells) port)
+          (loop (cdr cells) #f)))
+      (display "\n" port))
+
+    (defun desk-return (desk mkt smb hml noise)
+      (let ((b (cdr desk)))
+        (+ (+ (car b) (* (cadr b) mkt))
+           (+ (+ (* (caddr b) smb) (* (list-ref b 3) hml)) noise))))
+
+    (defun write-csv (path)
+      (let ((g (random:new 2026)) (port (open-output-file path)))
+        (write-line port '("day" "desk" "mkt" "smb" "hml" "ret"))
+        (let day-loop ((day 0))
+          (when (< day days)
+            (let* ((mkt (* factor-sd (random:normal! g)))
+                   (smb (* factor-sd (random:normal! g)))
+                   (hml (* factor-sd (random:normal! g))))
+              (for-each
+                (lambda (desk)
+                  (write-line port
+                    (list day (car desk) mkt smb hml
+                          (desk-return desk mkt smb hml (* noise-sd (random:normal! g))))))
+                desks))
+            (day-loop (+ day 1))))
+        (close-output-port port)))
+
+    (define path (fs:temp-file))
+    (write-csv path)
+    (define returns (fact-table-load-csv path))
+    (fs:delete-file path)
+
+    (println (string-append "loaded " (number->string (fact-table-row-count returns)) " rows"))
+
+    ;; -- Per-desk statistics: one call ---------------------------------------
+    ;; Columns: desk mean-ret stddev-ret count, a row per desk.
+    (define by-desk (stats:aggregate returns 'desk '((mean ret) (stddev ret) (count))))
+
+    (defun bp (x) (/ (round (* x 1000000.0)) 100.0))   ; a return in basis points, 2 dp
+
+    (newline)
+    (println "desk       mean (bp)  stddev (bp)  days")
+    (let loop ((i 0))
+      (when (< i (fact-table-row-count by-desk))
+        (let ((row (fact-table-row by-desk i)))
+          (display (car row)) (display "  ")
+          (display (bp (cadr row))) (display "  ")
+          (display (bp (caddr row))) (display "  ")
+          (display (list-ref row 3)) (newline)
+          (unless (= (list-ref row 3) days)
+            (error "factor-desks: wrong day count" (car row) (list-ref row 3))))
+        (loop (+ i 1))))
+
+    ;; -- Factor regressions, one per desk ------------------------------------
+    (define factors '(mkt smb hml))
+
+    (defun check-loading (desk factor fitted want)
+      (when (> (abs (- fitted want)) 0.08)
+        (error "factor-desks: loading off" desk factor fitted want)))
+
+    (newline)
+    (println "desk       mkt     smb     hml     r2")
+    (for-each
+      (lambda (part)
+        (let* ((name (car part))
+               (fit (stats:ols-multi (cdr part) 'ret factors))
+               (coefs (stats:ols-multi-coefficients fit))
+               (want (cdr (assoc name desks))))
+          (display name) (display "  ")
+          (for-each (lambda (f) (display (/ (round (* (cdr (assq f coefs)) 1000.0)) 1000.0)) (display "  "))
+                    factors)
+          (display (/ (round (* (stats:ols-multi-r-squared fit) 1000.0)) 1000.0))
+          (newline)
+          (check-loading name 'mkt (cdr (assq 'mkt coefs)) (cadr want))
+          (check-loading name 'smb (cdr (assq 'smb coefs)) (caddr want))
+          (check-loading name 'hml (cdr (assq 'hml coefs)) (list-ref want 3))))
+      (fact-table-partition returns 1))   ; column 1 is desk
+
+    (newline)
+    (println "fitted loadings match the ones the data was made with")))

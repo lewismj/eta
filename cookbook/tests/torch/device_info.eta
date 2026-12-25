@@ -31,12 +31,12 @@
               "gpu-count returns non-negative"
               (lambda () (assert-true (>= (gpu-count) 0) "gpu-count >= 0")))
             (make-test
-              "tensor device is cpu"
+              "a new tensor is on the default device"
               (lambda ()
                 (let ((d (device (ones '(2 3)))))
                   (assert-true (string? d) "device should return string")
-                  ;; The device string for CPU tensors is "cpu"
-                  (assert-equal "cpu" d "device should be cpu"))))
+                  ;; "cpu", or "cuda:0" when CUDA started
+                  (assert-equal (default-device) d "device should be the default device"))))
             (make-test
               "to-cpu roundtrip"
               (lambda ()

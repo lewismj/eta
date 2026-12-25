@@ -1,0 +1,128 @@
+;;; mc-pool.eta - Monte Carlo on an actor pool: pseudo-random against Sobol
+;;;
+;;; A European call under Black-Scholes, 16 time steps, priced by jobs on a
+;;; std.actor.pool of four local workers. Each job prices 2048 paths, and
+;;; the jobs are independent replicates, so their spread gives a standard
+;;; error:
+;;;
+;;;   * pseudo-random: job k draws from its own stream of one seed,
+;;;     (random:new seed 'stream k), so the jobs never share numbers and a
+;;;     job gives the same answer on any worker, or run twice;
+;;;   * Sobol with a Brownian bridge: job k uses its own Owen scrambling of
+;;;     the Sobol sequence (randomised quasi-Monte Carlo). The bridge puts
+;;;     the first Sobol dimension on W(T), the one the payoff depends on most.
+;;;
+;;; Both are checked against the closed form, and the Sobol replicates must
+;;; spread less than the pseudo-random ones for the same number of paths.
+;;;
+;;; Run:  etai cookbook/numerics/mc-pool.eta
+
+(module mc-pool
+  (import std.core std.io std.math std.random std.stats std.actor.pool)
+  (begin
+
+    (define spot 100.0)
+    (define strike 105.0)
+    (define rate 0.03)
+    (define vol 0.2)
+    (define expiry 1.0)
+    (define steps 16)
+    (define paths 2048)
+    (define jobs-per-method 8)
+    (define seed 2026)
+
+    (define dt (/ expiry steps))
+    (define drift (* (- rate (* 0.5 (* vol vol))) expiry))
+    (define discount (exp (- 0.0 (* rate expiry))))
+
+    ;; The discounted payoff of a path that ends with W(T) = w.
+    (defun payoff (w)
+      (* discount (max 0.0 (- (* spot (exp (+ drift (* vol w)))) strike))))
+
+    ;; -- One job each way: the mean payoff over its paths --------------------
+    (defun pseudo-price (k)
+      (let* ((g (random:new seed 'stream k))
+             (z (random:normal-vector! g (* paths steps)))
+             (root-dt (sqrt dt)))
+        (let path-loop ((p 0) (total 0.0))
+          (if (= p paths)
+            (/ total paths)
+            (let step-loop ((i 0) (w 0.0))
+              (if (= i steps)
+                (path-loop (+ p 1) (+ total (payoff w)))
+                (step-loop (+ i 1) (+ w (* root-dt (vector-ref z (+ (* p steps) i)))))))))))
+
+    (define times
+      (let ((v (make-vector steps 0.0)))
+        (let loop ((i 0))
+          (when (< i steps)
+            (vector-set! v i (* (+ i 1) dt))
+            (loop (+ i 1))))
+        v))
+
+    (defun sobol-price (k)
+      (let ((s (random:sobol steps 'owen (+ seed k))) (z (make-vector steps 0.0)))
+        (let path-loop ((p 0) (total 0.0))
+          (if (= p paths)
+            (/ total paths)
+            (let ((u (random:sobol-next! s)))
+              (let fill ((i 0))
+                (when (< i steps)
+                  (vector-set! z i (norm-inv (vector-ref u i)))
+                  (fill (+ i 1))))
+              (let ((dw (random:brownian-bridge times z)))
+                (let sum-loop ((i 0) (w 0.0))
+                  (if (= i steps)
+                    (path-loop (+ p 1) (+ total (payoff w)))
+                    (sum-loop (+ i 1) (+ w (vector-ref dw i)))))))))))
+
+    ;; A job is plain data, (method k), so it can go to any worker.
+    (defun price-job (job)
+      (if (eq? (car job) 'pseudo) (pseudo-price (cadr job)) (sobol-price (cadr job))))
+
+    ;; -- Run the jobs --------------------------------------------------------
+    (defun jobs (method) (map (lambda (k) (list method k)) (iota jobs-per-method)))
+
+    (define workers (pool:start 'handler price-job 'local 4))
+    (define pseudo-results (pool:map workers (jobs 'pseudo)))
+    (define sobol-results (pool:map workers (jobs 'sobol)))
+    (pool:stop workers)
+
+    ;; -- Compare -------------------------------------------------------------
+    (defun bs-call ()
+      (let* ((sd (* vol (sqrt expiry)))
+             (d1 (/ (+ (log (/ spot strike)) (* (+ rate (* 0.5 (* vol vol))) expiry)) sd))
+             (d2 (- d1 sd)))
+        (- (* spot (norm-cdf d1)) (* (* strike discount) (norm-cdf d2)))))
+
+    (define closed (bs-call))
+
+    ;; The replicates' mean and its standard error.
+    (defun summarise (results)
+      (cons (stats:mean results) (/ (stats:stddev results) (sqrt jobs-per-method))))
+
+    (defun rounded (x) (/ (round (* x 100000.0)) 100000.0))
+
+    (defun report (label summary)
+      (display label)
+      (display (rounded (car summary)))
+      (display "   std error ")
+      (display (rounded (cdr summary)))
+      (newline)
+      (when (> (abs (- (car summary) closed)) (* 5.0 (cdr summary)))
+        (error "mc-pool: price too far from the closed form" label (car summary) closed)))
+
+    (define pseudo (summarise pseudo-results))
+    (define sobol (summarise sobol-results))
+
+    (println (string-append "European call, " (number->string (* jobs-per-method paths))
+                            " paths each way, " (number->string steps) " steps, on 4 workers"))
+    (display "closed form           ") (display (rounded closed)) (newline)
+    (report "pseudo-random         " pseudo)
+    (report "Sobol + bridge (RQMC) " sobol)
+
+    (unless (< (cdr sobol) (cdr pseudo))
+      (error "mc-pool: Sobol spread no less than pseudo-random" (cdr sobol) (cdr pseudo)))
+
+    (newline)
+    (println "both agree with the closed form; Sobol with the bridge spreads less")))

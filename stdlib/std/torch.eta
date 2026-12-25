@@ -1,16 +1,13 @@
 ;;; std/torch.eta - Convenience wrappers for the libtorch tensor / NN / optim
 ;;; primitives.
 ;;;
-;;; This module requires the interpreter to be built with -DETA_BUILD_TORCH=ON.
-;;; When built without torch support the torch/* and nn/* builtins do not exist
-;;; and importing this module will produce a compile-time error.
-;;;
-;;; libtorch ships in two flavours:
-;;;   * CPU-only  - no CUDA toolkit required, tensors live on CPU.
-;;;   * CUDA-enabled - tensors can be moved to GPU with (to-gpu t).
-;;;
-;;; The C++ API is identical in both cases; (gpu-available?) returns #t only
-;;; when CUDA is present at runtime.
+;;; The release bundle carries the CPU libtorch. The installer downloads the
+;;; CUDA build the driver supports when asked (yes to its question, or
+;;; install.cmd -CudaOnly, install.sh --cuda-only later); from then on, on a machine
+;;; with an NVIDIA driver, new tensors and modules are made on the GPU
+;;; (default-device says where). Without CUDA everything runs on the CPU.
+;;; ETA_TORCH_DEVICE=cpu keeps to the CPU; ETA_TORCH_DEVICE=cuda makes every
+;;; torch primitive an error when CUDA did not start.
 
 (module std.torch
   (export
@@ -157,6 +154,10 @@
     ;; Device management
     gpu-available?
     gpu-count
+    default-device
+    set-default-device!
+    cuda-synchronize
+    cuda-memory
     device
     to-device
     to-gpu
@@ -177,14 +178,28 @@
     (defun tensor (v . rest) (apply torch/tensor (cons v rest)))
     (define ones torch/ones)
     (define zeros torch/zeros)
+
+    ;;@doc (randn shape [dtype] [g])
+    ;;@category Torch
+    ;;@module std.torch
+    ;; A tensor of standard normals, of the default floating dtype unless
+    ;; `dtype` says otherwise, on the default device. With `g`, a std.random
+    ;; generator, the draws are those `random:normal-vector!` gives from `g`,
+    ;; made on the CPU and copied over once, so a run repeats on any device;
+    ;; without it, libtorch's generator on the device, which `manual-seed` seeds.
+    ;;@example
+    ;; (randn '(2 3) (random:new 7))
     (define randn torch/randn)
-    ;;@doc (randperm n [dtype])
+
+    ;;@doc (randperm n [dtype] [g])
     ;;@category Torch
     ;;@module std.torch
     ;; The integers 0 .. n-1 in a random order, as an int64 tensor unless
-    ;; `dtype` says otherwise. Uses the generator `manual-seed` seeds.
+    ;; `dtype` says otherwise. With `g`, a std.random generator, a
+    ;; Fisher-Yates shuffle drawing from `g`; without it, the generator
+    ;; `manual-seed` seeds.
     ;;@example
-    ;; (randperm 5)
+    ;; (randperm 5 (random:new 7))
     (define randperm torch/randperm)
     (define manual-seed torch/manual-seed)
 
@@ -213,8 +228,10 @@
     (define from-list torch/from-list)
 
     ;; -- Dtypes: float32 float64 float16 bfloat16 int64 int32 int16 int8 uint8 bool
-    ;; Floating constructors and new modules use the default dtype, float64
-    ;; unless set-default-dtype! changes it (for the whole process).
+    ;; Floating constructors and new modules use the default dtype, float32
+    ;; (as PyTorch) unless set-default-dtype! changes it, for the whole process.
+    ;; Give 'float64 to a constructor, or (set-default-dtype! 'float64), for
+    ;; Eta's own precision.
     (define dtype torch/dtype)
     (define to-dtype torch/to-dtype)
 
@@ -417,9 +434,10 @@
     ;; (fill! t x) and (zero! t).
     (define fill! torch/fill!)
     (define zero! torch/zero!)
-    ;; (normal! t [mean [std]]) and (uniform! t [low [high]]): draws from the
-    ;; generator `manual-seed` seeds, N(0, 1) and U(0, 1) by default. For
-    ;; std.random streams, use `fill-normal!` and `fill-uniform!`.
+    ;; (normal! t [mean [std]] [g]) and (uniform! t [low [high]] [g]): N(0, 1)
+    ;; and U(0, 1) by default. The draws come from the generator `manual-seed`
+    ;; seeds, or with `g`, a std.random generator, from `g` (as `fill-normal!`
+    ;; and `fill-uniform!`, which also take 'antithetic).
     (define normal! torch/normal!)
     (define uniform! torch/uniform!)
 
@@ -596,6 +614,44 @@
     ;; -- Device management ---------------------------------------------------
     (define gpu-available? torch/cuda-available?)
     (define gpu-count torch/cuda-device-count)
+
+    ;;@doc (default-device)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Where new tensors and modules are made: "cuda:0" when CUDA started
+    ;; (the CUDA libtorch is installed and a driver is present), else "cpu". Tensors read from files
+    ;; (`load-tensors`, `tensor-from-file`) start on the CPU.
+    ;;@example
+    ;; (default-device)  ; => "cuda:0" or "cpu"
+    (define default-device torch/default-device)
+
+    ;;@doc (set-default-device! device)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Makes new tensors and modules on `device` ("cpu", "cuda", "cuda:1"),
+    ;; for the whole process. A CUDA device is an error without CUDA.
+    ;;@example
+    ;; (set-default-device! "cpu")
+    (define set-default-device! torch/set-default-device!)
+
+    ;;@doc (cuda-synchronize [index])
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Waits until the work queued on the CUDA device is done, so a timing
+    ;; measures the work, not the queueing. Does nothing without CUDA.
+    ;;@example
+    ;; (begin (matmul a b) (cuda-synchronize))
+    (define cuda-synchronize torch/cuda-synchronize)
+
+    ;;@doc (cuda-memory [index])
+    ;;@category Torch
+    ;;@module std.torch
+    ;; The device's memory in bytes, as an association list: allocated and
+    ;; peak-allocated (by tensors), reserved (held by libtorch's caching
+    ;; allocator), free and total (the device's). An error without CUDA.
+    ;;@example
+    ;; (cdr (assq 'allocated (cuda-memory)))
+    (define cuda-memory torch/cuda-memory)
     (define device torch/device)
     ;; (to-device t device ['non-blocking]): a copy on `device` ("cpu", "cuda",
     ;; "cuda:1"); 'non-blocking overlaps a copy from pinned memory with queued work.

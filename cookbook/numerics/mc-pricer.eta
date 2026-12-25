@@ -1,0 +1,130 @@
+;;; mc-pricer.eta - a Monte Carlo pricer on tensors, with AAD greeks
+;;;
+;;; A European call under Black-Scholes, priced three ways:
+;;;
+;;;   * pseudo-random paths: antithetic normals from a std.random generator,
+;;;     drawn straight into a tensor with fill-normal!;
+;;;   * quasi-random paths: Sobol points (Owen-scrambled), turned into
+;;;     normals by norm-inv and into Brownian increments by a Brownian
+;;;     bridge, so the first Sobol dimension sets W(T);
+;;;   * the closed form.
+;;;
+;;; The Monte Carlo price is a tensor computation from S0 and sigma, two
+;;; tensors that require grad, so one backward pass gives the pathwise
+;;; delta and vega. The closed-form greeks come from std.aad's `grad` over
+;;; the Black-Scholes formula. The two must agree, the pseudo-random price
+;;; to within a few standard errors.
+;;;
+;;; Run:  etai cookbook/numerics/mc-pricer.eta
+
+(module mc-pricer
+  (import std.core std.io std.math std.random std.aad (except std.torch grad))
+  (begin
+
+    (define spot 100.0)
+    (define strike 105.0)
+    (define rate 0.03)
+    (define vol 0.2)
+    (define expiry 1.0)
+    (define time-steps 16)
+    (define paths 16384)
+
+    ;; -- Closed form, and its greeks by AAD --------------------------------
+    (defun bs-call (s sigma)
+      (let* ((sd (* sigma (sqrt expiry)))
+             (d1 (/ (+ (log (/ s strike)) (* (+ rate (* 0.5 (* sigma sigma))) expiry)) sd))
+             (d2 (- d1 sd)))
+        (- (* s (norm-cdf d1)) (* (* strike (exp (- (* rate expiry)))) (norm-cdf d2)))))
+
+    (define closed (grad bs-call (list spot vol)))
+    (define closed-price (car closed))
+    (define closed-delta (vector-ref (cadr closed) 0))
+    (define closed-vega (vector-ref (cadr closed) 1))
+
+    ;; -- Paths ---------------------------------------------------------------
+    ;; dW, a float64 tensor [paths, time-steps] of Brownian increments.
+    (define dt (/ expiry time-steps))
+
+    (defun pseudo-random-increments (seed)
+      (t* (fill-normal! (zeros (list paths time-steps) 'float64) (random:new seed) 'antithetic)
+          (sqrt dt)))
+
+    (define times
+      (let ((v (make-vector time-steps 0.0)))
+        (let loop ((i 0))
+          (when (< i time-steps)
+            (vector-set! v i (* (+ i 1) dt))
+            (loop (+ i 1))))
+        v))
+
+    ;; One path: the next Sobol point as normals, then its increments by the
+    ;; bridge, consed onto acc (so the whole list comes out reversed).
+    (defun cons-sobol-path (s acc)
+      (let ((u (random:sobol-next! s)) (z (make-vector time-steps 0.0)))
+        (let fill ((i 0))
+          (when (< i time-steps)
+            (vector-set! z i (norm-inv (vector-ref u i)))
+            (fill (+ i 1))))
+        (let ((dw (random:brownian-bridge times z)))
+          (let push ((i 0) (acc acc))
+            (if (= i time-steps) acc (push (+ i 1) (cons (vector-ref dw i) acc)))))))
+
+    (defun sobol-increments (seed)
+      (let ((s (random:sobol time-steps 'owen seed)))
+        (let loop ((p 0) (acc '()))
+          (if (= p paths)
+            (reshape (tensor (reverse acc) 'float64) (list paths time-steps))
+            (loop (+ p 1) (cons-sobol-path s acc))))))
+
+    ;; -- Price and pathwise greeks on the tensor ---------------------------
+    ;; S(T) = S0 exp((r - sigma^2/2) T + sigma W(T)), W(T) the sum of a row.
+    ;; Returns (price delta vega standard-error).
+    (defun mc-call (dw)
+      (let* ((s0 (tensor spot 'float64 #t))
+             (sigma (tensor vol 'float64 #t))
+             (w-t (matmul dw (ones (list time-steps) 'float64)))
+             (drift (t* (t- rate (t* 0.5 (tsquare sigma))) expiry))
+             (s-t (t* s0 (texp (t+ drift (t* sigma w-t)))))
+             (payoff (t* (relu (t- s-t strike)) (exp (- (* rate expiry)))))
+             (price (mean payoff))
+             (centred (t- payoff price))
+             (se (sqrt (/ (item (mean (tsquare centred))) paths))))
+        (backward price)
+        (list (item price) (item (torch/grad s0)) (item (torch/grad sigma)) se)))
+
+    (define pseudo (mc-call (pseudo-random-increments 2026)))
+    (define quasi (mc-call (sobol-increments 2026)))
+
+    ;; -- Report --------------------------------------------------------------
+    (defun row (label price delta vega)
+      (display label)
+      (display "  price ")
+      (display price)
+      (display "  delta ")
+      (display delta)
+      (display "  vega ")
+      (display vega)
+      (newline))
+
+    (display "European call, S0 = 100, K = 105, r = 3%, sigma = 20%, T = 1; ")
+    (display paths)
+    (display " paths of ")
+    (display time-steps)
+    (display " steps")
+    (newline)
+    (row "closed form (std.aad)  " closed-price closed-delta closed-vega)
+    (row "pseudo-random (tensor) " (car pseudo) (cadr pseudo) (caddr pseudo))
+    (row "Sobol + bridge (tensor)" (car quasi) (cadr quasi) (caddr quasi))
+    (display "pseudo-random standard error ")
+    (display (list-ref pseudo 3))
+    (newline)
+
+    ;; The checks: the pseudo-random price within 4 standard errors, the
+    ;; Sobol price within a cent, the greeks within 1%.
+    (defun check (what got want tolerance)
+      (unless (< (abs (- got want)) tolerance)
+        (error (string-append "mc-pricer: " what " is off") got want)))
+    (check "the pseudo-random price" (car pseudo) closed-price (* 4.0 (list-ref pseudo 3)))
+    (check "the Sobol price" (car quasi) closed-price 0.01)
+    (check "the Sobol delta" (cadr quasi) closed-delta (* 0.01 closed-delta))
+    (check "the Sobol vega" (caddr quasi) closed-vega (* 0.01 closed-vega))))

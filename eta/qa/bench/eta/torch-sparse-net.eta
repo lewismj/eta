@@ -1,0 +1,72 @@
+;;; torch-sparse-net.eta: training steps per second of the sparse-input net of
+;;; cookbook/ml/sparse-net.eta at batch 16384, against the same net in
+;;; PyTorch (torch_sparse_net.py beside this file), on the same device.
+;;;
+;;;   etai --path stdlib eta/qa/bench/eta/torch-sparse-net.eta
+;;;   python eta/qa/bench/eta/torch_sparse_net.py
+;;;
+;;; Both use the default device (CUDA when present) and float32. At this
+;;; batch size the cost of one primitive call should not show, so a gap of
+;;; more than 10% is a bug to find: copies, sync points, dtype conversions.
+;;; The plan (docs/plan/numerics_torch_plan.md, step 14) records the results.
+(module bench.torch-sparse-net
+  (import std.core std.io std.random std.time std.torch)
+  (begin
+    (define features 4096)
+    (define active 32)
+    (define hidden 64)
+    (define buckets 8)
+    (define outputs 32)
+    (define batch 16384)
+    (define warm-up 5)
+    (define measured 50)
+
+    (define g (random:new 1))
+
+    (defun weights (shape scale) (parameter (t* (randn shape g) scale)))
+
+    (define embedding (parameter (t+ (t* (randn (list features hidden) g) 0.01) (/ 0.8 active))))
+    (define bucket-weight (weights (list buckets hidden outputs) (/ 1.0 hidden)))
+    (define bucket-bias (parameter (fill! (zeros (list buckets outputs)) 0.25)))
+    (define out (weights (list outputs) 1.0))
+
+    (defun random-integers (count n)
+      (to-dtype (t* (uniform! (zeros (list count)) g) n) 'int64))
+
+    (define indices (random-integers (* batch active) features))
+    (define offsets (arange 0 (* batch active) active 'int64))
+    (define bucket (random-integers batch buckets))
+    (define target (uniform! (zeros (list batch)) g))
+
+    (defun net-forward ()
+      (let* ((h (tclamp (embedding-bag embedding indices offsets 'sum) 0.0 1.0))
+             (w (index bucket-weight bucket))
+             (b (index bucket-bias bucket))
+             (z (tclamp (t+ (reshape (bmm (unsqueeze h 1) w) (shape b)) b) 0.0 1.0)))
+        (sigmoid (matmul z out))))
+
+    (define opt (adam (list embedding bucket-weight bucket-bias out) 0.001))
+
+    (defun train-steps (n)
+      (let loop ((k 0))
+        (when (< k n)
+          (optim-zero-grad! opt)
+          (backward (mse-loss (net-forward) target))
+          (step! opt)
+          (loop (+ k 1)))))
+
+    (train-steps warm-up)
+    (cuda-synchronize)
+    (define start (time:monotonic-ms))
+    (train-steps measured)
+    (cuda-synchronize)
+    (define ms (max 1 (- (time:monotonic-ms) start)))
+
+    (display "Eta std.torch, ")
+    (display (default-device))
+    (display ", batch ")
+    (display batch)
+    (display ": ")
+    (display (/ (round (/ (* measured 10000.0) ms)) 10.0))
+    (display " steps per second")
+    (newline)))

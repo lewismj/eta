@@ -57,3 +57,9 @@ std.random gives one at a time and in bulk
 `stats-column.eta` times `stats:mean` of a 10-million-row fact-table column
 against the same numbers in a flonum vector, the cost of reading a column
 (`etai --path stdlib eta/qa/bench/eta/stats-column.eta`).
+
+`torch-sparse-net.eta` and `torch_sparse_net.py` time the same sparse-input
+net (the one of `cookbook/ml/sparse-net.eta`, at batch 16384) in std.torch
+and in PyTorch, training steps per second on the same device
+(`etai --path stdlib eta/qa/bench/eta/torch-sparse-net.eta`, then
+`python eta/qa/bench/eta/torch_sparse_net.py`). The aim is within 10%.

@@ -754,6 +754,10 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     /// Device management
     r("torch/cuda-available?",    0, false);
     r("torch/cuda-device-count",  0, false);
+    r("torch/default-device",     0, false);
+    r("torch/set-default-device!", 1, false);
+    r("torch/cuda-synchronize",   0, true);
+    r("torch/cuda-memory",        0, true);
     r("torch/device",             1, false);
     r("torch/to-device",          2, true);
     r("nn/to-device",             2, false);

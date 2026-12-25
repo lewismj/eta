@@ -14,7 +14,7 @@ the distribution and is importable with `(import <name>)`.
 | Module | Import | Description |
 | :----- | :----- | :---------- |
 | [std.core](./core.md) | `(import std.core)` | Core combinators, list accessors, and a platform predicate. |
-| [std.math](./math.md) | `(import std.math)` | Mathematical constants and common numeric helpers. |
+| [std.math](./math.md) | `(import std.math)` | Constants, special functions (differentiable under `grad`), and solvers: roots, minima and integrals. |
 | [std.collections](./collections.md) | `(import std.collections)` | Higher-order operations on lists and vectors. |
 | [std.io](./io.md) | `(import std.io)` | I/O conveniences and dynamic port redirection. |
 | [std.atom](./atom.md) | `(import std.atom)` | Atomic mutable references with compare-and-set semantics. |
@@ -66,13 +66,20 @@ the distribution and is importable with `(import <name>)`.
 
 ## Numerics & Machine Learning
 
+Which module a numeric name is in: `std.math` takes numbers or functions and
+gives numbers (special functions, roots, integrals, minima); `std.random`
+makes random and quasi-random numbers; `std.stats` is about data and
+probability (samples, regression, tests, distributions); `std.aad` holds
+the differentiation drivers, the derivatives themselves being on the tape;
+`std.torch` is tensors, on the CPU or the GPU.
+
 | Module | Import | Description |
 | :----- | :----- | :---------- |
-| [std.stats](./stats.md) | `(import std.stats)` | Descriptive statistics, t-tests, and OLS regression. |
+| [std.stats](./stats.md) | `(import std.stats)` | Descriptive statistics, t-tests and OLS on sequences or fact tables; distributions, fitting, goodness-of-fit tests, rolling and exponentially weighted windows. |
 | [std.random](./random.md) | `(import std.random)` | Random numbers that replay from a seed, streams for actors, bulk fills, Sobol points, Brownian bridges, secure bytes. |
 | [std.linalg](./linalg.md) | `(import std.linalg)` | Dense matrices: products, solves, inverses, Cholesky, least squares, matrix exponential (native). |
 | [std.aad](./aad.md) | `(import std.aad)` | Tape-based reverse-mode automatic differentiation. |
-| [std.torch](./torch.md) | `(import std.torch)` | libtorch tensors, modules, optimizers, and device management. |
+| [std.torch](./torch.md) | `(import std.torch)` | libtorch tensors, modules, optimizers over modules or free parameters, checkpoints PyTorch can read; on the GPU when the CUDA libtorch is installed. |
 
 ---
 

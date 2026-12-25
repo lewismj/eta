@@ -20,6 +20,24 @@
     include/ and lib/, if unpacked into the bundle) to this directory and
     configure PATH to point there instead of the bundle location.
 
+.PARAMETER Cuda
+    Download the CUDA build of libtorch without asking, so std.torch uses the
+    NVIDIA GPU: the newest build the driver supports (nvidia-smi gives its
+    CUDA version), 2 to 3 GB. `install.cmd -CudaOnly` adds it to an install
+    made without it, repairs it, or updates it after a driver update.
+
+.PARAMETER CudaBuild
+    The CUDA build to download, cu126, cu128 or cu130, in place of the one
+    chosen from the driver. Implies -Cuda.
+
+.PARAMETER NoCuda
+    Do not offer the CUDA libtorch. std.torch then runs on the CPU.
+
+.PARAMETER CudaOnly
+    Only the CUDA libtorch step: say what the driver supports, ask, and
+    download. Nothing else is installed or changed. With -Cuda or -CudaBuild
+    it does not ask.
+
 .EXAMPLE
     cd eta-win-x64
     .\install.cmd
@@ -30,12 +48,188 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [string]$Prefix
+    [string]$Prefix,
+    [switch]$Cuda,
+    [ValidateSet("cu126", "cu128", "cu130")]
+    [string]$CudaBuild,
+    [switch]$NoCuda,
+    [switch]$CudaOnly
 )
 
 $ErrorActionPreference = "Stop"
 
+# The libtorch the bundle's sidecars are built against (build-release checks
+# it against the build). std.torch uses a CUDA build of the same version when
+# it finds one in %USERPROFILE%\.eta\torch\<version>-cuda.
+$TorchVersion    = "2.11.0"
+# Its CUDA builds and the CUDA version each needs from the driver, newest first.
+$TorchCudaBuilds = [ordered]@{ "cu130" = "13.0"; "cu128" = "12.8"; "cu126" = "12.6" }
+# SHA-256 of each Windows CUDA zip, pinned for a release; empty prints the digest instead.
+$TorchCudaSha256 = @{ "cu130" = ""; "cu128" = ""; "cu126" = "" }
+
 $BundleDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
+
+# -- The CUDA libtorch for std.torch (step 5, or alone with -CudaOnly) -------
+# The bundle carries the CPU libtorch. With an NVIDIA driver, offer the CUDA
+# build of the same version from download.pytorch.org that the driver runs:
+# nvidia-smi gives the newest CUDA version it supports. 2 to 3 GB, about
+# twice that unpacked. A CUDA toolkit is not needed: the zip carries its own
+# CUDA runtime. To remove it, delete %USERPROFILE%\.eta\torch.
+
+# Windows' own curl and tar (Windows 10 1803 and later); tar reads zip.
+$Curl = Join-Path $env:SystemRoot "System32\curl.exe"
+$Tar  = Join-Path $env:SystemRoot "System32\tar.exe"
+
+# The newest CUDA version the driver supports, from nvidia-smi, or $null.
+function Get-DriverCudaVersion {
+    $Smi = @(
+        (Join-Path $env:SystemRoot "System32\nvidia-smi.exe"),
+        (Join-Path $env:ProgramFiles "NVIDIA Corporation\NVSMI\nvidia-smi.exe")
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $Smi) { return $null }
+    try { $Out = & $Smi | Out-String } catch { return $null }
+    if ($Out -match 'CUDA Version:\s*([0-9]+\.[0-9]+)') { return [version]$Matches[1] }
+    return $null
+}
+
+# The newest CUDA build of libtorch that runs on a driver for CUDA $DriverCuda, or $null.
+function Select-CudaBuild([version]$DriverCuda) {
+    foreach ($Build in $TorchCudaBuilds.Keys) {
+        if ([version]$TorchCudaBuilds[$Build] -le $DriverCuda) { return $Build }
+    }
+    return $null
+}
+
+function Get-CudaLibtorchUrl([string]$Build) {
+    "https://download.pytorch.org/libtorch/${Build}/libtorch-win-shared-with-deps-${TorchVersion}%2B${Build}.zip"
+}
+
+# The download's size, as "2.7 GB", or $null when the server does not say.
+function Get-DownloadSize([string]$Url) {
+    if (-not (Test-Path $Curl)) { return $null }
+    try { $Head = & $Curl -sIL $Url | Out-String } catch { return $null }
+    $Lengths = [regex]::Matches($Head, '(?im)^content-length:\s*(\d+)')
+    if ($Lengths.Count -eq 0) { return $null }
+    $Bytes = [double]$Lengths[$Lengths.Count - 1].Groups[1].Value
+    if ($Bytes -le 0) { return $null }
+    return "{0:N1} GB" -f ($Bytes / 1e9)
+}
+
+function Install-CudaLibtorch([string]$Build) {
+    $Root = Join-Path $env:USERPROFILE ".eta\torch\${TorchVersion}-cuda"
+    $Want = "${TorchVersion}+${Build}"
+    $VersionFile = Join-Path $Root "build-version"
+    if ((Test-Path (Join-Path $Root "lib\torch_cuda.dll")) -and (Test-Path $VersionFile) -and
+        ((Get-Content -Raw -LiteralPath $VersionFile).Trim() -eq $Want)) {
+        Write-Host "  libtorch $Want is already installed in $Root"
+        return
+    }
+    foreach ($Tool in @($Curl, $Tar)) {
+        if (-not (Test-Path $Tool)) { throw "$Tool not found" }
+    }
+    $Url     = Get-CudaLibtorchUrl $Build
+    $Sha256  = $TorchCudaSha256[$Build]
+    $Zip     = "$Root.zip.partial"
+    $Staging = "$Root.partial"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Root) | Out-Null
+
+    Write-Host "  Downloading $Url"
+    & $Curl -fL --retry 3 -o $Zip $Url
+    if ($LASTEXITCODE -ne 0) { throw "the download failed (curl exit $LASTEXITCODE)" }
+    $Digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash.ToLowerInvariant()
+    if ($Sha256 -and $Digest -ne $Sha256) {
+        Remove-Item -Force -LiteralPath $Zip
+        throw "SHA-256 mismatch: got $Digest, expected $Sha256"
+    }
+    if (-not $Sha256) { Write-Host "  SHA-256 $Digest (this installer pins none)" }
+
+    Write-Host "  Unpacking..."
+    if (Test-Path $Staging) { Remove-Item -Recurse -Force -LiteralPath $Staging }
+    New-Item -ItemType Directory -Path $Staging | Out-Null
+    & $Tar -xf $Zip -C $Staging
+    if ($LASTEXITCODE -ne 0) { throw "unpacking failed (tar exit $LASTEXITCODE)" }
+    $Unpacked = Join-Path $Staging "libtorch"
+    if (-not (Test-Path (Join-Path $Unpacked "lib\torch_cuda.dll"))) {
+        throw "the zip has no libtorch\lib\torch_cuda.dll"
+    }
+    # libtorch's zips carry build-version ("2.11.0+cu126"); this check and
+    # std.torch's messages read it, so make sure it is there.
+    $UnpackedVersion = Join-Path $Unpacked "build-version"
+    if (-not (Test-Path $UnpackedVersion)) { Set-Content -LiteralPath $UnpackedVersion -Value $Want -Encoding ascii }
+    if (Test-Path $Root) { Remove-Item -Recurse -Force -LiteralPath $Root }
+    Move-Item -LiteralPath $Unpacked -Destination $Root
+    Remove-Item -Recurse -Force -LiteralPath $Staging
+    Remove-Item -Force -LiteralPath $Zip
+    Write-Host "  Installed libtorch $Want in $Root"
+}
+
+# Step 5: say what the driver supports, ask (unless -Cuda or -CudaBuild), install.
+function Invoke-CudaStep {
+    $HasNvidiaDriver = Test-Path (Join-Path $env:SystemRoot "System32\nvcuda.dll")
+    $Asked = $Cuda -or $CudaBuild
+    $Build = $null
+    $WantCuda = $false
+    Write-Host ""
+    if ($NoCuda) {
+        Write-Host "> CUDA libtorch: skipped (-NoCuda). Later: install.cmd -CudaOnly"
+    } elseif (-not $HasNvidiaDriver -and -not $Asked) {
+        Write-Host "> No NVIDIA driver found -- std.torch runs on the CPU."
+    } else {
+        $DriverCuda = if ($HasNvidiaDriver) { Get-DriverCudaVersion } else { $null }
+        if (-not $HasNvidiaDriver) {
+            Write-Host "> No NVIDIA driver found; installing a CUDA libtorch anyway, as asked."
+        } elseif ($DriverCuda) {
+            Write-Host "> An NVIDIA driver for CUDA $DriverCuda is installed."
+        } else {
+            Write-Host "> An NVIDIA driver is installed, but nvidia-smi did not give its CUDA version."
+        }
+        if ($env:CUDA_PATH) {
+            Write-Host "  CUDA toolkit in $env:CUDA_PATH: not used; libtorch carries its own CUDA runtime."
+        }
+        if ($CudaBuild) {
+            $Build = $CudaBuild
+            if ($DriverCuda -and [version]$TorchCudaBuilds[$Build] -gt $DriverCuda) {
+                Write-Warning "$Build needs a driver for CUDA $($TorchCudaBuilds[$Build]); CUDA will not start until the driver is updated."
+            }
+        } elseif ($DriverCuda) {
+            $Build = Select-CudaBuild $DriverCuda
+            if (-not $Build) {
+                $Oldest = @($TorchCudaBuilds.Values)[-1]
+                Write-Host "  No CUDA build of libtorch $TorchVersion runs on it (the oldest needs CUDA $Oldest)."
+                Write-Host "  Update the NVIDIA driver, then run install.cmd -CudaOnly. std.torch runs on the CPU."
+            }
+        } else {
+            Write-Host "  Choose a build with install.cmd -CudaBuild cu126, cu128 or cu130 (each needs a"
+            Write-Host "  driver for that CUDA version). std.torch runs on the CPU."
+        }
+        if ($Build) {
+            $Size = Get-DownloadSize (Get-CudaLibtorchUrl $Build)
+            if (-not $Size) { $Size = "2 to 3 GB" }
+            if ($Asked) {
+                $WantCuda = $true
+            } else {
+                Write-Host "  std.torch can use the GPU with libtorch ${TorchVersion}+${Build} ($Size download)."
+                $Answer = Read-Host "  Download it now? [y/N]"
+                $WantCuda = $Answer -match '^(y|yes)$'
+                if (-not $WantCuda) { Write-Host "  Skipped. Later: install.cmd -CudaOnly" }
+            }
+        }
+    }
+    if ($WantCuda) {
+        Write-Host "> CUDA libtorch ${TorchVersion}+${Build} for std.torch..."
+        try {
+            Install-CudaLibtorch $Build
+        } catch {
+            Write-Warning "CUDA libtorch not installed: $($_.Exception.Message). std.torch runs on the CPU; run install.cmd -CudaOnly to try again."
+        }
+    }
+}
+
+if ($CudaOnly) {
+    Invoke-CudaStep
+    exit 0
+}
+
 
 # -- Copy to prefix if given ---------------------------------------------------
 if ($Prefix) {
@@ -249,6 +443,9 @@ if (Test-Path $EtaJupyterExe) {
 } else {
     Write-Host "    eta_jupyter.exe not found in $BinDir; kernel install unavailable."
 }
+
+# -- 5. CUDA libtorch for std.torch ------------------------------------------
+Invoke-CudaStep
 
 Write-Host ""
 Write-Host "[OK] Done! Open a new terminal and try:" -ForegroundColor Green

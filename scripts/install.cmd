@@ -6,6 +6,10 @@ rem
 rem Usage:
 rem   install.cmd                        (use bundle dir)
 rem   install.cmd "C:\Program Files\Eta" (install to prefix)
+rem   install.cmd -Cuda                  (also download the CUDA libtorch the driver supports)
+rem   install.cmd -CudaBuild cu128       (that CUDA build: cu126, cu128 or cu130)
+rem   install.cmd -NoCuda                (do not offer it)
+rem   install.cmd -CudaOnly              (only the CUDA libtorch step, nothing else)
 rem ────────────────────────────────────────────────────────────────────
 
 setlocal

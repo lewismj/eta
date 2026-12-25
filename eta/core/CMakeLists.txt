@@ -20,6 +20,17 @@ target_include_directories(${PROJECT_NAME}
         PRIVATE ${PROJECT_SOURCE_DIR}
 )
 
+# The libtorch version the sidecars build against. The loader looks for the
+# CUDA build of the same version, which the installer downloads when asked.
+# Torch_VERSION when find_package found a local libtorch, else the download's.
+if(Torch_VERSION)
+    set(_eta_libtorch_version "${Torch_VERSION}")
+else()
+    set(_eta_libtorch_version "${ETA_LIBTORCH_VER}")
+endif()
+set_source_files_properties(src/eta/native/libtorch_runtime.cpp PROPERTIES
+    COMPILE_DEFINITIONS "ETA_LIBTORCH_VERSION=\"${_eta_libtorch_version}\"")
+
 if(DEFINED ETA_SESSION_SRC_DIR)
     target_include_directories(${PROJECT_NAME} PRIVATE ${ETA_SESSION_SRC_DIR})
 endif()
@@ -125,6 +136,7 @@ target_sources(${PROJECT_NAME}
         src/eta/package/resolver.cpp
         src/eta/package/git_source.cpp
         src/eta/native/extension_registry.cpp
+        src/eta/native/libtorch_runtime.cpp
         src/eta/native/sidecar_loader.cpp
         src/eta/native/sidecar_manager.cpp
         src/eta/util/path.cpp

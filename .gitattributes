@@ -14,3 +14,6 @@ eta/qa/fuzz/dict/** -text
 # Old-format .etac fixtures are byte-exact: every later VM must load them as
 # they were written.
 eta/qa/test/fixtures/etac/** -text
+
+# PyTorch tensor files (torch.save): binary.
+*.pt binary
