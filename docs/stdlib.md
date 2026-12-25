@@ -27,7 +27,7 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 
 - [std.core](stdlib/core.md) - Combinators, accessors, platform predicate.
 - [std.collections](stdlib/collections.md) - Higher-order list and vector ops.
-- [std.math](stdlib/math.md) - Math constants and numeric helpers.
+- [std.math](stdlib/math.md) - Constants, special functions (differentiable under `grad`), and solvers: roots, minima and integrals.
 - [std.io](stdlib/io.md) - I/O conveniences and port redirection.
 
 ### Data structures
@@ -66,9 +66,9 @@ tutorials and longer examples see the [Language Guide](language_guide.md).
 
 ### Statistics and machine learning
 
-- [std.stats](stdlib/stats.md) - Descriptive stats, t-tests, OLS.
+- [std.stats](stdlib/stats.md) - Descriptive statistics, t-tests and OLS on sequences or fact tables; distributions, fitting, goodness-of-fit tests, rolling and exponentially weighted windows.
 - [std.aad](stdlib/aad.md) - Reverse-mode AD helpers.
-- [std.torch](stdlib/torch.md) - libtorch tensors, NN, optimizers.
+- [std.torch](stdlib/torch.md) - libtorch tensors, NN, optimizers over modules or free parameters, no-grad, binary data in, checkpoints PyTorch can read.
 - [std.ml.tree](stdlib/ml/tree.md) - Regression CART.
 - [std.ml.forest](stdlib/ml/forest.md) - Bagged regression forests.
 - [std.random](stdlib/random.md) - Random numbers that replay from a seed (Philox, xoshiro), streams for actors, bulk fills, Sobol points, Brownian bridges, secure bytes.

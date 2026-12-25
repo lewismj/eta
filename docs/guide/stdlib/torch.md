@@ -38,6 +38,7 @@ default dtype, `float64` unless `set-default-dtype!` changed it.
 | --- | --- |
 | `(dtype t)` | The dtype of `t`, as a symbol. |
 | `(to-dtype t dtype)` | `t` converted to `dtype`. |
+| `(view-dtype t dtype)` | The bytes of `t` read as `dtype`, without a copy; the last dimension scales by the ratio of the element sizes. |
 | `(default-dtype)` | The dtype of new floating tensors and modules. |
 | `(set-default-dtype! dtype)` | Set it to `float32` or `float64`. It applies to the whole process, every actor included. |
 
@@ -160,6 +161,24 @@ Index tensors are `int64` (or `int32`); a mask is a `bool` tensor.
 | `(backward loss)` | Backpropagate from a scalar loss. |
 | `(grad t)` | Gradient tensor accumulated on `t`. |
 | `(zero-grad! t)` | Clear gradient. |
+| `(parameter t)` | A leaf tensor that requires grad and shares `t`'s storage: a free parameter of any shape, for an optimizer to update. |
+| `(grad-enabled?)` | Whether operations record a graph, in this actor. |
+| `(with-no-grad thunk)` | Call `thunk` without recording a graph (validation, export) and return its value. Only this actor is affected, whichever thread runs it. |
+
+## In-place updates
+
+Each changes its tensor and returns it, without recording a graph, so it
+may change a parameter: clipping weights after a step, initialising them,
+loading saved values.
+
+| Symbol | Description |
+| --- | --- |
+| `(clamp! t min max)` | As `tclamp`, in place; each bound a number, a tensor or `#f`. |
+| `(copy! t source)` | The values of `source`, a tensor of `t`'s shape. |
+| `(add! t x [alpha])` | `t + alpha * x`; `x` a tensor or a number, `alpha` 1 by default. |
+| `(mul! t x)` | `t * x`; `x` a tensor or a number. |
+| `(fill! t x)`, `(zero! t)` | Every element `x`, or 0. |
+| `(normal! t [mean [std]])`, `(uniform! t [low [high]])` | Draws from the generator `manual-seed` seeds; N(0, 1) and U(0, 1) by default. For std.random streams use `fill-normal!` and `fill-uniform!`. |
 
 ## Modules
 
@@ -170,8 +189,11 @@ Index tensors are `int64` (or `int32`); a mask is a `bool` tensor.
 | `(relu-layer)` | ReLU as a module. |
 | `(sigmoid-layer)` | Sigmoid as a module. |
 | `(dropout p)` | Dropout layer. |
+| `(embedding-bag weight indices offsets mode)` | For each bag, the `'sum`, `'mean` or `'max` of the rows of `weight` its `indices` pick (a sparse input layer); `offsets` gives where each bag starts in the 1-D `int64` `indices`. |
 | `(forward module input)` | Run the forward pass. |
 | `(parameters module)` | List of trainable parameters. |
+| `(named-parameters module)` | The parameters as an association list keyed by their names, as symbols. |
+| `(load-parameters! module saved)` | Copy each parameter from the tensor of the same name in `saved` (from `load-tensors`); a missing name or another shape is an error. |
 | `(train! module)` | Set training mode. |
 | `(eval! module)` | Set eval mode. |
 | `(module? x)` | True when `x` is a module. |
@@ -188,12 +210,17 @@ Index tensors are `int64` (or `int32`); a mask is a `bool` tensor.
 
 | Symbol | Description |
 | --- | --- |
-| `(sgd params lr . opts)` | Build an SGD optimizer. |
-| `(adam params lr . opts)` | Build an Adam optimizer. |
+| `(sgd params lr [options])` | SGD over `params`: a module, or a list of tensors that require grad. `options` is an association list of `momentum` and `weight-decay`, e.g. `'((momentum . 0.9))`. |
+| `(adam params lr [options])` | Adam; `options`: `betas` (a list of two numbers), `eps`, `weight-decay`. |
+| `(adamw params lr [options])` | Adam with decoupled weight decay (0.01 by default); Adam's options. |
 | `(step! optimizer)` | Apply one optimizer step. |
 | `(optim-zero-grad! optimizer)` | Zero parameter gradients. |
 | `(optimizer? x)` | True when `x` is an optimizer. |
-| `(train-step! optimizer loss-thunk)` | Convenience: zero, forward+backward, step. |
+| `(optim-lr optimizer)` | The learning rate. |
+| `(set-optim-lr! optimizer lr)` | Set it for every parameter group, so a schedule is plain Eta between steps. |
+| `(optim-save optimizer path)` | Write the optimizer's state (Adam's moments, SGD's momentum). |
+| `(optim-load! optimizer path)` | Read it into an optimizer of the same kind over the same parameters, in the same order. |
+| `(train-step! model optimizer loss-fn input target)` | One step: zero the gradients, forward, `(loss-fn prediction target)`, backward, step. Returns the loss as a number. |
 
 ## Persistence
 
@@ -201,7 +228,21 @@ Index tensors are `int64` (or `int32`); a mask is a `bool` tensor.
 | --- | --- |
 | `(tensor-save t path)` | Save a tensor to a file. |
 | `(tensor-load path)` | Load a tensor from a file. |
+| `(tensor-from-file path byte-offset rows row-bytes)` | A `uint8` tensor `(rows row-bytes)` of the file's bytes from `byte-offset`, read with one call (into pinned memory when CUDA is present). Take a record's fields out with `narrow`, `contiguous` and `view-dtype`. |
+| `(tensor-from-bytevector bv dtype shape)` | The bytes of `bv` as a tensor of `dtype` and `shape` (a copy). |
+| `(save-tensors alist path)` | Named tensors in one file, keyed by symbols or strings, in PyTorch's `torch.save` format for a dict, so Python's `torch.load` reads it. Tensors are written detached, from the CPU. |
+| `(load-tensors path)` | What `save-tensors` wrote, or a `state_dict` saved by PyTorch, as an association list keyed by symbols. |
 | `(tensor-print t)` | Print a tensor. |
+
+A resumable checkpoint is the model's parameters and the optimizer's state:
+
+```scheme
+(save-tensors (named-parameters model) "model.pt")
+(optim-save opt "opt.pt")
+;; later, with the same model and optimizer built again
+(load-parameters! model (load-tensors "model.pt"))
+(optim-load! opt "opt.pt")
+```
 
 ## Devices
 
@@ -210,7 +251,7 @@ Index tensors are `int64` (or `int32`); a mask is a `bool` tensor.
 | `(gpu-available?)` | True when CUDA is available. |
 | `(gpu-count)` | Number of CUDA devices. |
 | `(device t)` | Device that holds `t`. |
-| `(to-device t device)` | Move tensor to a named device. |
+| `(to-device t device ['non-blocking])` | Move tensor to a named device (`"cpu"`, `"cuda"`, `"cuda:1"`). `'non-blocking` lets a copy from pinned memory overlap with queued GPU work. |
 | `(to-gpu t)` | Move tensor to GPU 0. |
 | `(to-cpu t)` | Move tensor to CPU. |
 | `(nn-to-device m device)` | Move a module to a device. |

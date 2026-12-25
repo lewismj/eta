@@ -262,28 +262,48 @@ sequenceDiagram
 
 ## Optimizers
 
-Eta exposes two optimizers from libtorch:
+Eta exposes three optimizers from libtorch. Each takes a module, or a list
+of tensors that require grad (see `parameter`), a learning rate, and an
+optional association list of options:
 
-| Optimizer | Constructor | Description |
-|-----------|------------|-------------|
-| **SGD** | `(sgd model lr)` | Stochastic gradient descent — simple, robust, well-understood. |
-| **Adam** | `(adam model lr)` | Adaptive moment estimation — maintains per-parameter learning rates; often converges faster. |
+| Optimizer | Constructor | Options |
+|-----------|------------|---------|
+| **SGD** | `(sgd params lr [options])` | `momentum`, `weight-decay` |
+| **Adam** | `(adam params lr [options])` | `betas` (a list of two numbers), `eps`, `weight-decay` |
+| **AdamW** | `(adamw params lr [options])` | as Adam; decoupled weight decay, 0.01 by default |
 
 ```scheme
-;; SGD with learning rate 0.01
-(define opt (sgd model 0.01))
+;; SGD with learning rate 0.01 and momentum
+(define opt (sgd model 0.01 '((momentum . 0.9))))
 
-;; Adam with learning rate 0.1
-(define opt (adam model 0.1))
+;; Adam over two free parameters
+(define w (parameter (zeros '(16 4))))
+(define b (parameter (zeros '(4))))
+(normal! w 0.0 0.01)
+(define opt (adam (list w b) 1e-3 '((betas . (0.9 0.99)))))
 ```
 
-Both optimizers support the same interface:
+They share one interface:
 
 ```scheme
 (optim-zero-grad! opt)   ;; clear accumulated gradients
 (step! opt)              ;; apply one parameter update
 (optimizer? opt)         ;; → #t
+(optim-lr opt)           ;; the learning rate
+(set-optim-lr! opt 1e-4) ;; a schedule is plain Eta between steps
+(optim-save opt path)    ;; Adam's moments, SGD's momentum
+(optim-load! opt path)   ;; into the same kind, over the same parameters
 ```
+
+After a step, weights can be clipped in place without recording a graph:
+`(clamp! w -1.0 1.0)`. Validation runs under `with-no-grad`:
+
+```scheme
+(with-no-grad (lambda () (item (mse-loss (forward model x-val) y-val))))
+```
+
+`with-no-grad` affects only the actor that calls it, whichever scheduler
+thread runs it.
 
 ---
 
@@ -321,6 +341,9 @@ Tensors and modules can be moved between CPU and GPU:
 ;; Move an entire model to GPU
 (nn-to-gpu model)
 ```
+
+`(to-device t "cuda" 'non-blocking)` lets a copy from pinned memory (such as
+a tensor from `tensor-from-file`) overlap with work already queued on the GPU.
 
 ---
 
@@ -454,6 +477,22 @@ Index tensors are `int64` or `int32`; a mask is a `bool` tensor.
 | `backward` | `(t)` — run backpropagation |
 | `grad` | `(t)` — read accumulated gradient |
 | `zero-grad!` | `(t)` — reset gradient to zero |
+| `parameter` | `(t)` — a leaf that requires grad, sharing `t`'s storage |
+| `grad-enabled?` | `()` — whether operations record a graph, in this actor |
+| `with-no-grad` | `(thunk)` — call `thunk` without recording a graph |
+
+### In-place Updates
+
+Each changes its tensor and returns it, without recording a graph, so it may change a parameter.
+
+| Function | Description |
+|----------|-------------|
+| `clamp!` | `(t min max)` — as `tclamp`, in place |
+| `copy!` | `(t source)` — `source`'s values, same shape |
+| `add!` | `(t x [alpha])` — `t + alpha * x` |
+| `mul!` | `(t x)` — `t * x` |
+| `fill!` / `zero!` | `(t x)` / `(t)` |
+| `normal!` / `uniform!` | `(t [mean [std]])` / `(t [low [high]])` — draws from the `manual-seed` generator |
 
 ### Neural Network Layers
 
@@ -464,8 +503,11 @@ Index tensors are `int64` or `int32`; a mask is a `bool` tensor.
 | `relu-layer` | `()` — ReLU activation module |
 | `sigmoid-layer` | `()` — Sigmoid activation module |
 | `dropout` | `(rate)` — dropout regularisation |
+| `embedding-bag` | `(weight indices offsets mode)` — per bag, the `'sum`, `'mean` or `'max` of the rows `indices` pick |
 | `forward` | `(module tensor)` — forward pass |
 | `parameters` | `(module)` — list of parameter tensors |
+| `named-parameters` | `(module)` — association list of name (symbol) to parameter |
+| `load-parameters!` | `(module saved)` — copy each parameter from the tensor of the same name |
 | `train!` / `eval!` | `(module)` — set training / evaluation mode |
 
 ### Serialization
@@ -474,7 +516,33 @@ Index tensors are `int64` or `int32`; a mask is a `bool` tensor.
 |----------|-------------|
 | `tensor-save` | `(t path)` — save tensor to file |
 | `tensor-load` | `(path)` — load tensor from file |
+| `tensor-from-file` | `(path byte-offset rows row-bytes)` — `uint8` tensor of the file's bytes, one read, pinned when CUDA is present |
+| `tensor-from-bytevector` | `(bv dtype shape)` — a bytevector's bytes as a tensor |
+| `view-dtype` | `(t dtype)` — the same bytes read as `dtype`, no copy |
+| `save-tensors` | `(alist path)` — named tensors, in PyTorch's `torch.save` format for a dict |
+| `load-tensors` | `(path)` — what `save-tensors` wrote, or a PyTorch `state_dict`, as an association list |
 | `tensor-print` | `(t)` — display tensor to stdout |
+
+A checkpoint is the parameters and the optimizer's state; resuming builds
+the same model and optimizer, then loads both:
+
+```scheme
+(save-tensors (named-parameters model) "model.pt")
+(optim-save opt "opt.pt")
+
+(load-parameters! model (load-tensors "model.pt"))
+(optim-load! opt "opt.pt")
+```
+
+Binary records come in with one read and are split into fields as views:
+
+```scheme
+;; 1024 records of 12 bytes: a float64 price, then an int32 quantity
+(let* ((raw (tensor-from-file "trades.bin" 0 1024 12))
+       (price (view-dtype (contiguous (narrow raw 1 0 8)) 'float64))
+       (qty (view-dtype (contiguous (narrow raw 1 8 4)) 'int32)))
+  (to-device price "cuda" 'non-blocking))
+```
 
 ---
 

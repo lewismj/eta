@@ -8,15 +8,20 @@
  */
 
 #include "eta/runtime/primitive_runtime.h"
+#include <atomic>
 #include <cmath>
+#include <fstream>
 #include <mutex>
+#include <algorithm>
 #include <optional>
 #include <utility>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <torch/torch.h>
+#include <torch/csrc/jit/serialization/pickle.h>
 #include <ATen/ScalarOps.h>
 
 #include <eta/runtime/builtin_env.h>
@@ -295,6 +300,192 @@ inline std::expected<::torch::Tensor, RuntimeError> tensor_arg(Heap& heap, LispV
     return std::unexpected(torch_error(who + ": " + what + " must be a tensor"));
 }
 
+inline types::Cons* cons_of(Heap& heap, LispVal v) {
+    if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return nullptr;
+    return heap.try_get_as<ObjectKind::Cons, types::Cons>(ops::payload(v));
+}
+
+/// A string argument: a path or a device.
+inline std::expected<std::string, RuntimeError>
+string_arg(InternTable& intern, LispVal v, const std::string& who, const char* what) {
+    if (ops::is_boxed(v) && ops::tag(v) == Tag::String) {
+        if (auto sv = intern.get_string(ops::payload(v))) return std::string(*sv);
+    }
+    return std::unexpected(torch_error(who + ": " + what + " must be a string"));
+}
+
+/// The name of a symbol or a string; the keys of an association list may be either.
+inline std::optional<std::string> name_of(InternTable& intern, LispVal v) {
+    if (!ops::is_boxed(v) || (ops::tag(v) != Tag::Symbol && ops::tag(v) != Tag::String)) return std::nullopt;
+    auto sv = intern.get_string(ops::payload(v));
+    if (!sv) return std::nullopt;
+    return std::string(*sv);
+}
+
+/// The pairs of a proper association list, in order.
+inline std::expected<std::vector<std::pair<LispVal, LispVal>>, RuntimeError>
+alist_pairs(Heap& heap, LispVal v, const std::string& who, const char* what) {
+    std::vector<std::pair<LispVal, LispVal>> out;
+    while (v != Nil) {
+        auto* cell = cons_of(heap, v);
+        auto* pair = cell ? cons_of(heap, cell->car) : nullptr;
+        if (!pair) return std::unexpected(torch_error(who + ": " + what + " must be an association list"));
+        out.emplace_back(pair->car, pair->cdr);
+        v = cell->cdr;
+    }
+    return out;
+}
+
+/// The number at @p index, or @p fallback when the argument is absent.
+inline std::optional<double> optional_number(Heap& heap, Args args, std::size_t index, double fallback) {
+    if (args.size() <= index) return fallback;
+    return to_double(args[index], heap);
+}
+
+/**
+ * An association list of tensors, keyed by symbols, in the order given:
+ * the result of nn/named-parameters and torch/load-tensors.
+ */
+inline std::expected<LispVal, RuntimeError>
+named_tensor_alist(Heap& heap, InternTable& intern,
+                   const std::vector<std::pair<std::string, ::torch::Tensor>>& named) {
+    /// Each new tensor, pair and the list so far are held only in locals while the next object allocates.
+    auto roots = heap.make_external_root_frame();
+    LispVal result = Nil;
+    for (auto it = named.rbegin(); it != named.rend(); ++it) {
+        auto key = memory::factory::make_symbol(intern, it->first);
+        if (!key) return std::unexpected(key.error());
+        auto tensor = factory::make_tensor(heap, it->second);
+        if (!tensor) return std::unexpected(tensor.error());
+        roots.push(*tensor);
+        auto pair = memory::factory::make_cons(heap, *key, *tensor);
+        if (!pair) return std::unexpected(pair.error());
+        roots.push(*pair);
+        auto cell = memory::factory::make_cons(heap, *pair, result);
+        if (!cell) return std::unexpected(cell.error());
+        result = *cell;
+        roots.push(result);
+    }
+    return result;
+}
+
+/// Optimisers
+
+/**
+ * What an optimiser updates: a module's parameters, or a list of tensors,
+ * each of which must require grad (see torch/parameter).
+ */
+inline std::expected<std::vector<::torch::Tensor>, RuntimeError>
+optim_params(Heap& heap, LispVal v, const std::string& who) {
+    std::vector<::torch::Tensor> params;
+    if (auto* m = get_nn_module(heap, v)) {
+        params = m->module->parameters();
+    } else {
+        auto list = tensor_list(heap, v, who);
+        if (!list) return std::unexpected(torch_error(who + ": a module or a list of tensors required"));
+        params = std::move(*list);
+    }
+    if (params.empty()) return std::unexpected(torch_error(who + ": there are no parameters to update"));
+    for (const auto& p : params) {
+        if (!p.requires_grad())
+            return std::unexpected(torch_error(who + ": every tensor must require grad (see parameter)"));
+    }
+    return params;
+}
+
+/// The options of an optimiser, from an association list such as '((momentum . 0.9)).
+struct OptimOptions {
+    std::optional<std::tuple<double, double>> betas;
+    std::optional<double> eps;
+    std::optional<double> weight_decay;
+    std::optional<double> momentum;
+};
+
+inline std::expected<OptimOptions, RuntimeError>
+optim_options(Heap& heap, InternTable& intern, Args args, std::size_t index,
+              const std::string& who, std::initializer_list<std::string_view> allowed) {
+    OptimOptions out;
+    if (args.size() <= index) return out;
+    if (args.size() > index + 1) return std::unexpected(torch_error(who + ": too many arguments"));
+    std::string names;
+    for (auto name : allowed) names += (names.empty() ? "" : ", ") + std::string(name);
+    auto pairs = alist_pairs(heap, args[index], who, "the options");
+    if (!pairs) return std::unexpected(pairs.error());
+    for (const auto& [key, value] : *pairs) {
+        auto name = name_of(intern, key);
+        if (!name || std::find(allowed.begin(), allowed.end(), *name) == allowed.end())
+            return std::unexpected(torch_error(who + ": the options are " + names));
+        if (*name == "betas") {
+            auto* first = cons_of(heap, value);
+            auto* second = first ? cons_of(heap, first->cdr) : nullptr;
+            auto b1 = first ? to_double(first->car, heap) : std::nullopt;
+            auto b2 = second ? to_double(second->car, heap) : std::nullopt;
+            if (!b1 || !b2 || second->cdr != Nil)
+                return std::unexpected(torch_error(who + ": betas must be a list of two numbers"));
+            out.betas = std::tuple{*b1, *b2};
+            continue;
+        }
+        auto x = to_double(value, heap);
+        if (!x) return std::unexpected(torch_error(who + ": " + *name + " must be a number"));
+        if (*name == "eps") out.eps = *x;
+        else if (*name == "weight-decay") out.weight_decay = *x;
+        else out.momentum = *x;
+    }
+    return out;
+}
+
+/// (optim/adam params lr [options]) and (optim/adamw ...): the same options, two optimisers.
+template <typename Optimizer, typename Options>
+std::expected<LispVal, RuntimeError>
+make_adam(Heap& heap, InternTable& intern, Args args, const std::string& who, const std::string& label) {
+    auto params = optim_params(heap, args[0], who);
+    if (!params) return std::unexpected(params.error());
+    auto lr = to_double(args[1], heap);
+    if (!lr) return std::unexpected(torch_error(who + ": lr must be a number"));
+    auto opts = optim_options(heap, intern, args, 2, who, {"betas", "eps", "weight-decay"});
+    if (!opts) return std::unexpected(opts.error());
+    Options options(*lr);
+    if (opts->betas) options.betas(*opts->betas);
+    if (opts->eps) options.eps(*opts->eps);
+    if (opts->weight_decay) options.weight_decay(*opts->weight_decay);
+    auto opt = std::make_shared<Optimizer>(std::move(*params), options);
+    return factory::make_optimizer(heap, std::move(opt), label + "(lr=" + std::to_string(*lr) + ")");
+}
+
+/**
+ * Grad mode per VM. libtorch's grad mode is thread-local, and an actor's VM
+ * may run on more than one scheduler thread, so with-no-grad sets a flag for
+ * its VM here and every primitive constructs a NoGradGuard from it for the
+ * length of the call. A VM appears in the set only while grad is off in it.
+ */
+class GradModes {
+public:
+    static GradModes& instance() {
+        static GradModes modes;
+        return modes;
+    }
+
+    /// Whether grad is off in any VM: one atomic load when it is in none.
+    [[nodiscard]] bool any_off() const noexcept { return count_.load(std::memory_order_acquire) != 0; }
+
+    [[nodiscard]] bool off(const void* vm) const {
+        std::lock_guard lock(mutex_);
+        return off_.contains(vm);
+    }
+
+    void set_enabled(const void* vm, bool enabled) {
+        std::lock_guard lock(mutex_);
+        if (enabled) off_.erase(vm);
+        else off_.insert(vm);
+        count_.store(off_.size(), std::memory_order_release);
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::unordered_set<const void*> off_;
+    std::atomic<std::size_t> count_{0};
+};
+
 /// Registration
 
 inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
@@ -307,12 +498,16 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     /**
      * Every primitive is registered through `def`, which turns an exception
      * from libtorch (a shape mismatch, a dtype it does not support, a failed
-     * file read) into a runtime error naming the primitive.
+     * file read) into a runtime error naming the primitive, and runs the call
+     * without recording a graph when with-no-grad is in effect in its VM.
      */
-    auto def = [&env](std::string name, uint32_t arity, bool has_rest, auto fn) {
+    auto def = [&env, rt](std::string name, uint32_t arity, bool has_rest, auto fn) {
         env.register_builtin(name, arity, has_rest,
-            [name, fn = std::move(fn)](Args args) -> std::expected<LispVal, RuntimeError> {
+            [rt, name, fn = std::move(fn)](Args args) -> std::expected<LispVal, RuntimeError> {
                 try {
+                    std::optional<::torch::NoGradGuard> no_grad;
+                    auto& modes = GradModes::instance();
+                    if (modes.any_off() && modes.off(rt.vm())) no_grad.emplace();
                     return fn(args);
                 } catch (const c10::Error& e) {
                     return std::unexpected(torch_error(name + ": " + e.what_without_backtrace()));
@@ -493,6 +688,21 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         auto dtype = dtype_from_symbol(args[1], rt.intern_table());
         if (!dtype) return std::unexpected(torch_error("torch/to-dtype: unknown dtype; expected one of " + dtype_list()));
         return factory::make_tensor(heap, t->tensor.to(*dtype));
+    });
+
+    /**
+     * (torch/view-dtype t dtype): the bytes of t read as dtype, without a
+     * copy (as Tensor::view(dtype)). The last dimension scales by the ratio
+     * of the element sizes, so it must divide evenly; t must be contiguous
+     * in that dimension.
+     */
+    def("torch/view-dtype", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/view-dtype", "the first argument");
+        if (!t) return std::unexpected(t.error());
+        auto dtype = dtype_from_symbol(args[1], rt.intern_table());
+        if (!dtype) return std::unexpected(torch_error("torch/view-dtype: unknown dtype; expected one of " + dtype_list()));
+        return factory::make_tensor(heap, t->view(*dtype));
     });
 
     /// (torch/default-dtype) -> the dtype of new floating tensors and modules
@@ -1087,6 +1297,120 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return Nil;
     });
 
+    /// (torch/parameter t): a leaf tensor that requires grad, sharing t's storage
+    def("torch/parameter", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto t = tensor_arg(heap, args[0], "torch/parameter", "the argument");
+        if (!t) return std::unexpected(t.error());
+        if (!t->is_floating_point())
+            return std::unexpected(torch_error("torch/parameter: the tensor must have a floating dtype"));
+        auto p = t->detach();
+        p.requires_grad_(true);
+        return factory::make_tensor(heap, std::move(p));
+    });
+
+    /// (torch/grad-enabled?): whether operations in this VM record a graph
+    def("torch/grad-enabled?", 0, false, [rt](Args) -> std::expected<LispVal, RuntimeError> {
+        auto& modes = GradModes::instance();
+        return modes.any_off() && modes.off(rt.vm()) ? False : True;
+    });
+
+    /// (torch/set-grad-enabled! flag): for this VM only; with-no-grad sets and restores it
+    def("torch/set-grad-enabled!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        GradModes::instance().set_enabled(rt.vm(), args[0] != False);
+        return args[0];
+    });
+
+    /**
+     * In-place updates: (torch/<name>! t ...) changes t and returns it. Each
+     * runs without recording a graph, so it may change a parameter (a leaf
+     * that requires grad): clipping weights after a step, initialising them,
+     * loading saved values. `op` returns an error message, or nothing.
+     */
+    const auto def_in_place = [&def, rt](std::string name, uint32_t arity, bool has_rest, auto op) {
+        def(name, arity, has_rest, [rt, name, op](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto& heap = rt.heap();
+            auto* t = get_tensor(heap, args[0]);
+            if (!t) return std::unexpected(torch_error(name + ": the first argument must be a tensor"));
+            ::torch::NoGradGuard no_grad;
+            if (auto failed = op(heap, t->tensor, args)) return std::unexpected(torch_error(name + ": " + *failed));
+            return args[0];
+        });
+    };
+    using Failure = std::optional<std::string>;
+
+    /// (torch/clamp! t min max): as torch/clamp, in place
+    def_in_place("torch/clamp!", 3, false, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        if (args[1] == False && args[2] == False) return "give min, max or both";
+        std::optional<Tensor> lo, hi;
+        if (args[1] != False && !(lo = tensor_operand(heap, args[1]))) return "min must be a number, a tensor or #f";
+        if (args[2] != False && !(hi = tensor_operand(heap, args[2]))) return "max must be a number, a tensor or #f";
+        t.clamp_(lo, hi);
+        return std::nullopt;
+    });
+
+    /// (torch/copy! t source): the values of source, a tensor of t's shape, into t
+    def_in_place("torch/copy!", 2, false, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        auto* source = get_tensor(heap, args[1]);
+        if (!source) return "the source must be a tensor";
+        if (source->tensor.sizes() != t.sizes()) return "the source must have the shape of the tensor";
+        t.copy_(source->tensor);
+        return std::nullopt;
+    });
+
+    /// (torch/add! t x [alpha]): t + alpha * x, x a tensor or a number, alpha 1 by default
+    def_in_place("torch/add!", 2, true, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        if (args.size() > 3) return "too many arguments";
+        auto x = tensor_operand(heap, args[1]);
+        if (!x) return "x must be a tensor or a number";
+        auto alpha = args.size() > 2 ? to_scalar(args[2], heap) : std::optional<::torch::Scalar>(int64_t{1});
+        if (!alpha) return "alpha must be a number";
+        t.add_(*x, *alpha);
+        return std::nullopt;
+    });
+
+    /// (torch/mul! t x): t * x, x a tensor or a number
+    def_in_place("torch/mul!", 2, false, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        auto x = tensor_operand(heap, args[1]);
+        if (!x) return "x must be a tensor or a number";
+        t.mul_(*x);
+        return std::nullopt;
+    });
+
+    /// (torch/fill! t x): every element x
+    def_in_place("torch/fill!", 2, false, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        auto x = to_scalar(args[1], heap);
+        if (!x) return "x must be a number";
+        t.fill_(*x);
+        return std::nullopt;
+    });
+
+    /// (torch/zero! t)
+    def_in_place("torch/zero!", 1, false, [](Heap&, Tensor& t, Args) -> Failure {
+        t.zero_();
+        return std::nullopt;
+    });
+
+    /// (torch/normal! t [mean [std]]): draws from the generator manual-seed seeds; 0 and 1 by default
+    def_in_place("torch/normal!", 1, true, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        if (args.size() > 3) return "too many arguments";
+        if (!t.is_floating_point()) return "the tensor must have a floating dtype";
+        auto mean = optional_number(heap, args, 1, 0.0), sd = optional_number(heap, args, 2, 1.0);
+        if (!mean || !sd || *sd < 0.0) return "mean must be a number and std a non-negative number";
+        t.normal_(*mean, *sd);
+        return std::nullopt;
+    });
+
+    /// (torch/uniform! t [low [high]]): draws from the generator manual-seed seeds; 0 and 1 by default
+    def_in_place("torch/uniform!", 1, true, [](Heap& heap, Tensor& t, Args args) -> Failure {
+        if (args.size() > 3) return "too many arguments";
+        if (!t.is_floating_point()) return "the tensor must have a floating dtype";
+        auto low = optional_number(heap, args, 1, 0.0), high = optional_number(heap, args, 2, 1.0);
+        if (!low || !high || *low > *high) return "low and high must be numbers, low <= high";
+        t.uniform_(*low, *high);
+        return std::nullopt;
+    });
+
     /// NN Layer constructors
 
     def("nn/linear", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
@@ -1146,6 +1470,32 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return factory::make_nn_module(heap, mod.ptr(), "Dropout(" + std::to_string(*rate) + ")");
     });
 
+    /**
+     * (nn/embedding-bag weight indices offsets mode): for each bag, the sum,
+     * mean or max of the rows of weight its indices pick, as
+     * F::embedding_bag. indices is a 1-D integer tensor; offsets gives where
+     * each bag starts in it. mode is 'sum, 'mean or 'max.
+     */
+    def("nn/embedding-bag", 4, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        const std::string who = "nn/embedding-bag";
+        auto weight = tensor_arg(heap, args[0], who, "weight");
+        if (!weight) return std::unexpected(weight.error());
+        auto indices = tensor_arg(heap, args[1], who, "indices");
+        if (!indices) return std::unexpected(indices.error());
+        auto offsets = tensor_arg(heap, args[2], who, "offsets");
+        if (!offsets) return std::unexpected(offsets.error());
+        namespace F = ::torch::nn::functional;
+        auto options = F::EmbeddingBagFuncOptions().offsets(*offsets);
+        const auto mode = ops::is_boxed(args[3]) && ops::tag(args[3]) == Tag::Symbol
+            ? name_of(rt.intern_table(), args[3]) : std::nullopt;
+        if (mode == "sum") options.mode(::torch::kSum);
+        else if (mode == "mean") options.mode(::torch::kMean);
+        else if (mode == "max") options.mode(::torch::kMax);
+        else return std::unexpected(torch_error(who + ": mode must be 'sum, 'mean or 'max"));
+        return factory::make_tensor(heap, F::embedding_bag(*indices, *weight, options));
+    });
+
     /// NN forward / parameters
 
     def("nn/forward", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
@@ -1176,6 +1526,20 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
             roots.push(result);
         }
         return result;
+    });
+
+    /**
+     * (nn/named-parameters m): an association list of m's parameters keyed
+     * by their names as symbols (layer0.weight ...), in order; save-tensors
+     * writes it and load-parameters! puts it back.
+     */
+    def("nn/named-parameters", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto* m = get_nn_module(heap, args[0]);
+        if (!m) return std::unexpected(torch_error("nn/named-parameters: nn-module required"));
+        std::vector<std::pair<std::string, ::torch::Tensor>> named;
+        for (const auto& item : m->module->named_parameters()) named.emplace_back(item.key(), item.value());
+        return named_tensor_alist(heap, rt.intern_table(), named);
     });
 
     def("nn/train!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
@@ -1227,24 +1591,36 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
 
     /// Optimizers
 
-    def("optim/sgd", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* m = get_nn_module(heap, args[0]);
+    /**
+     * (optim/sgd params lr [options]), (optim/adam ...), (optim/adamw ...):
+     * params is a module or a list of tensors that require grad. options is
+     * an association list: momentum and weight-decay for sgd; betas (a list
+     * of two numbers), eps and weight-decay for adam and adamw.
+     */
+    def("optim/sgd", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        const std::string who = "optim/sgd";
+        auto params = optim_params(heap, args[0], who);
+        if (!params) return std::unexpected(params.error());
         auto lr = to_double(args[1], heap);
-        if (!m || !lr) return std::unexpected(torch_error("optim/sgd: (module, lr) required"));
-        auto opt = std::make_shared<::torch::optim::SGD>(
-            m->module->parameters(), ::torch::optim::SGDOptions(*lr));
+        if (!lr) return std::unexpected(torch_error(who + ": lr must be a number"));
+        auto opts = optim_options(heap, rt.intern_table(), args, 2, who, {"momentum", "weight-decay"});
+        if (!opts) return std::unexpected(opts.error());
+        ::torch::optim::SGDOptions options(*lr);
+        if (opts->momentum) options.momentum(*opts->momentum);
+        if (opts->weight_decay) options.weight_decay(*opts->weight_decay);
+        auto opt = std::make_shared<::torch::optim::SGD>(std::move(*params), options);
         return factory::make_optimizer(heap, std::move(opt), "SGD(lr=" + std::to_string(*lr) + ")");
     });
 
-    def("optim/adam", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
-        [[maybe_unused]] auto& heap = rt.heap();
-        auto* m = get_nn_module(heap, args[0]);
-        auto lr = to_double(args[1], heap);
-        if (!m || !lr) return std::unexpected(torch_error("optim/adam: (module, lr) required"));
-        auto opt = std::make_shared<::torch::optim::Adam>(
-            m->module->parameters(), ::torch::optim::AdamOptions(*lr));
-        return factory::make_optimizer(heap, std::move(opt), "Adam(lr=" + std::to_string(*lr) + ")");
+    def("optim/adam", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        return make_adam<::torch::optim::Adam, ::torch::optim::AdamOptions>(
+            rt.heap(), rt.intern_table(), args, "optim/adam", "Adam");
+    });
+
+    def("optim/adamw", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        return make_adam<::torch::optim::AdamW, ::torch::optim::AdamWOptions>(
+            rt.heap(), rt.intern_table(), args, "optim/adamw", "AdamW");
     });
 
     def("optim/step!", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
@@ -1266,6 +1642,53 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
     def("optim/optimizer?", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         return get_optimizer(heap, args[0]) ? True : False;
+    });
+
+    /// (optim/lr opt): the learning rate (of the first parameter group)
+    def("optim/lr", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto* o = get_optimizer(rt.heap(), args[0]);
+        if (!o) return std::unexpected(torch_error("optim/lr: optimizer required"));
+        auto& groups = o->optimizer->param_groups();
+        if (groups.empty()) return std::unexpected(torch_error("optim/lr: the optimizer has no parameter groups"));
+        return memory::factory::make_flonum(groups.front().options().get_lr());
+    });
+
+    /// (optim/set-lr! opt lr): for every parameter group; a schedule calls it between steps
+    def("optim/set-lr!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        auto* o = get_optimizer(heap, args[0]);
+        auto lr = to_double(args[1], heap);
+        if (!o || !lr || *lr < 0.0)
+            return std::unexpected(torch_error("optim/set-lr!: (optimizer, non-negative lr) required"));
+        for (auto& group : o->optimizer->param_groups()) group.options().set_lr(*lr);
+        return args[0];
+    });
+
+    /**
+     * (optim/save opt path) and (optim/load! opt path): the optimiser's state
+     * (Adam's moments, SGD's momentum buffers). Load into an optimiser of the
+     * same kind built over the same parameters in the same order.
+     */
+    def("optim/save", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto* o = get_optimizer(rt.heap(), args[0]);
+        if (!o) return std::unexpected(torch_error("optim/save: optimizer required"));
+        auto path = string_arg(rt.intern_table(), args[1], "optim/save", "the path");
+        if (!path) return std::unexpected(path.error());
+        ::torch::serialize::OutputArchive archive;
+        o->optimizer->save(archive);
+        archive.save_to(*path);
+        return args[0];
+    });
+
+    def("optim/load!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto* o = get_optimizer(rt.heap(), args[0]);
+        if (!o) return std::unexpected(torch_error("optim/load!: optimizer required"));
+        auto path = string_arg(rt.intern_table(), args[1], "optim/load!", "the path");
+        if (!path) return std::unexpected(path.error());
+        ::torch::serialize::InputArchive archive;
+        archive.load_from(*path);
+        o->optimizer->load(archive);
+        return args[0];
     });
 
     /// Serialization
@@ -1294,6 +1717,105 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         ::torch::Tensor t;
         ::torch::load(t, std::string(*sv));
         return factory::make_tensor(heap, std::move(t));
+    });
+
+    /**
+     * (torch/from-file path byte-offset rows row-bytes): a uint8 tensor
+     * [rows, row-bytes] of the file's bytes from byte-offset, read with one
+     * call into the tensor's storage (pinned when CUDA is present, so the
+     * copy to the GPU can be non-blocking). A record's fields then come out
+     * as narrow, contiguous and view-dtype.
+     */
+    def("torch/from-file", 4, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        const std::string who = "torch/from-file";
+        auto path = string_arg(rt.intern_table(), args[0], who, "the path");
+        if (!path) return std::unexpected(path.error());
+        auto offset = to_int64(args[1], heap), rows = to_int64(args[2], heap), row_bytes = to_int64(args[3], heap);
+        if (!offset || !rows || !row_bytes || *offset < 0 || *rows < 0 || *row_bytes <= 0)
+            return std::unexpected(torch_error(who + ": byte-offset and rows must be non-negative integers, row-bytes positive"));
+        std::ifstream in(*path, std::ios::binary);
+        if (!in) return std::unexpected(torch_error(who + ": cannot open " + *path));
+        auto out = ::torch::empty({*rows, *row_bytes},
+            ::torch::TensorOptions().dtype(::torch::kByte).pinned_memory(::torch::cuda::is_available()));
+        const auto bytes = static_cast<std::streamsize>(*rows * *row_bytes);
+        in.seekg(static_cast<std::streamoff>(*offset));
+        in.read(reinterpret_cast<char*>(out.data_ptr<uint8_t>()), bytes);
+        if (in.gcount() != bytes)
+            return std::unexpected(torch_error(who + ": the file has fewer than " + std::to_string(bytes)
+                + " bytes after byte " + std::to_string(*offset)));
+        return factory::make_tensor(heap, std::move(out));
+    });
+
+    /// (torch/from-bytevector bv dtype shape): bv's bytes as a tensor of dtype and shape (a copy)
+    def("torch/from-bytevector", 3, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        const std::string who = "torch/from-bytevector";
+        auto* bv = ops::is_boxed(args[0]) && ops::tag(args[0]) == Tag::HeapObject
+            ? heap.try_get_as<ObjectKind::ByteVector, types::ByteVector>(ops::payload(args[0])) : nullptr;
+        if (!bv) return std::unexpected(torch_error(who + ": a bytevector required"));
+        auto dtype = dtype_from_symbol(args[1], rt.intern_table());
+        if (!dtype) return std::unexpected(torch_error(who + ": unknown dtype; expected one of " + dtype_list()));
+        auto shape = list_to_shape(args[2], heap);
+        int64_t count = 1;
+        for (auto d : shape) count *= d;
+        const auto size = static_cast<int64_t>(c10::elementSize(*dtype));
+        if (shape.empty() || count * size != static_cast<int64_t>(bv->data.size()))
+            return std::unexpected(torch_error(who + ": the shape must hold exactly the bytevector's "
+                + std::to_string(bv->data.size()) + " bytes"));
+        auto bytes = ::torch::from_blob(bv->data.data(), {static_cast<int64_t>(bv->data.size())}, ::torch::kByte);
+        return factory::make_tensor(heap, bytes.clone().view(*dtype).reshape(shape));
+    });
+
+    /**
+     * (torch/save-tensors alist path): named tensors in one file, keys symbols
+     * or strings. The format is torch.save's, a dict of name to tensor, so
+     * Python's torch.load reads it. Tensors are written detached, from the CPU.
+     */
+    def("torch/save-tensors", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        const std::string who = "torch/save-tensors";
+        auto pairs = alist_pairs(heap, args[0], who, "the tensors");
+        if (!pairs) return std::unexpected(pairs.error());
+        auto path = string_arg(rt.intern_table(), args[1], who, "the path");
+        if (!path) return std::unexpected(path.error());
+        c10::Dict<std::string, ::torch::Tensor> dict;
+        for (const auto& [key, value] : *pairs) {
+            auto name = name_of(rt.intern_table(), key);
+            auto* t = get_tensor(heap, value);
+            if (!name || !t) return std::unexpected(torch_error(who + ": each entry must be (name . tensor), name a symbol or string"));
+            if (dict.contains(*name)) return std::unexpected(torch_error(who + ": the name " + *name + " appears twice"));
+            dict.insert(*name, t->tensor.detach().cpu());
+        }
+        const auto bytes = ::torch::jit::pickle_save(c10::IValue(dict));
+        std::ofstream out(*path, std::ios::binary);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!out) return std::unexpected(torch_error(who + ": cannot write " + *path));
+        return args[0];
+    });
+
+    /**
+     * (torch/load-tensors path): what save-tensors wrote, or a dict of name to
+     * tensor saved by Python's torch.save (a state_dict), as an association
+     * list keyed by symbols, in the file's order.
+     */
+    def("torch/load-tensors", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        const std::string who = "torch/load-tensors";
+        auto path = string_arg(rt.intern_table(), args[0], who, "the path");
+        if (!path) return std::unexpected(path.error());
+        std::ifstream in(*path, std::ios::binary);
+        if (!in) return std::unexpected(torch_error(who + ": cannot open " + *path));
+        std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        auto value = ::torch::jit::pickle_load(bytes);
+        if (!value.isGenericDict())
+            return std::unexpected(torch_error(who + ": the file does not hold a dict of name to tensor"));
+        std::vector<std::pair<std::string, ::torch::Tensor>> named;
+        for (const auto& entry : value.toGenericDict()) {
+            if (!entry.key().isString() || !entry.value().isTensor())
+                return std::unexpected(torch_error(who + ": the file does not hold a dict of name to tensor"));
+            named.emplace_back(entry.key().toStringRef(), entry.value().toTensor());
+        }
+        return named_tensor_alist(rt.heap(), rt.intern_table(), named);
     });
 
     def("torch/print", 1, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
@@ -1326,8 +1848,12 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
         return ops::box(Tag::String, *id);
     });
 
-    ///   device-string is e.g. "cpu", "cuda", "cuda:0", "cuda:1"
-    def("torch/to-device", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+    /**
+     *   device-string is e.g. "cpu", "cuda", "cuda:0", "cuda:1". The flag
+     *   'non-blocking lets a copy from pinned memory (torch/from-file) to
+     *   the GPU overlap with work already queued.
+     */
+    def("torch/to-device", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         [[maybe_unused]] auto& heap = rt.heap();
         [[maybe_unused]] auto& intern_table = rt.intern_table();
         auto* t = get_tensor(heap, args[0]);
@@ -1336,8 +1862,15 @@ inline void register_torch_primitives(BuiltinEnvironment& env, Heap& heap,
             return std::unexpected(torch_error("torch/to-device: device string required as second arg"));
         auto sv = intern_table.get_string(ops::payload(args[1]));
         if (!sv) return std::unexpected(torch_error("torch/to-device: invalid device string"));
+        bool non_blocking = false;
+        if (args.size() == 3 && ops::is_boxed(args[2]) && ops::tag(args[2]) == Tag::Symbol
+            && name_of(intern_table, args[2]) == "non-blocking") {
+            non_blocking = true;
+        } else if (args.size() > 2) {
+            return std::unexpected(torch_error("torch/to-device: the only option is 'non-blocking"));
+        }
         auto device = ::torch::Device(std::string(*sv));
-        return factory::make_tensor(heap, t->tensor.to(device));
+        return factory::make_tensor(heap, t->tensor.to(::torch::TensorOptions().device(device), non_blocking));
     });
 
     def("nn/to-device", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {

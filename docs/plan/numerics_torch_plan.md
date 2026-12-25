@@ -154,7 +154,7 @@ Fact tables already work as input in part: the multivariate functions take a tab
 
 ## 6. Distributions in std.stats
 
-Written 2026-12-25 with steps 7 and 8, awaiting build and tests. As planned, with these choices:
+Done 2026-12-25 with steps 7 and 8, all tests pass. As planned, with these choices:
 
 - **Representation.** `stats:dist` gives a record of the family and its parameters, checked once by `%stats-dist-check`. Evaluation is `runtime/distributions.cpp` (Boost.Math, kept out of headers as in `special_functions.cpp`); a discrete quantile is the smallest k with cdf(k) >= p.
 - **Tape.** Normal and lognormal pdf, cdf, quantile, moments and `stats:sample` are Eta over `norm-cdf`, `exp` and `log`, so they differentiate in x and in the parameters (the plan asked only for the cdf). The native families take numbers.
@@ -172,7 +172,7 @@ Written 2026-12-25 with steps 7 and 8, awaiting build and tests. As planned, wit
 
 ## 7. Solvers in std.math
 
-Written 2026-12-25, awaiting build and tests. Choices:
+Done 2026-12-25, all tests pass. Choices:
 
 - **In Eta**, not over Boost.Math's tools: the solvers call Eta closures, and in Eta that needs no C++ callback into the VM. `find-root` is Brent's zeroin, or Newton kept inside the bracket when `derivative` is given (TOMS748 not done: Brent is enough); `minimize-1d` is Brent's localmin; `integrate` is adaptive Gauss–Kronrod 15 (split the worst interval) or tanh-sinh, with `+inf.0` / `-inf.0` bounds by substitution. Options are an alist.
 - **Implicit adjoint.** Two builtins, `%tape-active` and `%tape-truncate!`: the iterations run on numbers and their tape entries are dropped. `find-root` then records f once at the root and returns x - (f - f0)/c, c = df/dx from one reverse sweep on a scratch variable (or the `derivative` option), so the value is the root and the derivative -(df/dtheta)/c. `minimize-1d` uses central differences for d2f/dx dtheta and d2f/dx2 (about 1e-7); at an end of the interval the derivative is 0. `integrate` keeps its evaluations on the tape, so the integral's derivative is the integral of the derivative.
@@ -183,7 +183,7 @@ Written 2026-12-25, awaiting build and tests. Choices:
 
 ## 8. Data statistics in std.stats
 
-Written 2026-12-25, awaiting build and tests. Choices:
+Done 2026-12-25, all tests pass. Choices:
 
 - Skewness and kurtosis are the adjusted G1 and G2 (Excel, pandas); Jarque–Bera uses the unadjusted ones, p = exp(-JB/2). Tests return `((statistic . s) (p-value . p) ...)`.
 - Kolmogorov–Smirnov: one sample against a continuous `stats:dist`, or two samples; p from Kolmogorov's limiting distribution with Stephens' correction (not exact for small n). Chi-squared goodness of fit scales the expected values to the observed total, so probabilities work.
@@ -194,12 +194,16 @@ Written 2026-12-25, awaiting build and tests. Choices:
 
 ## 9. Torch: sparse inputs, free parameters, optimisers
 
+Written 2026-12-25 with steps 10 and 12, awaiting build and tests. Choices: Eta has no keyword arguments, so optimiser options are an association list, `'((momentum . 0.9))`, as the `std.math` solvers take theirs; `sgd` and `adam` keep their two-argument form. A tensor in the list that does not require grad is an error (libtorch skips it silently). `parameter` shares the tensor's storage, as `nn.Parameter` does. The in-place initialisers draw from libtorch's generator; `fill-normal!` / `fill-uniform!` remain the way to use std.random streams. `embedding-bag` is `nn/embedding-bag`, beside the other functional forms.
+
 - `(embedding-bag weight indices offsets mode)`, functional, as `F::embedding_bag`: `mode` is `sum`, `mean` or `max`. A module form is not needed once free parameters exist.
 - `(parameter tensor)`: a leaf tensor with `requires_grad`, for parameters of any shape. Initialisers in place: `normal!`, `uniform!`, `fill!`, `zero!`.
 - `optim/adam`, `optim/adamw`, `optim/sgd` also accept a list of tensors (a module still works). Options as keyword arguments: `betas`, `eps`, `weight-decay`, `momentum`.
 - `(optim-lr opt)` and `(set-optim-lr! opt lr)`. Schedules (step drops, cosine) are then plain Eta in `std.torch` or the app, not native code.
 
 ## 10. Torch: no-grad and in-place updates
+
+Written 2026-12-25 with steps 9 and 12, awaiting build and tests. The flag is a set of VMs with grad off (`GradModes` in `torch_primitives.h`), read by `def` on every call: one atomic load when no VM has grad off, a lock otherwise. `with-no-grad` is Eta over `torch/grad-enabled?` and `torch/set-grad-enabled!` with `dynamic-wind`, so nesting and errors restore the mode. Known limit: the set is keyed by the VM's address, so a VM destroyed inside `with-no-grad` (an actor killed mid-thunk) leaves its entry, and a later VM at the same address would start with grad off.
 
 - In-place operations that run under `torch::NoGradGuard` inside the primitive: `clamp!`, `copy!`, `add!`, `mul!`, plus the initialisers of step 9. These cover weight clipping after each step.
 - `(with-no-grad thunk)` for validation and export. libtorch's grad mode is thread-local and an actor may run on more than one scheduler thread, so the primitive guard is not enough here: the binding keeps a per-VM flag that every primitive reads, constructing the guard for that call. `with-no-grad` sets and restores the flag with `dynamic-wind`.
@@ -211,6 +215,8 @@ Written 2026-12-25, awaiting build and tests. Choices:
 - Measure first: a loop of 10,000 steps of a 3-layer net on CUDA, peak device memory before and after. The step is done when peak memory is flat.
 
 ## 12. Torch: binary data in, checkpoints out
+
+Written 2026-12-25 with steps 9 and 10, awaiting build and tests. Choices: `tensor-from-file` reads with one `std::ifstream::read` into the tensor's storage (one system call, as `pread`/`ReadFile` would be), pinned when CUDA is available. `'non-blocking` is a flag symbol, as `'antithetic` is. `save-tensors` / `load-tensors` use `torch::jit::pickle_save` / `pickle_load` (PyTorch's `torch.save` format for a dict), not `OutputArchive`, so one format serves checkpoints, Python's `torch.load` and imported `state_dict`s, and names may hold dots; keys come back as symbols. `named-parameters` and `load-parameters!` (Eta, shape-checked) complete the checkpoint. Still to check by hand: loading a `state_dict` saved by Python (an `OrderedDict`), and Python loading ours.
 
 - `(tensor-from-file path byte-offset rows row-bytes)` returns a `uint8` tensor `[rows, row-bytes]`, read with one `pread`/`ReadFile` into pinned host memory when CUDA is present. `(view-dtype t dtype)` reinterprets the bytes of a contiguous tensor (as `Tensor::view(dtype)`), so a record's fields come out as `narrow` + `contiguous` + `view-dtype`. `(to-device t device #:non-blocking #t)` for the copy.
 - `(tensor-from-bytevector bv dtype shape)` for data already in Eta.
@@ -225,9 +231,11 @@ Users with an NVIDIA GPU expect std.torch to use it, so CUDA is part of 0.5.0, n
 - **Decided 2026-12-24: reference libtorch, do not ship it.** Nothing of libtorch CUDA goes into the repo or a release file; the install command fetches it from download.pytorch.org.
   - The release bundle stays as it is, with the CPU sidecar and libtorch, so `std.torch` works everywhere out of the box.
   - A second torch sidecar, built against the CUDA libtorch, is published as its own small release file per platform, without libtorch.
-  - `eta torch install-cuda` downloads that sidecar and the matching CUDA libtorch from download.pytorch.org (version and SHA-256 pinned per release) into the install, after saying how large it is. The Windows installer, if there is one by then, offers the same as a checkbox when it finds an NVIDIA driver.
-  - When the CUDA sidecar is installed and a driver is present (`nvcuda.dll`, `libcuda.so.1`), `std.torch` loads it instead of the CPU one; otherwise the CPU one, with no error. `ETA_TORCH_DEVICE=cpu` forces CPU. Apps need no `eta.toml` change.
-  - The default device is CUDA when it is in use: new tensors and modules go there unless a device is given. `(torch:device)` says which is in use, and `eta doctor` (or `eta --version`) reports it.
+  - `eta torch install-cuda` downloads that sidecar and the matching CUDA libtorch from download.pytorch.org (version and SHA-256 pinned per release) into the install, after saying how large it is.
+  - **Decided 2026-12-25: libtorch comes only from `install-cuda`.** A PyTorch install, `ETA_TORCH_HOME` or the Python on the PATH is never looked at: their versions and paths are outside our control, so the CUDA libtorch is always the one pinned to the release.
+  - **Decided 2026-12-25: the installer offers it.** `scripts/install.ps1` and `scripts/install.sh` look for an NVIDIA driver (`nvcuda.dll`, `libcuda.so.1`); when there is one they ask whether to download the CUDA libtorch, giving its size, and on yes run `eta torch install-cuda`, so there is one download path. `-Cuda` / `--cuda` and `-NoCuda` / `--no-cuda` answer for unattended installs; with no driver nothing is asked. Saying no loses nothing: the command works later, and the CPU-fallback log line names it. The bundle keeps the CPU libtorch, so `std.torch` works offline straight after install.
+  - **Decided 2026-12-25: CUDA by default, CPU as the fallback.** `std.torch` tries CUDA first: the CUDA sidecar, the CUDA libtorch from `install-cuda` and a driver (`nvcuda.dll`, `libcuda.so.1`). If any is missing, it loads the CPU sidecar and logs one line saying which was missing and how to fix it (`eta torch install-cuda`, or a driver update); it is never an error. `ETA_TORCH_DEVICE=cpu` forces CPU without the log line; `ETA_TORCH_DEVICE=cuda` makes the fallback an error instead, for runs that must not quietly train on CPU. Apps need no `eta.toml` change.
+  - The default device is CUDA when it is in use: new tensors and modules go there unless a device is given. `(torch:device)` says which is in use, and `eta doctor` (or `eta --version`) reports it and why.
 - **Pick one CUDA version** (cu128 or cu130) from the driver versions it needs and the GPUs it supports; record the choice and why here.
 - **Builds:** the CUDA sidecar needs the CUDA toolkit at configure time, as well as the libtorch download, so the release workflow gets a job per platform for it (Windows MSVC, Linux Clang).
 - **Licence:** we publish only our sidecar; libtorch and the CUDA libraries come from download.pytorch.org under their own terms, which the install command links to.

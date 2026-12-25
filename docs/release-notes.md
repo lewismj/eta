@@ -147,6 +147,19 @@
   `grad` their iterations are not recorded, and a root or minimum has the
   implicit-function derivative, so an implied volatility differentiates with
   respect to the price.
+- `std.torch` training: `embedding-bag` (sum, mean or max of each bag's
+  rows); `parameter` for free parameters of any shape; optimizers over a
+  module or a list of tensors, with options as an association list
+  (`momentum`, `betas`, `eps`, `weight-decay`) and `adamw`; `optim-lr` and
+  `set-optim-lr!` for schedules; `with-no-grad`, which affects only the
+  calling actor; in-place `clamp!`, `copy!`, `add!`, `mul!`, `fill!`,
+  `zero!`, `normal!` and `uniform!`, which may change a parameter.
+- `std.torch` data and checkpoints: `tensor-from-file` (one read, pinned
+  memory when CUDA is present), `tensor-from-bytevector`, `view-dtype`,
+  `to-device` with `'non-blocking`; `save-tensors` and `load-tensors` in
+  PyTorch's `torch.save` format, so a `state_dict` saved by Python loads;
+  `named-parameters`, `load-parameters!`, `optim-save` and `optim-load!` for
+  resumable checkpoints.
 
 ### Changed
 
@@ -174,6 +187,9 @@
   (`torch/add: The size of tensor a ...`); before, most primitives let the
   C++ exception escape. `from-list` and `tensor` reject a list holding
   anything but numbers and booleans, which they used to skip.
+- `std.torch`: `sgd` and `adam` take an optional association list of
+  options, and a list of tensors as well as a module; a tensor that does not
+  require grad is an error, where libtorch skipped it.
 
 - nng is 2.1 (was 1.11), built with Mbed TLS 4.1 (an LTS release, supported
   to March 2029). For `std.net` users:

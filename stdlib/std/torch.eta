@@ -28,6 +28,7 @@
     from-list
     dtype
     to-dtype
+    view-dtype
     default-dtype
     set-default-dtype!
     tensor?
@@ -105,14 +106,28 @@
     backward
     grad
     zero-grad!
+    parameter
+    grad-enabled?
+    with-no-grad
+    clamp!
+    copy!
+    add!
+    mul!
+    fill!
+    zero!
+    normal!
+    uniform!
     ;; NN
     linear
     sequential
     relu-layer
     sigmoid-layer
     dropout
+    embedding-bag
     forward
     parameters
+    named-parameters
+    load-parameters!
     train!
     eval!
     module?
@@ -123,12 +138,21 @@
     ;; Optimizers
     sgd
     adam
+    adamw
     step!
     optim-zero-grad!
     optimizer?
+    optim-lr
+    set-optim-lr!
+    optim-save
+    optim-load!
     ;; Serialization
     tensor-save
     tensor-load
+    tensor-from-file
+    tensor-from-bytevector
+    save-tensors
+    load-tensors
     tensor-print
     ;; Device management
     gpu-available?
@@ -193,6 +217,17 @@
     ;; unless set-default-dtype! changes it (for the whole process).
     (define dtype torch/dtype)
     (define to-dtype torch/to-dtype)
+
+    ;;@doc (view-dtype t dtype)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; The bytes of `t` read as `dtype`, without a copy. The last dimension
+    ;; scales by the ratio of the element sizes, so it must divide evenly.
+    ;; With `narrow` and `contiguous` this takes the fields out of
+    ;; fixed-size binary records (see `tensor-from-file`).
+    ;;@example
+    ;; (to-list (view-dtype (tensor '(1 2) 'int32) 'uint8))  ; => (1 0 0 0 2 0 0 0)
+    (define view-dtype torch/view-dtype)
     (define default-dtype torch/default-dtype)
     (define set-default-dtype! torch/set-default-dtype!)
 
@@ -332,6 +367,62 @@
     (define grad torch/grad)
     (define zero-grad! torch/zero-grad!)
 
+    ;;@doc (parameter t)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; A leaf tensor that requires grad and shares `t`'s storage: a free
+    ;; parameter of any shape, outside any module, for an optimiser to update.
+    ;;@example
+    ;; (let ((w (parameter (zeros '(16 4)))))
+    ;;   (normal! w 0.0 0.01)
+    ;;   (adam (list w) 1e-3))
+    (define parameter torch/parameter)
+
+    ;; (grad-enabled?): whether operations record a graph, in this actor.
+    (define grad-enabled? torch/grad-enabled?)
+
+    ;;@doc (with-no-grad thunk)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Calls `thunk` without recording a graph, for validation and export,
+    ;; and returns its value. Only this actor is affected, whichever thread
+    ;; runs it; the previous mode comes back when `thunk` returns or raises.
+    ;;@example
+    ;; (with-no-grad (lambda () (item (mse-loss (forward model x) y))))
+    (defun with-no-grad (thunk)
+      (let ((was (torch/grad-enabled?)))
+        (dynamic-wind
+          (lambda () (torch/set-grad-enabled! #f))
+          thunk
+          (lambda () (torch/set-grad-enabled! was)))))
+
+    ;; -- In-place updates ----------------------------------------------------
+    ;; Each changes its tensor and returns it, without recording a graph, so
+    ;; it may change a parameter: clipping weights after a step, initialising
+    ;; them, loading saved values.
+
+    ;;@doc (clamp! t min max)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; As `tclamp`, in place: each bound a number, a tensor or #f.
+    ;;@example
+    ;; (begin (step! opt) (clamp! w -1.0 1.0))
+    (define clamp! torch/clamp!)
+    ;; (copy! t source): the values of `source`, a tensor of `t`'s shape, into `t`.
+    (define copy! torch/copy!)
+    ;; (add! t x [alpha]): t + alpha * x, `x` a tensor or a number, alpha 1 by default.
+    (define add! torch/add!)
+    ;; (mul! t x): t * x, `x` a tensor or a number.
+    (define mul! torch/mul!)
+    ;; (fill! t x) and (zero! t).
+    (define fill! torch/fill!)
+    (define zero! torch/zero!)
+    ;; (normal! t [mean [std]]) and (uniform! t [low [high]]): draws from the
+    ;; generator `manual-seed` seeds, N(0, 1) and U(0, 1) by default. For
+    ;; std.random streams, use `fill-normal!` and `fill-uniform!`.
+    (define normal! torch/normal!)
+    (define uniform! torch/uniform!)
+
     ;; -- NN layers -----------------------------------------------------------
     (define linear nn/linear)
     ;;@doc (sequential first . rest)
@@ -344,8 +435,49 @@
     (define relu-layer nn/relu-layer)
     (define sigmoid-layer nn/sigmoid-layer)
     (define dropout nn/dropout)
+
+    ;;@doc (embedding-bag weight indices offsets mode)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; For each bag, the sum, mean or max (`mode` is 'sum, 'mean or 'max) of
+    ;; the rows of `weight` its indices pick: a sparse input layer without
+    ;; the dense matrix. `indices` is a 1-D int64 tensor; `offsets` gives
+    ;; where each bag starts in it.
+    ;;@example
+    ;; (embedding-bag w (tensor '(0 1 2 3) 'int64) (tensor '(0 2) 'int64) 'sum)
+    ;; ; => two rows: w[0] + w[1] and w[2] + w[3]
+    (define embedding-bag nn/embedding-bag)
     (define forward nn/forward)
     (define parameters nn/parameters)
+
+    ;;@doc (named-parameters m)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; An association list of `m`'s parameters keyed by their names as
+    ;; symbols, in order: what `save-tensors` writes for a checkpoint.
+    ;;@example
+    ;; (map car (named-parameters (linear 3 2)))  ; => (weight bias)
+    (define named-parameters nn/named-parameters)
+
+    ;;@doc (load-parameters! m saved)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Copies each of `m`'s parameters from the tensor of the same name in
+    ;; the association list `saved` (from `load-tensors`), and returns `m`.
+    ;; A name missing from `saved`, or a shape that differs, is an error.
+    ;;@example
+    ;; (load-parameters! model (load-tensors "model.pt"))
+    (defun load-parameters! (m saved)
+      (for-each
+        (lambda (entry)
+          (let ((found (assq (car entry) saved)))
+            (unless found
+              (error "load-parameters!: no saved tensor named" (car entry)))
+            (unless (equal? (torch/shape (cdr entry)) (torch/shape (cdr found)))
+              (error "load-parameters!: the saved tensor has another shape" (car entry)))
+            (torch/copy! (cdr entry) (cdr found))))
+        (nn/named-parameters m))
+      m)
     (define train! nn/train!)
     (define eval! nn/eval!)
     (define module? nn/module?)
@@ -356,21 +488,117 @@
     (define cross-entropy-loss nn/cross-entropy-loss)
 
     ;; -- Optimizers ----------------------------------------------------------
+
+    ;;@doc (sgd params lr [options])
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Stochastic gradient descent over `params`: a module, or a list of
+    ;; tensors that require grad (see `parameter`). `options` is an
+    ;; association list of momentum and weight-decay.
+    ;;@example
+    ;; (sgd model 0.01 '((momentum . 0.9) (weight-decay . 1e-4)))
     (define sgd optim/sgd)
+
+    ;;@doc (adam params lr [options])
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Adam over a module or a list of tensors. `options`: betas (a list of
+    ;; two numbers), eps and weight-decay.
+    ;;@example
+    ;; (adam (list w b) 1e-3 '((betas . (0.9 0.99))))
     (define adam optim/adam)
+
+    ;;@doc (adamw params lr [options])
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Adam with decoupled weight decay (0.01 unless `options` says
+    ;; otherwise); the options are Adam's.
+    ;;@example
+    ;; (adamw model 1e-3 '((weight-decay . 0.05)))
+    (define adamw optim/adamw)
     (define step! optim/step!)
     (define optim-zero-grad! optim/zero-grad!)
     (define optimizer? optim/optimizer?)
 
+    ;;@doc (optim-lr opt)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; The learning rate. With `set-optim-lr!`, a schedule (step drops,
+    ;; cosine) is plain Eta between steps.
+    ;;@example
+    ;; (set-optim-lr! opt (* 0.5 (optim-lr opt)))
+    (define optim-lr optim/lr)
+    ;; (set-optim-lr! opt lr): for every parameter group; returns `opt`.
+    (define set-optim-lr! optim/set-lr!)
+
+    ;;@doc (optim-save opt path)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Writes the optimiser's state (Adam's moments, SGD's momentum), so a
+    ;; run can resume. `optim-load!` reads it into an optimiser of the same
+    ;; kind built over the same parameters in the same order.
+    ;;@example
+    ;; (optim-save opt "opt.pt")
+    ;; (optim-load! (adam model 1e-3) "opt.pt")
+    (define optim-save optim/save)
+    (define optim-load! optim/load!)
+
     ;; -- Serialization -------------------------------------------------------
     (define tensor-save torch/save)
     (define tensor-load torch/load)
+
+    ;;@doc (tensor-from-file path byte-offset rows row-bytes)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; A uint8 tensor (rows row-bytes) of the file's bytes from
+    ;; `byte-offset`, read with one call, into pinned memory when CUDA is
+    ;; present. A record's fields come out with `narrow`, `contiguous` and
+    ;; `view-dtype`.
+    ;;@example
+    ;; (let* ((raw (tensor-from-file "trades.bin" 0 1024 12))
+    ;;        (price (view-dtype (contiguous (narrow raw 1 0 8)) 'float64))
+    ;;        (qty (view-dtype (contiguous (narrow raw 1 8 4)) 'int32)))
+    ;;   (to-device price "cuda" 'non-blocking))
+    (define tensor-from-file torch/from-file)
+
+    ;;@doc (tensor-from-bytevector bv dtype shape)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; The bytes of `bv` as a tensor of `dtype` and `shape` (a copy); the
+    ;; shape must hold exactly the bytevector's bytes.
+    ;;@example
+    ;; (tensor-from-bytevector bv 'int32 '(2))
+    (define tensor-from-bytevector torch/from-bytevector)
+
+    ;;@doc (save-tensors alist path)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; Named tensors in one file, keyed by symbols or strings. The format is
+    ;; that of PyTorch's torch.save for a dict, so Python's torch.load reads
+    ;; it; tensors are written detached, from the CPU. With `optim-save`,
+    ;; a resumable checkpoint.
+    ;;@example
+    ;; (save-tensors (named-parameters model) "model.pt")
+    (define save-tensors torch/save-tensors)
+
+    ;;@doc (load-tensors path)
+    ;;@category Torch
+    ;;@module std.torch
+    ;; What `save-tensors` wrote, or a state_dict saved by PyTorch's
+    ;; torch.save, as an association list keyed by symbols, in the file's
+    ;; order. PyTorch names its layers its own way; rename the keys to
+    ;; match `named-parameters` before `load-parameters!`.
+    ;;@example
+    ;; (load-parameters! model (load-tensors "model.pt"))
+    (define load-tensors torch/load-tensors)
     (define tensor-print torch/print)
 
     ;; -- Device management ---------------------------------------------------
     (define gpu-available? torch/cuda-available?)
     (define gpu-count torch/cuda-device-count)
     (define device torch/device)
+    ;; (to-device t device ['non-blocking]): a copy on `device` ("cpu", "cuda",
+    ;; "cuda:1"); 'non-blocking overlaps a copy from pinned memory with queued work.
     (define to-device torch/to-device)
     ;;@doc (to-gpu t)
     ;;@category Torch

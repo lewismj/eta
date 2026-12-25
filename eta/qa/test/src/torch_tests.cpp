@@ -1831,5 +1831,18 @@ BOOST_AUTO_TEST_CASE(randperm_is_a_permutation_of_the_requested_dtype) {
     BOOST_TEST(!e.call("torch/randperm", {expect_ok(ops::encode(int64_t(-1)))}).has_value());
 }
 
-BOOST_AUTO_TEST_SUITE_END()
+BOOST_AUTO_TEST_CASE(grad_mode_is_kept_per_vm) {
+    /// Two VMs, by address: turning grad off in one leaves the other alone.
+    int first = 0, second = 0;
+    auto& modes = GradModes::instance();
+    BOOST_TEST(!modes.any_off());
+    modes.set_enabled(&first, false);
+    BOOST_TEST(modes.any_off());
+    BOOST_TEST(modes.off(&first));
+    BOOST_TEST(!modes.off(&second));
+    modes.set_enabled(&first, true);
+    BOOST_TEST(!modes.any_off());
+    BOOST_TEST(!modes.off(&first));
+}
 
+BOOST_AUTO_TEST_SUITE_END()

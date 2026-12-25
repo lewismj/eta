@@ -604,6 +604,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     /// Dtypes
     r("torch/dtype",             1, false);
     r("torch/to-dtype",          2, false);
+    r("torch/view-dtype",        2, false);
     r("torch/default-dtype",     0, false);
     r("torch/set-default-dtype!", 1, false);
 
@@ -698,6 +699,17 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("torch/backward",        1, false);
     r("torch/grad",            1, false);
     r("torch/zero-grad!",      1, false);
+    r("torch/parameter",         1, false);
+    r("torch/grad-enabled?",     0, false);
+    r("torch/set-grad-enabled!", 1, false);
+    r("torch/clamp!",            3, false);
+    r("torch/copy!",             2, false);
+    r("torch/add!",              2, true);
+    r("torch/mul!",              2, false);
+    r("torch/fill!",             2, false);
+    r("torch/zero!",             1, false);
+    r("torch/normal!",           1, true);
+    r("torch/uniform!",          1, true);
 
     /// NN layers
     r("nn/linear",              2, false);
@@ -705,8 +717,10 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("nn/relu-layer",          0, false);
     r("nn/sigmoid-layer",       0, false);
     r("nn/dropout",             1, false);
+    r("nn/embedding-bag",       4, false);
     r("nn/forward",             2, false);
     r("nn/parameters",          1, false);
+    r("nn/named-parameters",    1, false);
     r("nn/train!",              1, false);
     r("nn/eval!",               1, false);
     r("nn/module?",             1, false);
@@ -717,22 +731,31 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("nn/cross-entropy-loss",  2, false);
 
     /// Optimizers
-    r("optim/sgd",              2, false);
-    r("optim/adam",             2, false);
+    r("optim/sgd",              2, true);
+    r("optim/adam",             2, true);
+    r("optim/adamw",            2, true);
     r("optim/step!",            1, false);
     r("optim/zero-grad!",       1, false);
     r("optim/optimizer?",       1, false);
+    r("optim/lr",               1, false);
+    r("optim/set-lr!",          2, false);
+    r("optim/save",             2, false);
+    r("optim/load!",            2, false);
 
     /// Serialization / IO
     r("torch/save",             2, false);
     r("torch/load",             1, false);
+    r("torch/from-file",        4, false);
+    r("torch/from-bytevector",  3, false);
+    r("torch/save-tensors",     2, false);
+    r("torch/load-tensors",     1, false);
     r("torch/print",            1, false);
 
     /// Device management
     r("torch/cuda-available?",    0, false);
     r("torch/cuda-device-count",  0, false);
     r("torch/device",             1, false);
-    r("torch/to-device",          2, false);
+    r("torch/to-device",          2, true);
     r("nn/to-device",             2, false);
 
     /**
