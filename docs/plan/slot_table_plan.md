@@ -18,7 +18,7 @@ Goals:
 
 - Ownership belongs to the heap, not to a thread: work stealing and stall handoff move an actor between worker threads, so a heap is single-threaded at any instant but its thread changes.
 - Debug-build ownership check: `heap.acquire_ownership()` when a worker takes an actor, `release_ownership()` when it gives it back; any access without ownership, or a second simultaneous owner, asserts. Off in release.
-- List every path that may touch a heap off its owner, and prove it single-threaded or make it post to the owner: main runtime and REPL, UI server and nng callbacks, sidecars and builtins shared across runtimes, finalizers and guardians (including re-entry), `with_entry` / `for_each_entry` callers, `hazard_ptr.h`, runtime destruction and shutdown. Results recorded here. TSan passing is supporting evidence, not proof: it only sees paths the tests run.
+- List every path that may touch a heap off its owner, and prove it single-threaded or make it post to the owner: main runtime and REPL, UI server and nng callbacks, sidecars and builtins shared across runtimes, finalizers and guardians (including re-entry), `with_entry` / `for_each_entry` callers, runtime destruction and shutdown. Results recorded here. TSan passing is supporting evidence, not proof: it only sees paths the tests run.
 - Identity audit: everything that uses an ObjectId beyond lookup. Printing `#<... id>` (snapshot tests), `eq?` and `eqv?` hash tables, ordering by id, ids used as allocation order, profiler, debugger and trace output, the `.etac` writer and the message serialiser.
 - Compile-time baseline: a clean `build-release`, and one primitive file compiled alone, with times recorded.
 - Performance baseline, as in step 6.
