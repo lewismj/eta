@@ -119,12 +119,7 @@ void PrimReg::register_strings() {
             if (pos == text.size()) return make_fixnum(heap, integer_value);
         } catch (...) {
         }
-        try {
-            std::size_t pos = 0;
-            const auto flonum_value = std::stod(text, &pos);
-            if (pos == text.size()) return make_flonum(flonum_value);
-        } catch (...) {
-        }
+        if (const auto flonum_value = eta::util::parse_double(text)) return make_flonum(*flonum_value);
         return nanbox::False; ///< Scheme convention: return #f on parse failure.
     });
 

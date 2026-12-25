@@ -11,7 +11,9 @@
 
 #include <charconv>
 #include <cmath>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 namespace eta::util {
@@ -41,6 +43,21 @@ inline std::string format_flonum(const double d) {
     std::string s = format_double(d);
     if (s.find_first_of(".eE") == std::string::npos) s += ".0";
     return s;
+}
+
+/**
+ * The double a whole string spells, or nullopt. The same on every platform:
+ * std::stod throws on a subnormal such as 1e-310 under glibc (strtod sets
+ * ERANGE on underflow) but not under MSVC; std::from_chars gives the nearest
+ * double, subnormals included, and fails only on overflow and bad text.
+ * Takes the leading + that Scheme numbers may have and from_chars does not.
+ */
+inline std::optional<double> parse_double(std::string_view s) {
+    if (s.size() > 1 && s.front() == '+' && s[1] != '-') s.remove_prefix(1);
+    double value = 0.0;
+    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+    if (ec != std::errc{} || ptr != s.data() + s.size()) return std::nullopt;
+    return value;
 }
 
 } // namespace eta::util

@@ -1,6 +1,7 @@
 #include "parser.h"
 #include <charconv>
 #include "sexpr_utils.h"
+#include "eta/util/number_format.h"
 
 
 using enum eta::reader::lexer::Token::Kind;
@@ -318,18 +319,14 @@ namespace eta::reader::parser {
                         if (num.radix != 10) {
                             return std::unexpected(ParseError{ParseErrorKind::InvalidNumericLiteral, tok.span});
                         }
-                        try {
-                            val = std::stod(num.text);
-                        } catch (...) {
-                            return std::unexpected(ParseError{ParseErrorKind::InvalidNumericLiteral, tok.span});
-                        }
+                        const auto d = eta::util::parse_double(num.text);
+                        if (!d) return std::unexpected(ParseError{ParseErrorKind::InvalidNumericLiteral, tok.span});
+                        val = *d;
                     }
                 } else {
-                    try {
-                        val = std::stod(num.text);
-                    } catch (...) {
-                        return std::unexpected(ParseError{ParseErrorKind::InvalidNumericLiteral, tok.span});
-                    }
+                    const auto d = eta::util::parse_double(num.text);
+                    if (!d) return std::unexpected(ParseError{ParseErrorKind::InvalidNumericLiteral, tok.span});
+                    val = *d;
                 }
                 parser::Number n; n.span = tok.span; n.value = val;
                 return box(SExprValue{std::move(n)});

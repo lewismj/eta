@@ -96,7 +96,8 @@
             (make-test
               "tanh bounds"
               (lambda ()
-                (let ((r (ttanh (from-list '(-10.0 0.0 10.0)))))
+                ;; Not 10: in float32, tanh 10 rounds to exactly 1.0.
+                (let ((r (ttanh (from-list '(-3.0 0.0 3.0)))))
                   (assert-true (> (item (tmin r)) -1.0) "tanh > -1")
                   (assert-true (< (item (tmax r)) 1.0) "tanh < 1"))))
             (make-test

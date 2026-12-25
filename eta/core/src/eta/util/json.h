@@ -330,8 +330,11 @@ private:
             while (peek() >= '0' && peek() <= '9') advance();
         }
         const std::string num_str(input_.substr(start, pos_ - start));
+        if (is_float) {
+            if (const auto d = eta::util::parse_double(num_str)) return Value(*d);
+            error("invalid number");
+        }
         try {
-            if (is_float) return Value(std::stod(num_str));
             return Value(static_cast<int64_t>(std::stoll(num_str)));
         } catch (const std::exception&) {
             error("invalid number");
