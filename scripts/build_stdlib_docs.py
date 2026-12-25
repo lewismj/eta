@@ -469,6 +469,13 @@ def _cpp_quote(value: str) -> str:
     return f"\"{escaped}\""
 
 
+def _cpp_sv(value: str) -> str:
+    """A string_view literal: its length is known to the compiler, so a table
+    of them needs no compile-time strlen (Clang limits constexpr steps, and
+    measuring every doc string one character at a time exceeds the limit)."""
+    return _cpp_quote(value) + "sv"
+
+
 def emit_registry_include(docs: list[ExtractedDoc], out_path: Path) -> None:
     ordered = sorted(docs, key=lambda d: (d.qualified_name, d.file.as_posix(), d.line))
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -491,16 +498,16 @@ def emit_registry_include(docs: list[ExtractedDoc], out_path: Path) -> None:
             "        {"
             + ", ".join(
                 [
-                    _cpp_quote(doc.name),
-                    _cpp_quote(doc.qualified_name),
-                    _cpp_quote(doc.signature),
-                    _cpp_quote(doc.summary),
-                    _cpp_quote(doc.details),
-                    _cpp_quote(doc.category),
-                    _cpp_quote(doc.module),
-                    _cpp_quote(doc.alias_of),
-                    _cpp_quote(doc.since),
-                    _cpp_quote(doc.deprecated),
+                    _cpp_sv(doc.name),
+                    _cpp_sv(doc.qualified_name),
+                    _cpp_sv(doc.signature),
+                    _cpp_sv(doc.summary),
+                    _cpp_sv(doc.details),
+                    _cpp_sv(doc.category),
+                    _cpp_sv(doc.module),
+                    _cpp_sv(doc.alias_of),
+                    _cpp_sv(doc.since),
+                    _cpp_sv(doc.deprecated),
                 ]
             )
             + "},"

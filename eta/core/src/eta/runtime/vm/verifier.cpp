@@ -142,9 +142,19 @@ Effect effect_of(const Instruction& instr) {
     return {0, 0, Flow::Stop};
 }
 
-/// Target of a Jump (signed) or JumpIfFalse/SetupCatch (unsigned) at @p pc.
+/**
+ * Target of a Jump (signed) or JumpIfFalse/SetupCatch (unsigned) at @p pc.
+ * Only the three jumps have one: every other opcode goes to the next
+ * instruction, so this switch names those three and no others. The
+ * stack-depth switch in effect_of() names every opcode, and is where a new one
+ * must be considered.
+ */
 std::int64_t jump_target(const Instruction& instr, std::size_t pc) {
     const auto next = static_cast<std::int64_t>(pc) + 1;
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wswitch-enum"
+#endif
     switch (instr.opcode) {
         case OpCode::Jump:
             return next + static_cast<std::int32_t>(instr.arg);
@@ -155,6 +165,9 @@ std::int64_t jump_target(const Instruction& instr, std::size_t pc) {
         default:
             return next;
     }
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 }
 
 std::expected<std::uint32_t, VerifyError> check_stack(const BytecodeFunction& func) {
@@ -285,6 +298,15 @@ std::expected<void, VerifyError> check_structure(const BytecodeFunction& func,
                                  std::to_string(*context.global_limit));
         }
 
+        /**
+         * The opcodes whose argument indexes something or counts operands,
+         * and so has a range to check; the others take any argument. A subset
+         * on purpose: effect_of() is the switch that names every opcode.
+         */
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wswitch-enum"
+#endif
         switch (instr.opcode) {
             case OpCode::LoadConst:
                 if (instr.arg >= nconsts)
@@ -352,6 +374,9 @@ std::expected<void, VerifyError> check_structure(const BytecodeFunction& func,
             default:
                 break;
         }
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
     }
     return {};
 }

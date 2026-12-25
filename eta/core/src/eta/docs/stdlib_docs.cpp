@@ -1,11 +1,14 @@
 #include "eta/docs/stdlib_docs.h"
 
 #include <array>
+#include <string_view>
 #include <unordered_set>
 
 namespace eta::docs {
 
 namespace generated {
+/// The table's strings are "..."sv literals (see scripts/build_stdlib_docs.py).
+using namespace std::string_view_literals;
 #include "eta/docs/generated/stdlib_docs.inc"
 } // namespace generated
 
