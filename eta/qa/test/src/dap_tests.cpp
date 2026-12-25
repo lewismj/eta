@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <cctype>
 #include <vector>
 
 #include "eta/dap/dap_io.h"
@@ -2712,6 +2713,77 @@ BOOST_AUTO_TEST_CASE(async_function_breakpoint_pauses_on_function_entry) {
     auto disconnect_resp = harness.wait_response("disconnect");
     BOOST_REQUIRE(!disconnect_resp.is_null());
     BOOST_TEST(disconnect_resp["success"].as_bool() == true);
+}
+
+/**
+ * Evaluate while the script runs: the main VM pauses at a safepoint,
+ * evaluates in its current frame and carries on. The IDE sees no "stopped"
+ * event, and the script still runs to its end.
+ *
+ * `i` is a local of the running loop, so only the paused-frame path can
+ * answer it: after the script ends, evaluate falls back to the finished
+ * runtime, where `i` is undefined.
+ */
+BOOST_AUTO_TEST_CASE(async_evaluate_while_running_pauses_unseen) {
+    ScopedTempDir tmp_dir;
+    const auto tmp = tmp_dir.path / "eta_dap_running_eval_test.eta";
+
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        BOOST_REQUIRE(f.is_open());
+        f << "(module dap-running-eval\n"
+             "  (defun spin (i acc)\n"
+             "    (if (= i 0) acc (spin (- i 1) (+ acc 1))))\n"
+             "  (defun main ()\n"
+             "    (spin 3000000 0)\n"
+             "    0))\n";
+    }
+
+    AsyncDapHarness harness;
+    harness.send(request(1, "initialize", "{}"));
+    BOOST_REQUIRE(!harness.wait_response("initialize").is_null());
+
+    const std::string launch_args =
+        std::string(R"({"program":")") + json_path(tmp) + R"(","stopOnEntry":false})";
+    harness.send(request(2, "launch", launch_args));
+    auto launch_resp = harness.wait_response("launch");
+    BOOST_REQUIRE(!launch_resp.is_null());
+    BOOST_TEST(launch_resp["success"].as_bool() == true);
+    BOOST_REQUIRE(!harness.wait_event("initialized").is_null());
+
+    harness.send(request(3, "configurationDone", "{}"));
+    BOOST_REQUIRE(!harness.wait_response("configurationDone").is_null());
+
+    /// The loop may not have started yet (the module is still loading), so
+    /// ask a few times; one answer from inside the loop is enough.
+    bool answered_in_loop = false;
+    int seq = 4;
+    for (int attempt = 0; attempt < 20 && !answered_in_loop; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        harness.send(request(seq++, "evaluate", R"j({"expression":"(+ i 0)","context":"repl"})j"));
+        auto resp = harness.wait_response("evaluate", std::chrono::milliseconds(10000));
+        BOOST_REQUIRE(!resp.is_null());
+        BOOST_TEST(resp["success"].as_bool() == true);
+        auto result = resp["body"].get_string("result");
+        BOOST_REQUIRE(result.has_value());
+        BOOST_TEST_MESSAGE("evaluate while running: " << *result);
+        if (!result->empty() && std::isdigit(static_cast<unsigned char>(result->front()))) {
+            answered_in_loop = true;
+        }
+    }
+    BOOST_TEST(answered_in_loop);
+
+    /// The pause was never reported, and the script runs to its end.
+    auto evt = harness.wait_message([](const json::Value& m) {
+        auto t = m.get_string("type");
+        if (!t || *t != "event") return false;
+        auto e = m.get_string("event");
+        return e && (*e == "stopped" || *e == "terminated");
+    }, std::chrono::milliseconds(60000));
+    BOOST_REQUIRE(!evt.is_null());
+    auto name = evt.get_string("event");
+    BOOST_REQUIRE(name.has_value());
+    BOOST_TEST(*name == "terminated");
 }
 
 /**

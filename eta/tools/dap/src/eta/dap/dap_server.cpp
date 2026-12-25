@@ -465,6 +465,7 @@ void DapServer::start_vm_from_current_launch() {
     }
 
     /// Launch the VM on a background thread
+    script_running_.store(true, std::memory_order_release);
     vm_thread_ = std::thread([this, script_is_etac, main_actor_pid]() {
         auto* drv = driver_.get();
         auto actor_system = drv ? drv->vm().actor_system() : nullptr;
@@ -511,6 +512,12 @@ void DapServer::start_vm_from_current_launch() {
 
         /// Execute the script
         bool ok = script_is_etac ? drv->run_etac_file(script_path_) : drv->run_file(script_path_);
+        script_running_.store(false, std::memory_order_release);
+        {
+            /// Wake an evaluate waiting for a pause that will not come now.
+            std::lock_guard<std::mutex> lk(auto_eval_mutex_);
+        }
+        auto_eval_cv_.notify_all();
 
         /// Signal IDE
         if (ok) {
@@ -598,7 +605,12 @@ void DapServer::handle_pause(const Value& id, const Value& args) {
     send_response(id, json::object({}));
     std::lock_guard<std::mutex> lk(vm_mutex_);
     DapThread* th = resolve_thread_arg_locked(args);
-    if (th && th->vm) th->vm->request_pause();
+    if (th && th->vm) {
+        if (th->dap_thread_id == MAIN_THREAD_ID) {
+            user_pause_requested_.store(true, std::memory_order_release);
+        }
+        th->vm->request_pause();
+    }
 }
 
 /**
@@ -922,6 +934,21 @@ void DapServer::on_thread_stopped(int dap_thread_id, const runtime::vm::StopEven
     bool should_emit_stopped = true;
     bool is_main = (dap_thread_id == MAIN_THREAD_ID);
     std::vector<std::string> deferred_output;
+
+    /// An evaluate that arrived while the script ran is answered at this stop.
+    if (is_main) {
+        serve_auto_eval();
+        if (ev.reason == StopReason::Pause) {
+            const bool ours = auto_pause_outstanding_.exchange(false, std::memory_order_acq_rel);
+            const bool users = user_pause_requested_.exchange(false, std::memory_order_acq_rel);
+            if (ours && !users) {
+                /// Only the evaluate asked for this pause: carry on, unseen by the IDE.
+                std::lock_guard<std::mutex> lk(vm_mutex_);
+                if (DapThread* th = find_thread_locked(MAIN_THREAD_ID); th && th->vm) th->vm->resume();
+                return;
+            }
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lk(vm_mutex_);

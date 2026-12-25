@@ -281,7 +281,7 @@ There are two themes, each in dark and light:
   orange for what a page is for, and chart colours after Sanzo Wada's *A
   Dictionary of Color Combinations*.
 - **Classic**: the colours of the Eta VS Code themes, with rounded, outlined
-  panels and brighter chart colours. It was the only theme before Eta 0.4.8.
+  panels and brighter chart colours. It was the only theme before Eta 0.5.0.
 
 Dark is the default. `'theme` on `ui:window` sets an app's own default, as a
 theme, a mode or both: `"classic"`, `"light"` or `"classic-light"`.

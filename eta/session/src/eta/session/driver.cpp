@@ -923,7 +923,7 @@ const Driver::SharedActorBuiltins& Driver::shared_actor_builtins() {
     std::call_once(shared_actor_builtins_once_, [this] {
         auto shared = std::make_unique<SharedActorBuiltins>();
         shared->template_heap = std::make_unique<runtime::memory::heap::Heap>(
-            4u * 1024u * 1024u, 256u, 1u);
+            4u * 1024u * 1024u, 256u);
         shared->template_intern = std::make_unique<runtime::memory::intern::InternTable>();
         shared->template_vm = std::make_unique<runtime::vm::VM>(
             *shared->template_heap, *shared->template_intern);
@@ -1088,8 +1088,7 @@ void Driver::run_spawned_actor(runtime::types::Pid pid,
 
         state->child_heap = std::make_unique<runtime::memory::heap::Heap>(
             child_heap_bytes,
-            Driver::DEFAULT_CHILD_INITIAL_CONS_CAPACITY,
-            Driver::DEFAULT_CHILD_HEAP_SHARDS);
+            Driver::DEFAULT_CHILD_INITIAL_CONS_CAPACITY);
         state->child_intern = std::make_unique<runtime::memory::intern::InternTable>();
         state->child_vm = std::make_unique<runtime::vm::VM>(
             *state->child_heap,

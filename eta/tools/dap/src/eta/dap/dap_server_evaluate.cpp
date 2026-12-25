@@ -56,7 +56,7 @@ void DapServer::handle_evaluate(const Value& id, const Value& args) {
         return;
     }
 
-    std::lock_guard<std::mutex> lk(vm_mutex_);
+    std::unique_lock<std::mutex> lk(vm_mutex_);
     if (!driver_) {
         send_response(id, json::object({{"result", "<not available>"}, {"variablesReference", 0}}));
         return;
@@ -87,7 +87,7 @@ void DapServer::handle_evaluate(const Value& id, const Value& args) {
         const std::string expr = trim_copy(*expr_opt);
         uint64_t value = runtime::nanbox::Nil;
         if (is_identifier_expr(expr) && try_lookup_paused_name(drv, expr, value)) {
-            int vr = is_compound_value(value) ? alloc_compound_ref(value, thread_id) : 0;
+            int vr = is_compound_value(drv, value) ? alloc_compound_ref(value, thread_id) : 0;
             send_response(id, json::object({
                 {"result",             Value(drv.format_value(value))},
                 {"variablesReference", Value(static_cast<int64_t>(vr))},
@@ -100,7 +100,7 @@ void DapServer::handle_evaluate(const Value& id, const Value& args) {
         std::string sandbox_err;
         bool        violation = false;
         if (eval_in_paused_frame(drv, 0, expr, formatted, &sandbox_val, &sandbox_err, &violation)) {
-            int vr = is_compound_value(sandbox_val) ? alloc_compound_ref(sandbox_val, thread_id) : 0;
+            int vr = is_compound_value(drv, sandbox_val) ? alloc_compound_ref(sandbox_val, thread_id) : 0;
             send_response(id, json::object({
                 {"result",             Value(formatted)},
                 {"variablesReference", Value(static_cast<int64_t>(vr))},
@@ -118,7 +118,28 @@ void DapServer::handle_evaluate(const Value& id, const Value& args) {
 
     /// Not paused: only safe to evaluate against the parent (main) driver,
     /// since run_source compiles into the parent's registry/globals.  Child
-    /// VMs cannot safely accept arbitrary new source while suspended.
+    /// VMs cannot safely accept arbitrary new source while suspended.  And
+    /// not from this thread while the script runs: vm_thread_ uses the main
+    /// VM and its heap without holding vm_mutex_. Then the VM evaluates it
+    /// itself at its next pause, in the paused frame (so locals are visible).
+    if (script_running_.load(std::memory_order_acquire)) {
+        lk.unlock();
+        std::string running_result;
+        if (evaluate_while_running(*expr_opt, running_result)) {
+            /// No reference: the value cannot be expanded once the VM runs on.
+            send_response(id, json::object({
+                {"result",             Value(running_result)},
+                {"variablesReference", 0},
+            }));
+            return;
+        }
+        /// The script finished first: evaluate against the finished runtime.
+        lk.lock();
+        if (!driver_) {
+            send_response(id, json::object({{"result", "<not available>"}, {"variablesReference", 0}}));
+            return;
+        }
+    }
     runtime::nanbox::LispVal result{};
     bool ok = driver_->run_source(*expr_opt, &result);
     std::string val_str = ok ? driver_->format_value(result) : "<eval error>";
@@ -127,6 +148,89 @@ void DapServer::handle_evaluate(const Value& id, const Value& args) {
         {"result",             Value(val_str)},
         {"variablesReference", 0},
     }));
+}
+
+/**
+ * Evaluate while the script runs: the main VM pauses at its next safepoint,
+ * serve_auto_eval() evaluates there on the VM thread, and on_thread_stopped
+ * resumes without a "stopped" event.
+ */
+
+bool DapServer::evaluate_while_running(const std::string& expr, std::string& out) {
+    using namespace std::chrono_literals;
+    auto eval = std::make_shared<AutoEval>();
+    eval->expr = expr;
+    {
+        std::lock_guard<std::mutex> vm_lk(vm_mutex_);
+        if (!driver_ || !script_running_.load(std::memory_order_acquire)) return false;
+        {
+            std::lock_guard<std::mutex> lk(auto_eval_mutex_);
+            auto_eval_ = eval;
+        }
+        auto_pause_outstanding_.store(true, std::memory_order_release);
+        driver_->vm().request_pause();
+    }
+
+    std::unique_lock<std::mutex> lk(auto_eval_mutex_);
+    /// A VM blocked in a native call or a receive reaches no safepoint.
+    auto_eval_cv_.wait_for(lk, 2s, [&] {
+        return eval->taken || !script_running_.load(std::memory_order_acquire);
+    });
+    if (!eval->taken) {
+        /// The pause stays requested; when the VM reaches it, it carries on.
+        if (auto_eval_ == eval) auto_eval_.reset();
+        if (!script_running_.load(std::memory_order_acquire)) return false;
+        out = "<not available: the script did not reach a safepoint within 2 s"
+              " (blocked in a native call or a receive?); pause it first>";
+        return true;
+    }
+    auto_eval_cv_.wait(lk, [&] { return eval->done; });
+    out = std::move(eval->result);
+    return true;
+}
+
+void DapServer::serve_auto_eval() {
+    std::shared_ptr<AutoEval> eval;
+    {
+        std::lock_guard<std::mutex> lk(auto_eval_mutex_);
+        if (!auto_eval_ || auto_eval_->taken) return;
+        eval = auto_eval_;
+        eval->taken = true;
+    }
+    auto_eval_cv_.notify_all();
+
+    std::string result;
+    {
+        std::lock_guard<std::mutex> vm_lk(vm_mutex_);
+        DapThread* th = find_thread_locked(MAIN_THREAD_ID);
+        if (!th || !th->driver) {
+            result = "<not available>";
+        } else {
+            session::Driver& drv = *th->driver;
+            const std::string expr = trim_copy(eval->expr);
+            uint64_t value = runtime::nanbox::Nil;
+            if (is_identifier_expr(expr) && try_lookup_paused_name(drv, expr, value)) {
+                result = drv.format_value(value);
+            } else {
+                std::string formatted;
+                std::string error;
+                bool violation = false;
+                if (eval_in_paused_frame(drv, 0, expr, formatted, nullptr, &error, &violation)) {
+                    result = std::move(formatted);
+                } else {
+                    result = (violation ? "<sandbox blocked: " : "<eval error: ") + error + ">";
+                }
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(auto_eval_mutex_);
+        eval->result = std::move(result);
+        eval->done = true;
+        if (auto_eval_ == eval) auto_eval_.reset();
+    }
+    auto_eval_cv_.notify_all();
 }
 
 /**

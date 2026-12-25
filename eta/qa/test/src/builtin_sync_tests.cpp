@@ -1157,8 +1157,8 @@ BOOST_AUTO_TEST_CASE(installed_builtins_share_one_function) {
             return nanbox::True;
         });
 
-    Heap heap_a(1ull << 22, 64, 1);
-    Heap heap_b(1ull << 22, 64, 1);
+    Heap heap_a(1ull << 22, 64);
+    Heap heap_b(1ull << 22, 64);
     std::vector<nanbox::LispVal> globals_a;
     std::vector<nanbox::LispVal> globals_b;
     BOOST_REQUIRE(env.install(heap_a, globals_a, 1).has_value());
@@ -1200,8 +1200,8 @@ void* host_current_vm_for_source_test() { return g_host_vm_for_source_test; }
 
 /// C3: a sidecar module learns the current VM from the host, not its own scope.
 BOOST_AUTO_TEST_CASE(current_vm_source_overrides_the_module_scope) {
-    Heap heap_a(1ull << 22, 64, 1);
-    Heap heap_b(1ull << 22, 64, 1);
+    Heap heap_a(1ull << 22, 64);
+    Heap heap_b(1ull << 22, 64);
     InternTable intern_a;
     InternTable intern_b;
     vm::VM vm_a(heap_a, intern_a);
@@ -1222,7 +1222,7 @@ BOOST_AUTO_TEST_CASE(current_vm_source_overrides_the_module_scope) {
 }
 
 BOOST_AUTO_TEST_CASE(dynamic_builtins_work_on_the_current_vm) {
-    Heap template_heap(1ull << 22, 64, 1);
+    Heap template_heap(1ull << 22, 64);
     InternTable template_intern;
     vm::VM template_vm(template_heap, template_intern);
 
@@ -1241,8 +1241,8 @@ BOOST_AUTO_TEST_CASE(dynamic_builtins_work_on_the_current_vm) {
     BOOST_REQUIRE(slot.has_value());
     const auto& make_vector = env.specs()[*slot].func;
 
-    Heap heap_a(1ull << 22, 64, 1);
-    Heap heap_b(1ull << 22, 64, 1);
+    Heap heap_a(1ull << 22, 64);
+    Heap heap_b(1ull << 22, 64);
     InternTable intern_a;
     InternTable intern_b;
     vm::VM vm_a(heap_a, intern_a);
@@ -1276,7 +1276,7 @@ BOOST_AUTO_TEST_CASE(dynamic_builtins_work_on_the_current_vm) {
  * its slot, and not made again.
  */
 BOOST_AUTO_TEST_CASE(lazy_builtin_globals_are_made_once_on_first_read) {
-    Heap heap(1ull << 22, 64, 1);
+    Heap heap(1ull << 22, 64);
     InternTable intern;
     vm::VM vm(heap, intern);
 

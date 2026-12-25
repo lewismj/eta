@@ -22,8 +22,8 @@ namespace vm { class VM; }
  * Registration code asks for_registration(): fixed, unless a
  * DynamicRegistrationScope is active on the thread.
  *
- * The VM makes itself current (CurrentVmScope) while it executes code, in
- * call_value, and around a primitive it runs on another thread.
+ * The VM makes itself current (CurrentVmScope) while it executes code and
+ * in call_value, always on the thread that owns its heap.
  */
 class PrimitiveRuntime {
 public:

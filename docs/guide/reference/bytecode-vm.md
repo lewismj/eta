@@ -114,8 +114,8 @@ to a module's own definition of the same name, or through a variable, stays an
 ordinary call. Results and errors are those of the primitive. `Add`, `Sub`,
 `Mul` and `Div` compute two fixnums in place when the exact result is a
 fixnum, and otherwise take the general numeric path. The opcodes from `IsNull`
-on are in `.etac` format 10, which Eta 0.4.8 and later read; files in formats 3
-to 9 still load.
+on came with `.etac` format 10. Eta 0.5.0 reads format 11 only: an older `.etac`
+runs the `.eta` beside it instead.
 
 ### Exception Handling
 

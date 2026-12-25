@@ -9,22 +9,9 @@ namespace eta::runtime::memory::heap {
 
     /// construction / destruction
 
-    namespace {
-        /// Largest power of two not above `n` (at least 1).
-        size_t floor_power_of_two(size_t n) noexcept {
-            size_t p = 1;
-            while (p <= n / 2) p *= 2;
-            return p;
-        }
-    }
-
     Heap::Heap(const size_t max_heap_soft_limit,
-               const size_t initial_cons_capacity,
-               const size_t shard_count)
-        : max_heap_soft_limit_(max_heap_soft_limit),
-          shard_mask_(floor_power_of_two(shard_count) - 1),
-          shard_storage_(std::make_unique<Shard[]>(shard_mask_ + 1)),
-          shards(shard_storage_.get(), shard_mask_ + 1)
+               const size_t initial_cons_capacity)
+        : max_heap_soft_limit_(max_heap_soft_limit)
     {
         /// ConsPool claims a contiguous ID range from next_id.
         cons_pool_ = std::make_unique<ConsPool>(std::max<size_t>(initial_cons_capacity, 1), next_id);
@@ -41,32 +28,15 @@ namespace eta::runtime::memory::heap {
         /// The unique_ptr<ConsPool> destructor frees slab memory automatically.
 
         /// General-heap entries may have non-trivial destructors.
-        for (auto& [heap_objects, stats] : shards) {
-            heap_objects.visit_all([](const auto& kv) {
-                if (const auto& entry = kv.second; entry.ptr && entry.destructor) {
-                    try {
-                        entry.destructor(entry.ptr);
-                    } catch (...) {
-                        /// Policy: never allow stored destructors to invoke std::terminate
-                    }
+        for (const auto& [id, entry] : objects_) {
+            if (entry.ptr && entry.destructor) {
+                try {
+                    entry.destructor(entry.ptr);
+                } catch (...) {
+                    /// Policy: never allow stored destructors to invoke std::terminate
                 }
-            });
+            }
         }
-    }
-
-    /// static helpers
-
-    uint64_t Heap::split_mix_64(uint64_t x) noexcept {
-        x += 0x9e3779b97f4a7c15ULL;
-        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-        x ^= (x >> 31);
-        return x;
-    }
-
-    size_t Heap::select_shard(ObjectId id) const noexcept {
-        const uint64_t x = split_mix_64(id);
-        return x & shard_mask_;
     }
 
     /// pinned host roots
@@ -89,7 +59,7 @@ namespace eta::runtime::memory::heap {
 
     std::expected<ObjectId, HeapError> Heap::alloc_cons(LispVal car, LispVal cdr) {
         /// Reject allocations during GC
-        [[unlikely]] if (gc_in_progress_.load(std::memory_order_acquire)) {
+        [[unlikely]] if (gc_in_progress_) {
             return std::unexpected(HeapError::GCInProgress);
         }
 
@@ -98,11 +68,10 @@ namespace eta::runtime::memory::heap {
         }
 
         /// Soft-limit check (same logic as the general allocate path)
-        const auto current_total = total_heap_bytes.load(std::memory_order_relaxed);
-        if (current_total + sizeof(types::Cons) > max_heap_soft_limit_) {
+        if (total_heap_bytes + sizeof(types::Cons) > max_heap_soft_limit_) {
             if (gc_callback_) {
                 gc_callback_();
-                if (total_heap_bytes.load(std::memory_order_relaxed) + sizeof(types::Cons) > max_heap_soft_limit_) {
+                if (total_heap_bytes + sizeof(types::Cons) > max_heap_soft_limit_) {
                     return std::unexpected(HeapError::SoftHeapLimitExceeded);
                 }
             } else {
@@ -112,9 +81,9 @@ namespace eta::runtime::memory::heap {
 
         auto result = cons_pool_->alloc(car, cdr);
         if (result.has_value()) {
-            total_heap_bytes.fetch_add(sizeof(types::Cons), std::memory_order_relaxed);
+            total_heap_bytes += sizeof(types::Cons);
 #ifdef ETA_BENCH_COUNTERS
-            allocations_.fetch_add(1, std::memory_order_relaxed);
+            ++allocations_;
 #endif
             eta::runtime::prof::runtime_profiler().on_allocation(sizeof(types::Cons));
         }
@@ -332,7 +301,7 @@ namespace eta::runtime::memory::heap {
                 return std::unexpected(HeapError::ObjectIdNotFound);
             }
             cons_pool_->free_slot(id);
-            total_heap_bytes.fetch_sub(sizeof(types::Cons), std::memory_order_relaxed);
+            total_heap_bytes -= sizeof(types::Cons);
             {
                 std::lock_guard lock(finalizer_mutex_);
                 finalizer_table_.erase(id);
@@ -345,33 +314,24 @@ namespace eta::runtime::memory::heap {
             return {};
         }
 
-        /// General-heap path (unchanged)
-        const size_t shard_index = select_shard(id);
-        auto& [heap_objects, stats] = shards[shard_index];
-
-        HeapEntry entry;
-        const bool found = heap_objects.visit(id, [&](const auto& kv) {
-            entry = kv.second;
-        });
-
-        [[unlikely]] if (!found) {
+        /// General-heap path
+        const auto it = objects_.find(id);
+        [[unlikely]] if (it == objects_.end()) {
             return std::unexpected(HeapError::ObjectIdNotFound);
         }
+        const HeapEntry entry = it->second;
 
         [[unlikely]] if (entry.ptr == nullptr) {
             return std::unexpected(HeapError::NullPtrReference);
         }
 
-        /// Update stats before removal
-        stats.num_objects.fetch_sub(1, std::memory_order_relaxed);
-        stats.heap_bytes.fetch_sub(entry.size, std::memory_order_relaxed);
-        total_heap_bytes.fetch_sub(entry.size, std::memory_order_relaxed);
+        total_heap_bytes -= entry.size;
 
         /**
-         * CRITICAL: Erase from map BEFORE calling destructor to prevent
-         * other threads from accessing freed memory via try_get()
+         * Erase from the map before calling the destructor, so a destructor
+         * that reaches the heap cannot find the object it is destroying.
          */
-        heap_objects.erase(id);
+        objects_.erase(it);
         {
             std::lock_guard lock(finalizer_mutex_);
             finalizer_table_.erase(id);
@@ -386,7 +346,7 @@ namespace eta::runtime::memory::heap {
             }
         }
 
-        /// Now safe to destroy - no other thread can find this entry
+        /// Now safe to destroy: the entry can no longer be found
         try {
             if (entry.destructor) {
                 entry.destructor(entry.ptr);
@@ -413,15 +373,7 @@ namespace eta::runtime::memory::heap {
         }
 
         /// Then general-heap entries
-        for (auto& shard : shards) {
-            auto& map = shard.heap_objects;
-            map.visit_all([&](const auto& kv) {
-                const ObjectId id = kv.first;
-                /// Provide mutable access to the value without re-visiting by key
-                auto& entry = const_cast<HeapEntry&>(kv.second);
-                fn(id, entry);
-            });
-        }
+        for (auto& [id, entry] : objects_) fn(id, entry);
     }
 
     /// lookup (pool-aware)
@@ -433,15 +385,10 @@ namespace eta::runtime::memory::heap {
         }
 
         /// General-heap path
-        const size_t shard_index = select_shard(id);
-        const auto& [heap_objects, stats] = shards[shard_index];
-        const auto& map = heap_objects;
-        bool found = false;
-        map.visit(id, [&](const auto& kv) {
-            out = kv.second;
-            found = true;
-        });
-        return found;
+        const auto it = objects_.find(id);
+        if (it == objects_.end()) return false;
+        out = it->second;
+        return true;
     }
 
     bool Heap::with_entry(ObjectId id, const std::function<void(HeapEntry&)>& fn) {
@@ -451,15 +398,10 @@ namespace eta::runtime::memory::heap {
         }
 
         /// General-heap path
-        const size_t shard_index = select_shard(id);
-        auto& [heap_objects, stats] = shards[shard_index];
-        auto& map = heap_objects;
-        bool found = false;
-        map.visit(id, [&](auto& kv) {
-            fn(kv.second);
-            found = true;
-        });
-        return found;
+        const auto it = objects_.find(id);
+        if (it == objects_.end()) return false;
+        fn(it->second);
+        return true;
     }
 
     /// pool accessor
@@ -471,7 +413,7 @@ namespace eta::runtime::memory::heap {
 
     std::size_t Heap::sweep_cons_pool() {
         auto freed = cons_pool_->sweep();
-        total_heap_bytes.fetch_sub(freed * sizeof(types::Cons), std::memory_order_relaxed);
+        total_heap_bytes -= freed * sizeof(types::Cons);
         return freed;
     }
 }

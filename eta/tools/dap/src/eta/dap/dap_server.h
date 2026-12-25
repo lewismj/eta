@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -155,6 +156,36 @@ private:
     /// The driver and its execution thread
     std::unique_ptr<session::Driver> driver_;
     std::thread vm_thread_;
+    /// True while vm_thread_ runs the script. It does not hold vm_mutex_
+    /// then, so the DAP thread may use the main VM only when it is paused.
+    std::atomic<bool> script_running_{false};
+
+    /**
+     * An evaluate request that arrived while the script runs. The DAP thread
+     * asks the main VM to pause; at that pause on_thread_stopped, on the VM
+     * thread, evaluates it in the paused frame and resumes without telling
+     * the IDE. Guarded by auto_eval_mutex_.
+     */
+    struct AutoEval {
+        std::string expr;
+        bool taken{false};   ///< the VM thread has started on it
+        bool done{false};
+        std::string result;
+    };
+    std::mutex auto_eval_mutex_;
+    std::condition_variable auto_eval_cv_;
+    std::shared_ptr<AutoEval> auto_eval_;
+    /// The main VM has a pause requested for an AutoEval, not yet reached.
+    std::atomic<bool> auto_pause_outstanding_{false};
+    /// The user asked to pause the main thread: the pause is reported even if
+    /// it also serves an AutoEval.
+    std::atomic<bool> user_pause_requested_{false};
+
+    /// Evaluate `expr` at the main VM's next pause; false if the script
+    /// finished first. Called without vm_mutex_.
+    bool evaluate_while_running(const std::string& expr, std::string& out);
+    /// Run in on_thread_stopped: evaluate a waiting AutoEval on the paused main VM.
+    void serve_auto_eval();
     std::mutex  vm_mutex_;    ///< guards driver_ / VM state access from DAP thread
     std::mutex  output_mutex_; ///< serialises send() calls from DAP + VM threads
 
@@ -267,8 +298,9 @@ private:
     int alloc_compound_ref(uint64_t val, int dap_thread_id = MAIN_THREAD_ID);
     /// Clear compound refs (called on each stop/continue cycle).
     void clear_compound_refs();
-    /// Check if a value is a compound type that can be expanded.
-    bool is_compound_value(uint64_t val) const;
+    /// Check if a value is a compound type that can be expanded, looked up in
+    /// the heap of `drv`, the driver of the thread the value belongs to.
+    static bool is_compound_value(session::Driver& drv, uint64_t val);
     /// Build a variable JSON object, assigning a compound ref if expandable.
     Value make_variable_json(session::Driver& drv, int dap_thread_id,
                              const std::string& name, uint64_t val);

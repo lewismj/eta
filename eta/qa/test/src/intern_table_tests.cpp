@@ -1,10 +1,7 @@
-#include <barrier>
 #include <cmath>
 #include <expected>
-#include <mutex>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -188,125 +185,6 @@ BOOST_AUTO_TEST_CASE(interned_string_lifetime_is_immortal) {
 
     /// Also lookup by string still works
     BOOST_TEST(expect_ok_id(tbl.get_id("ephemeral-42")) == id_tmp);
-}
-
-BOOST_AUTO_TEST_CASE(concurrency_same_string_all_get_same_id) {
-    InternTable tbl;
-
-    constexpr int threads = 8;
-    constexpr int per_thread = 1000;
-
-    std::vector<std::thread> ts;
-    ts.reserve(threads);
-    std::barrier sync_point(threads);
-
-    std::vector<InternId> ids(threads);
-    /// Boost.Test macros are NOT thread-safe; collect errors for main-thread validation.
-    std::atomic<bool> any_intern_failed{false};
-    std::atomic<bool> any_id_mismatch{false};
-
-    for (int t = 0; t < threads; ++t) {
-        ts.emplace_back([&, t] {
-            sync_point.arrive_and_wait();
-            InternId last = 0;
-            for (int i = 0; i < per_thread; ++i) {
-                auto r = tbl.intern("concurrent-key");
-                if (!r.has_value()) {
-                    any_intern_failed.store(true, std::memory_order_relaxed);
-                    return;
-                }
-                auto id = *r;
-                if (i == 0) last = id;
-                else if (id != last) {
-                    any_id_mismatch.store(true, std::memory_order_relaxed);
-                }
-            }
-            ids[t] = last;
-        });
-    }
-    for (auto& th : ts) th.join();
-
-    BOOST_TEST(!any_intern_failed.load());
-    BOOST_TEST(!any_id_mismatch.load());
-
-    /// All threads must observe the same id
-    for (int t = 1; t < threads; ++t) {
-        BOOST_TEST(ids[t] == ids[0]);
-    }
-
-    /// And the string roundtrips
-    BOOST_TEST(expect_ok_sview(tbl.get_string(ids[0])) == std::string_view{"concurrent-key"});
-}
-
-BOOST_AUTO_TEST_CASE(concurrency_many_unique_strings_consistent) {
-    InternTable tbl;
-
-    constexpr int threads = 8;
-    constexpr int uniques_per_thread = 200;
-
-    std::vector<std::thread> ts;
-    ts.reserve(threads);
-    std::barrier sync_point(threads);
-
-    /// Boost.Test macros are NOT thread-safe; collect results for main-thread validation.
-    std::mutex mtx;
-    std::unordered_map<std::string, InternId> global;
-    std::atomic<bool> any_intern_failed{false};
-    std::atomic<bool> any_roundtrip_failed{false};
-    std::atomic<bool> any_consistency_failed{false};
-
-    for (int t = 0; t < threads; ++t) {
-        ts.emplace_back([&, t] {
-            std::vector<std::pair<std::string, InternId>> local;
-            local.reserve(uniques_per_thread);
-
-            sync_point.arrive_and_wait();
-
-            for (int i = 0; i < uniques_per_thread; ++i) {
-                std::string s = "k:" + std::to_string(t) + ":" + std::to_string(i);
-                auto r = tbl.intern(s);
-                if (!r.has_value()) {
-                    any_intern_failed.store(true, std::memory_order_relaxed);
-                    return;
-                }
-                auto id = *r;
-
-                auto r_id = tbl.get_id(s);
-                auto r_sv = tbl.get_string(id);
-                if (!r_id.has_value() || *r_id != id ||
-                    !r_sv.has_value() || *r_sv != std::string_view{s}) {
-                    any_roundtrip_failed.store(true, std::memory_order_relaxed);
-                }
-
-                local.emplace_back(std::move(s), id);
-            }
-
-            /// Merge into global map, checking consistency without Boost macros
-            std::scoped_lock lk(mtx);
-            for (auto& [s, id] : local) {
-                if (auto it = global.find(s); it == global.end()) {
-                    global.emplace(s, id);
-                } else if (it->second != id) {
-                    any_consistency_failed.store(true, std::memory_order_relaxed);
-                }
-            }
-        });
-    }
-
-    for (auto& th : ts) th.join();
-
-    BOOST_TEST(!any_intern_failed.load());
-    BOOST_TEST(!any_roundtrip_failed.load());
-    BOOST_TEST(!any_consistency_failed.load());
-
-    /// Spot-check a few values exist and roundtrip after all threads complete
-    for (int t = 0; t < threads; ++t) {
-        for (int i = 0; i < 3; ++i) {
-            std::string s = "k:" + std::to_string(t) + ":" + std::to_string(i);
-            auto id = expect_ok_id(tbl.get_id(s));
-            BOOST_TEST(expect_ok_sview(tbl.get_string(id)) == std::string_view{s});
-        }
-    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

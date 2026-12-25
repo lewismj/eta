@@ -15,7 +15,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#include <boost/unordered/concurrent_flat_map.hpp>
+#include <boost/unordered/unordered_flat_map.hpp>
 
 #include <eta/arch.h>
 #include <eta/native/sdk.h>
@@ -232,15 +232,16 @@ namespace eta::runtime::memory::heap {
         constexpr static std::size_t DEFAULT_INITIAL_CONS_CAPACITY = 8192;
 
         /**
-         * `initial_cons_capacity`: cons slots allocated (and linked) up front.
-         * `shard_count`: object-map shards (a power of two), to spread
-         * contention between threads; each one costs ~8 KiB even when empty
-         * (the concurrent map's lock array).
-         * A heap that only its actor uses wants small values of both.
+         * `initial_cons_capacity`: cons slots allocated (and linked) up front;
+         * a heap that only a small actor uses wants a small value.
+         *
+         * A heap is used by one thread at a time: the thread running its
+         * runtime (an actor moves between worker threads, but the scheduler's
+         * locks order each move). Nothing in it is synchronised except the
+         * pin, finalizer and guardian tables and alive_token().
          */
         explicit Heap(size_t max_heap_soft_limit,
-                      size_t initial_cons_capacity = DEFAULT_INITIAL_CONS_CAPACITY,
-                      size_t shard_count = NUM_SHARDS);
+                      size_t initial_cons_capacity = DEFAULT_INITIAL_CONS_CAPACITY);
         ~Heap();
 
         Heap(const Heap&) = delete;
@@ -248,14 +249,11 @@ namespace eta::runtime::memory::heap {
         Heap(Heap&&) = delete;
         Heap& operator=(Heap&&) = delete;
 
-        constexpr static std::size_t NUM_SHARDS = 16;
-        static_assert((NUM_SHARDS & (NUM_SHARDS - 1)) == 0, "NUM_SHARDS must be a power of 2");
-
         template<typename T, ObjectKind Kind, typename ... Args>
         std::expected<ObjectId, HeapError> allocate(Args&&... args) {
 
             /// Reject allocations during GC to prevent unmarked objects being swept
-            [[unlikely]] if (gc_in_progress_.load(std::memory_order_acquire)) {
+            [[unlikely]] if (gc_in_progress_) {
                 return std::unexpected(HeapError::GCInProgress);
             }
 
@@ -265,19 +263,15 @@ namespace eta::runtime::memory::heap {
 
             //! Highlight unlikley we use over PAYLOAD_MASK number of heap objects.
             //! Anticipate that no process would use over PAYLOAD_MASK during its lifetime.
-            auto id = next_id.fetch_add(1, std::memory_order_relaxed);
+            const auto id = next_id++;
             [[unlikely]] if (id > nanbox::constants::PAYLOAD_MASK) {
                 return std::unexpected(HeapError::HeapObjectIdExhausted);
             }
-            const size_t shard_index = select_shard(id);
-            auto& [heap_objects, stats] = shards[shard_index];
 
-            /// Single atomic load instead of iterating all shards
-            const auto current_total = total_heap_bytes.load(std::memory_order_relaxed);
-            if (current_total + sizeof(T) > max_heap_soft_limit_) {
+            if (total_heap_bytes + sizeof(T) > max_heap_soft_limit_) {
                 if (gc_callback_) {
                     gc_callback_();
-                    if (total_heap_bytes.load(std::memory_order_relaxed) + sizeof(T) > max_heap_soft_limit_) {
+                    if (total_heap_bytes + sizeof(T) > max_heap_soft_limit_) {
                         return std::unexpected(HeapError::SoftHeapLimitExceeded);
                     }
                 } else {
@@ -315,16 +309,14 @@ namespace eta::runtime::memory::heap {
             };
 
             //! entry is trivally copyable, if that changes, use std::move.
-            if (!heap_objects.emplace(id, entry) ) {
+            if (!objects_.emplace(id, entry).second) {
                 entry.destructor(memory);
                 return std::unexpected(HeapError::FailedToAllocateMemory);
             }
 
-            stats.num_objects.fetch_add(1, std::memory_order_relaxed);
-            stats.heap_bytes.fetch_add(sizeof(T), std::memory_order_relaxed);
-            total_heap_bytes.fetch_add(sizeof(T), std::memory_order_relaxed);
+            total_heap_bytes += sizeof(T);
 #ifdef ETA_BENCH_COUNTERS
-            allocations_.fetch_add(1, std::memory_order_relaxed);
+            ++allocations_;
 #endif
             eta::runtime::prof::runtime_profiler().on_allocation(sizeof(T));
             return id;
@@ -338,17 +330,14 @@ namespace eta::runtime::memory::heap {
          */
         std::expected<ObjectId, HeapError> alloc_cons(LispVal car, LispVal cdr);
 
-        /**
-         * Total bytes currently allocated across all shards.
-         * Exposes the aggregate atomic, useful for statistics (e.g., GC stats).
-         */
-        size_t total_bytes() const { return total_heap_bytes.load(std::memory_order_relaxed); }
+        /// Total bytes currently allocated (general objects and cons cells).
+        size_t total_bytes() const { return total_heap_bytes; }
 
         /// Objects allocated since the heap was made (cons cells included);
         /// always 0 unless the build defines ETA_BENCH_COUNTERS.
         std::uint64_t allocations() const {
 #ifdef ETA_BENCH_COUNTERS
-            return allocations_.load(std::memory_order_relaxed);
+            return allocations_;
 #else
             return 0;
 #endif
@@ -398,9 +387,9 @@ namespace eta::runtime::memory::heap {
          * GC pause mechanism - prevents new allocations during GC sweep
          * Call pause_for_gc() before sweep, resume_after_gc() after sweep completes
          */
-        void pause_for_gc() { gc_in_progress_.store(true, std::memory_order_release); }
-        void resume_after_gc() { gc_in_progress_.store(false, std::memory_order_release); }
-        bool is_gc_paused() const { return gc_in_progress_.load(std::memory_order_acquire); }
+        void pause_for_gc() { gc_in_progress_ = true; }
+        void resume_after_gc() { gc_in_progress_ = false; }
+        bool is_gc_paused() const { return gc_in_progress_; }
 
         void set_gc_callback(std::function<void()> cb) { gc_callback_ = std::move(cb); }
 
@@ -412,7 +401,7 @@ namespace eta::runtime::memory::heap {
          */
         void set_gc_torture(bool enabled) noexcept { set_gc_torture_interval(enabled ? 1 : 0); }
         void set_gc_torture_interval(std::uint32_t interval) noexcept {
-            gc_torture_interval_.store(interval, std::memory_order_relaxed);
+            gc_torture_interval_ = interval;
         }
 
         ExternalRootFrame make_external_root_frame() { return ExternalRootFrame(*this); }
@@ -495,7 +484,7 @@ namespace eta::runtime::memory::heap {
         std::optional<LispVal> dequeue_guardian_ready(ObjectId guardian_id);
 
         /**
-         * Sweep the cons pool and adjust total_heap_bytes.
+         * Sweep the cons pool and adjust total_bytes().
          * Returns the number of freed pool cells.
          */
         std::size_t sweep_cons_pool();
@@ -506,43 +495,28 @@ namespace eta::runtime::memory::heap {
 
     private:
 
-        struct ShardStats {
-            std::atomic<std::size_t> num_objects{ 0 };
-            std::atomic<std::size_t> heap_bytes{ 0 };
-        };
-
-        //! 'Global Stat'.
-        cache_align std::atomic<std::size_t> total_heap_bytes{ 0 };
+        std::size_t total_heap_bytes{ 0 };
 #ifdef ETA_BENCH_COUNTERS
-        std::atomic<std::uint64_t> allocations_{ 0 };
+        std::uint64_t allocations_{ 0 };
 #endif
 
         //! GC pause flag - when true, allocations are rejected
-        std::atomic<bool> gc_in_progress_{ false };
-        std::atomic<std::uint32_t> gc_torture_interval_{ 0 };
-        std::atomic<std::uint64_t> gc_torture_counter_{ 0 };
+        bool gc_in_progress_{ false };
+        std::uint32_t gc_torture_interval_{ 0 };
+        std::uint64_t gc_torture_counter_{ 0 };
 
         bool should_torture_collect() noexcept {
-            const auto interval = gc_torture_interval_.load(std::memory_order_relaxed);
-            if (interval == 0 || !gc_callback_) return false;
-            return gc_torture_counter_.fetch_add(1, std::memory_order_relaxed) % interval == 0;
+            if (gc_torture_interval_ == 0 || !gc_callback_) return false;
+            return gc_torture_counter_++ % gc_torture_interval_ == 0;
         }
 
         std::function<void()> gc_callback_;
 
-        struct cache_align Shard {
-            boost::unordered::concurrent_flat_map<ObjectId, HeapEntry> heap_objects;
-            ShardStats stats;
-        };
-
-        static uint64_t split_mix_64(uint64_t x) noexcept;
-        size_t select_shard(ObjectId id) const noexcept;
-
         size_t max_heap_soft_limit_;
-        size_t shard_mask_;
-        std::unique_ptr<Shard[]> shard_storage_;
-        std::span<Shard> shards;
-        std::atomic<ObjectId> next_id{ 1 };
+        /// General (non-cons) objects by id. Objects are allocated separately,
+        /// so a rehash moves entries, never objects.
+        boost::unordered_flat_map<ObjectId, HeapEntry> objects_;
+        ObjectId next_id{ 1 };
         std::unique_ptr<ConsPool> cons_pool_;
         std::vector<LispVal> external_roots_;
         mutable std::mutex pinned_mutex_;

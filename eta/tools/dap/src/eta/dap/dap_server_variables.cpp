@@ -392,7 +392,7 @@ void DapServer::handle_set_variable(const Value& id, const Value& args) {
         globals[*global_slot] = new_value;
     }
 
-    const int vr = is_compound_value(new_value) ? alloc_compound_ref(new_value, thread_id) : 0;
+    const int vr = is_compound_value(drv, new_value) ? alloc_compound_ref(new_value, thread_id) : 0;
     send_response(id, json::object({
         {"value",              Value(drv.format_value(new_value))},
         {"variablesReference", Value(static_cast<int64_t>(vr))},
@@ -494,11 +494,10 @@ void DapServer::clear_compound_refs() {
     next_compound_ref_ = COMPOUND_REF_BASE;
 }
 
-bool DapServer::is_compound_value(uint64_t val) const {
+bool DapServer::is_compound_value(session::Driver& drv, uint64_t val) {
     using namespace runtime::nanbox;
     if (!ops::is_boxed(val) || ops::tag(val) != Tag::HeapObject) return false;
-    if (!driver_) return false;
-    auto& heap = driver_->heap();
+    auto& heap = drv.heap();
     runtime::memory::heap::HeapEntry entry;
     if (!heap.try_get(static_cast<runtime::memory::heap::ObjectId>(ops::payload(val)), entry))
         return false;
@@ -634,8 +633,6 @@ Value DapServer::make_variable_json(session::Driver& drv, int dap_thread_id,
     int64_t indexed_count = 0;
     int64_t named_count   = 0;
     std::optional<int64_t> object_id;
-    /// is_compound_value() probes the *parent* heap; for child threads we
-    /// re-probe against `drv.heap()` directly to determine expandability.
     auto& heap = drv.heap();
     if (ops::is_boxed(val) && ops::tag(val) == Tag::HeapObject) {
         const auto pid = static_cast<ObjectId>(ops::payload(val));

@@ -4,62 +4,38 @@
 namespace eta::runtime::memory::intern {
 
     std::expected<InternId, InternTableError> InternTable::intern(std::string_view s) {
-        /// 1. Lock-free fast path for concurrent map
-        InternId existing = 0;
-        if (str_to_id.visit(s, [&existing](const auto& kv) { existing = kv.second; })) {
-            return existing;
+        if (const auto it = str_to_id.find(s); it != str_to_id.end()) {
+            return it->second;
         }
 
-        /// 2. Prepare data outside the lock (not needed here but good practice)
-        auto sp = std::make_shared<std::string>(s);
-        
-        /**
-         * 3. Generate a new ID. We are okay with wasting an ID on rare collisions
-         * to avoid global lock contention.
-         */
-        InternId id = next_id.fetch_add(1, std::memory_order_relaxed);
+        const InternId id = id_to_str.size();
         if (id > nanbox::constants::PAYLOAD_MASK) {
             return std::unexpected(InternTableError::IdOutOfRange);
         }
 
-        /// 4. Update the ID -> String map first so it's available if needed.
-        id_to_str.emplace(id, sp);
-        
-        /// 5. Try to update the String -> ID map.
-        InternId result_id = id;
-        bool inserted = str_to_id.emplace_or_visit(sp, id, [&](const auto& kv) {
-            result_id = kv.second;
-        });
-
-        if (!inserted) {
-            /**
-             * Collision: another thread interned the same string.
-             * Clean up the orphaned ID to avoid wasting memory.
-             */
-            id_to_str.erase(id);
-            return result_id;
+        auto sp = std::make_shared<std::string>(s);
+        id_to_str.push_back(sp);
+        try {
+            str_to_id.emplace(std::move(sp), id);
+        } catch (...) {
+            id_to_str.pop_back();
+            throw;
         }
         return id;
     }
 
     std::expected<InternId, InternTableError> InternTable::get_id(std::string_view s) const noexcept {
-        /// Concurrent map is thread-safe for reads, no lock needed
-        InternId result = 0;
-        if (str_to_id.visit(s, [&result](const auto& kv) {
-            result = kv.second;
-        })) {
-            return result;
+        if (const auto it = str_to_id.find(s); it != str_to_id.end()) {
+            return it->second;
         }
         return std::unexpected(InternTableError::MissingId);
     }
 
 
     std::expected<std::string_view, InternTableError> InternTable::get_string(const InternId& id) const noexcept {
-        std::string_view result;
-        if (id_to_str.visit(id, [&result](const auto& kv) {
-            result = *kv.second;
-        })) {
-            return result;
+        /// The strings are held by pointer, so a view of one outlives the vector growing.
+        if (id < id_to_str.size()) {
+            return std::string_view{*id_to_str[id]};
         }
         return std::unexpected(InternTableError::MissingString);
     }

@@ -1,6 +1,6 @@
 # Plan: numerics and std.torch
 
-Status: merged 2026-12-24 from the numerics update plan (proposed 2026-12-24) and the std.torch extensions plan (proposed 2026-12-23), because each needs parts of the other. Steps 1 to 10 and 12 done; 13, 14 and 15 written 2026-12-25, 13 running on the GPU on Windows (see its note), the rest waiting for the build and tests; 11, the actor step and Linux remain. Target: 0.5.0, with the actor work, CUDA included (step 13): users with an NVIDIA GPU expect std.torch to use it.
+Status: merged 2026-12-24 from the numerics update plan (proposed 2026-12-24) and the std.torch extensions plan (proposed 2026-12-23), because each needs parts of the other. Steps 1 to 10 and 12 to 15 done, 13 to 15 built and tested 2026-12-25 on Windows and Linux, torch.test.eta passing on the GPU; released in 0.5.0. Step 11 and the actor step remain, after 0.5.0. Target: 0.5.0, with the actor work, CUDA included (step 13): users with an NVIDIA GPU expect std.torch to use it.
 
 Goals:
 
@@ -225,7 +225,7 @@ Done 2026-12-25 with steps 9 and 10, all tests pass. Choices: `tensor-from-file`
 
 ## 13. Torch: CUDA
 
-Written 2026-12-25 with step 14. **On Windows, 2026-12-25:** the one torch sidecar, built against the CPU libtorch, loads the cu126 libtorch the installer chose (RTX 3070 Laptop, driver 560.94) and `torch.test.eta` passes 45 of 48 on the GPU under `ETA_TORCH_DEVICE=cuda`; so the "first task" below holds on Windows. The three failures were one bug, a number bound of `clamp` / `clamp!` made as a CPU scalar tensor, which clamp (unlike the arithmetic operators) rejects beside a GPU tensor; fixed by moving the bound to the tensor's device, rerun pending. Linux still to check. What was built, where it differs from the text below:
+Written 2026-12-25 with step 14. **On Windows, 2026-12-25:** the one torch sidecar, built against the CPU libtorch, loads the cu126 libtorch the installer chose (RTX 3070 Laptop, driver 560.94) and `torch.test.eta` passes 45 of 48 on the GPU under `ETA_TORCH_DEVICE=cuda`; so the "first task" below holds on Windows. The three failures were one bug, a number bound of `clamp` / `clamp!` made as a CPU scalar tensor, which clamp (unlike the arithmetic operators) rejects beside a GPU tensor; fixed by moving the bound to the tensor's device, after which it passed. It passes on Linux (WSL, the same GPU) too. What was built, where it differs from the text below:
 
 - **Loading.** Every stdlib sidecar imports libtorch (`eta_stats` uses its tensors too), so the choice is made before the first sidecar of any kind loads, in `eta/core/src/eta/native/libtorch_runtime.{h,cpp}`, called from `SidecarLoader::load_impl`. When `ETA_TORCH_DEVICE` is not `cpu`, an NVIDIA driver is present and the CUDA libtorch is installed, it loads the CUDA build's `c10` and `torch_cpu` by absolute path (Windows reuses a loaded DLL of the same name; Linux matches the soname, `RTLD_GLOBAL`). Before the torch sidecar only, it loads `torch_cuda` and `torch` too, so a program that uses std.stats alone does not load the 1 GB CUDA library. A process that already has libtorch is left alone: `eta_core_test`, and `eta_jupyter`, which links it to show tensors, so the Jupyter kernel stays on the CPU. Nothing else links libtorch; the tools reach it through the torch sidecar. (Until 2026-12-25 every tool linked it through `eta_link_sidecar_builtin_runtime`; Windows drops a DLL nothing calls into, Linux loads it anyway, so on Linux `etai` and `eta_test` could not use the GPU.) No search-path change is needed.
 - **Where.** `~/.eta/torch/<version>-cuda`, the libraries in `lib/`: per user, so every process finds it without knowing where Eta is installed. The loader does not care which CUDA build is there; libtorch's `build-version` file says which. The version is the one the build used (`Torch_VERSION`, else `ETA_LIBTORCH_VER`), compiled in as `ETA_LIBTORCH_VERSION`.
@@ -255,7 +255,7 @@ Users with an NVIDIA GPU expect std.torch to use it, so CUDA is part of 0.5.0, n
 
 ## 14. Proof
 
-Written 2026-12-25 with step 13, waiting for the build and tests:
+Written 2026-12-25 with step 13; built and passing on Windows and Linux:
 
 - `cookbook/ml/sparse-net.eta`: full-batch training on generated data (1024 samples, 8 of 512 features active, 4 buckets), Adam over free parameters drawn from std.random, a learning-rate drop, weight clipping with `clamp!`, a checkpoint at step 30 and a second run resumed from it that must end at the same loss. It runs in the cookbook suite, so it is kept small.
 - The fixture: `stdlib/tests/fixtures/make_sparse_net_fixture.py` writes `sparse-net.pt` (a dict of tensors, by `torch.save`), run once by hand; the test "a sparse net matches PyTorch's output and gradients to 1e-6" in `torch.test.eta` loads it with `load-tensors`, which also settles step 12's check that a file saved by Python loads.
@@ -269,7 +269,7 @@ Written 2026-12-25 with step 13, waiting for the build and tests:
 
 ## 15. Docs and examples
 
-Written 2026-12-25, waiting for the cookbook run:
+Written 2026-12-25; the cookbook examples run on Windows and Linux:
 
 - `docs/stdlib` and `docs/guide/stdlib`: every export of the five modules has a row (checked by script); the "which module" rule is in `docs/stdlib.md` and `docs/guide/stdlib/README.md`. The `fact-table-partition` row was wrong (it takes a column index and gives one table per value) and is fixed.
 - `cookbook/numerics/factor-desks.eta`: a CSV written from generated returns, loaded as a fact table, `stats:aggregate` per desk and `stats:ols-multi` per desk by column name, checked against the loadings the data was made with.

@@ -5,13 +5,15 @@
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <ostream>
 #include <random>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include <boost/container_hash/hash.hpp>
-#include <boost/unordered/concurrent_flat_map.hpp>
+#include <boost/unordered/unordered_flat_map.hpp>
 
 namespace eta::runtime::memory::intern {
     using InternId = std::uint64_t;
@@ -36,6 +38,10 @@ namespace eta::runtime::memory::intern {
         return os << to_string(e);
     }
 
+    /**
+     * Strings to ids and back, for one runtime. Like its heap, it is used by
+     * one thread at a time, so nothing in it is synchronised.
+     */
     class InternTable {
     public:
         InternTable() = default;
@@ -59,9 +65,6 @@ namespace eta::runtime::memory::intern {
 
     private:
         using SPtr = std::shared_ptr<std::string>;
-
-        template <typename K, typename V, typename H, typename E>
-        using map_t = boost::unordered::concurrent_flat_map<K, V, H, E>;
 
         //! Hash for string->id.
         //!
@@ -112,14 +115,11 @@ namespace eta::runtime::memory::intern {
             }
         };
 
-        //! Global string->id map
-        map_t<SPtr, InternId, Hash, Eq> str_to_id;
+        //! string->id
+        boost::unordered_flat_map<SPtr, InternId, Hash, Eq> str_to_id;
 
-        //! Global id->string map (lock-free reads after insertion)
-        boost::unordered::concurrent_flat_map<InternId, SPtr> id_to_str;
-
-        //! Next id available (monotonic)
-        std::atomic<InternId> next_id{0};
+        //! id->string: ids are handed out from 0 in order, so the id is the index.
+        std::vector<SPtr> id_to_str;
     };
 
 }

@@ -31,4 +31,4 @@ instead), so the format 9 fixture written by etac 0.4.7 was removed.
 
 | Directory | Format | Written by |
 | --------- | ------ | ---------- |
-| `v11/`    | 11     | etac 0.4.8 (Windows, MSVC) |
+| `v11/`    | 11     | etac 0.5.0 (Windows, MSVC) |

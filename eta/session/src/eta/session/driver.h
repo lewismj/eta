@@ -66,8 +66,6 @@ public:
     /// A spawned actor's heap starts with few cons cells (the pool doubles as needed):
     /// most actors are small, and an idle one should cost little.
     static constexpr std::size_t DEFAULT_CHILD_INITIAL_CONS_CAPACITY = 256u;
-    /// Only the actor's own slices touch its heap: one object-map shard (~8 KiB) is enough.
-    static constexpr std::size_t DEFAULT_CHILD_HEAP_SHARDS = 1u;
 
     /**
      * Parse a human-readable heap size from an environment variable.

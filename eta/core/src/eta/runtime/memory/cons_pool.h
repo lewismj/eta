@@ -33,7 +33,7 @@ namespace eta::runtime::memory::heap {
      * eliminating the hash-map overhead and general-allocator cost for the
      * single most-frequently-allocated object type.
      *
-     * ObjectIds are claimed in contiguous ranges from the Heap's atomic
+     * ObjectIds are claimed in contiguous ranges from the Heap's id
      * counter so pool IDs coexist with general heap IDs without collision.
      */
     class ConsPool {
@@ -49,7 +49,7 @@ namespace eta::runtime::memory::heap {
             ConsSlot() : next_free{nullptr} {}
         };
 
-        explicit ConsPool(std::size_t initial_capacity, std::atomic<ObjectId>& id_source)
+        explicit ConsPool(std::size_t initial_capacity, ObjectId& id_source)
             : id_source_(id_source)
         {
             grow(initial_capacity);
@@ -234,7 +234,8 @@ namespace eta::runtime::memory::heap {
 
         /// Allocate a new slab and claim a contiguous ID range.
         bool grow(std::size_t capacity) {
-            const auto base_id = id_source_.fetch_add(capacity, std::memory_order_relaxed);
+            const auto base_id = id_source_;
+            id_source_ += capacity;
 
             if (base_id + capacity > nanbox::constants::PAYLOAD_MASK) {
                 return false;
@@ -275,7 +276,7 @@ namespace eta::runtime::memory::heap {
         ConsSlot*             free_head_      = nullptr;
         std::size_t           live_count_     = 0;
         std::size_t           total_capacity_ = 0;
-        std::atomic<ObjectId>& id_source_;
+        ObjectId& id_source_;
     };
 }
 

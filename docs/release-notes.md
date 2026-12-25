@@ -4,9 +4,15 @@
 
 ---
 
-## 0.4.8 (unreleased)
+## 0.5.0 (2026-12-25)
 
 ### Added
+
+- In the debugger, an expression evaluated while the script runs is answered
+  in the running code, its locals included: the debugger pauses the script at
+  its next safe point, evaluates there, and lets it go on, without a "stopped"
+  event. The result cannot be expanded. A script blocked in a native call or a
+  `receive` for 2 seconds gives "not available"; pause it first.
 
 - **Sumi**, a new theme and now the default, in dark and light: quiet surfaces
   without outlines, one orange for what a page is for, and its own chart colours.
@@ -198,6 +204,17 @@
 
 ### Changed
 
+- **Packages with native code built for Eta 0.4 do not run on 0.5.0**: the
+  heap they share with Eta has changed. Their `[compatibility]` range
+  (`<0.5`) refuses them; use the releases built for 0.5. Do not get past that
+  with `ETA_IGNORE_COMPATIBILITY=1` for such a package, which would corrupt
+  memory.
+- The heap and the symbol table are faster: each is used by one thread at a
+  time (every actor and every `spawn-thread` worker has its own), so they
+  are plain hash maps, no longer concurrent ones. Most VM benchmarks run 10
+  to 38% faster, and none slower. For C++ code that embeds Eta: a `Heap` or
+  `InternTable` must not be used from two threads at once, and the `Heap`
+  constructor no longer takes a shard count.
 - `std.stats`: NaN is a missing value, so it is an error unless
   `'missing 'skip` is given; before, it went into the sum and the result was
   NaN. `stats:ranks` and `stats:spearman`, which refused NaN with their own
@@ -289,6 +306,11 @@
 
 ### Fixed
 
+- The debugger read a running script's heap from its own thread in two
+  places: evaluating an expression while the script ran (which ran it on the
+  script's VM at the same time), and telling whether an actor thread's value
+  could be expanded (which looked in the main heap). Both now read only a
+  stopped VM, or the VM's own thread.
 - Every exited actor kept a small record until the program ended, and in
   thread-per-actor mode its thread as well, so a program that kept starting
   actors kept growing.
