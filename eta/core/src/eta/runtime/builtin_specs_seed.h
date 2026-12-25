@@ -109,7 +109,7 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("norm-cdf", 1, false);
     r("lgamma",   1, false);
 
-    /// Special functions without one (std.math exports them)
+    /// Special functions std.math exports under another name; the first four have a tape rule
     r("%math-erf-inv",  1, false);
     r("%math-norm-inv", 1, false);
     r("%math-gamma",    1, false);

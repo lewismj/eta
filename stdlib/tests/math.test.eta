@@ -197,6 +197,10 @@
                           (lambda (x) (expm1 x))
                           (lambda (x) (tanh x))
                           (lambda (x) (lgamma (+ x 2.0)))
+                          (lambda (x) (norm-inv x))
+                          (lambda (x) (erf-inv x))
+                          (lambda (x) (gamma-fn (+ x 2.0)))
+                          (lambda (x) (digamma (+ x 2.0)))
                           (lambda (x) (norm-pdf x))
                           (lambda (x) (sinh x))
                           (lambda (x) (cosh x))))))
@@ -215,9 +219,12 @@
                     (assert-approx-equal (norm-cdf d1) (vector-ref g 0) 1e-12)
                     (assert-approx-equal (* s (* (norm-pdf d1) (sqrt t))) (vector-ref g 1) 1e-10))))
               (make-test
-                "a function without a tape rule says so"
+                "a function without a tape rule, or outside its domain, says so"
                 (lambda ()
-                  (let ((p (catch 'runtime.error (grad (lambda (x) (norm-inv x)) '(0.3)))))
+                  (let ((p (catch 'runtime.error (grad (lambda (x) (beta-fn x 2.0)) '(0.3)))))
+                    (tape-stop!)
+                    (assert-equal 'runtime-error (car p)))
+                  (let ((p (catch 'runtime.error (grad (lambda (x) (norm-inv x)) '(1.0)))))
                     (tape-stop!)
                     (assert-equal 'runtime-error (car p)))))))
 

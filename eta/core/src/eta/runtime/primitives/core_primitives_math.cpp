@@ -321,32 +321,38 @@ void PrimReg::register_math() {
 
     /**
      * Special functions with a tape rule: builtins, like exp, so code can
-     * differentiate through them without importing std.math.
+     * differentiate through them without importing std.math. A builtin
+     * that std.math exports under another name (%math-norm-inv as norm-inv)
+     * gives that name in its errors.
      * @p in_domain is checked on the tape only, as log does: off the tape a
      * value outside it gives NaN or an infinity.
      */
-    const auto def_tape_unary = [&env, rt](const char* name, types::TapeOp op, double (*f)(double),
-                                           bool (*in_domain)(double), const char* domain) {
+    const auto def_tape_unary_as = [&env, rt](const char* name, const char* public_name, types::TapeOp op,
+                                              double (*f)(double), bool (*in_domain)(double), const char* domain) {
         env.register_builtin(name, 1, false,
-            [rt, name, op, f, in_domain, domain](Args args) -> std::expected<LispVal, RuntimeError> {
+            [rt, public_name, op, f, in_domain, domain](Args args) -> std::expected<LispVal, RuntimeError> {
                 auto& heap = rt.heap();
                 auto* vm = rt.vm();
                 if (vm && types::tape_ref::is_tape_ref(args[0])) {
-                    auto tape = PrimReg::get_active_tape_for_op(heap, vm, name);
+                    auto tape = PrimReg::get_active_tape_for_op(heap, vm, public_name);
                     if (!tape) return std::unexpected(tape.error());
-                    auto idx = PrimReg::validate_ref_for_tape(*tape, args[0], name, "arg");
+                    auto idx = PrimReg::validate_ref_for_tape(*tape, args[0], public_name, "arg");
                     if (!idx) return std::unexpected(idx.error());
                     const double x = (*tape)->entries[*idx].primal;
                     if (in_domain && !in_domain(x))
-                        return std::unexpected(PrimReg::make_unary_domain_error(name, x, domain));
-                    return detail::aad_unary::push_unary_tape_entry(*tape, op, *idx, f(x), name);
+                        return std::unexpected(PrimReg::make_unary_domain_error(public_name, x, domain));
+                    return detail::aad_unary::push_unary_tape_entry(*tape, op, *idx, f(x), public_name);
                 }
                 return detail::aad_unary::dispatch_numeric_fallback(
-                    heap, args[0], name,
+                    heap, args[0], public_name,
                     [f](NumericValue n) -> std::expected<LispVal, RuntimeError> {
                         return make_flonum(f(n.as_double()));
                     });
             });
+    };
+    const auto def_tape_unary = [&def_tape_unary_as](const char* name, types::TapeOp op, double (*f)(double),
+                                                     bool (*in_domain)(double), const char* domain) {
+        def_tape_unary_as(name, name, op, f, in_domain, domain);
     };
 
     def_tape_unary("tanh", types::TapeOp::Tanh, special::tanh, nullptr, nullptr);
@@ -385,10 +391,16 @@ void PrimReg::register_math() {
             });
     };
 
-    def_plain("%math-erf-inv",  "erf-inv",  1, [](const double* x) { return special::erf_inv(x[0]); });
-    def_plain("%math-norm-inv", "norm-inv", 1, [](const double* x) { return special::norm_inv(x[0]); });
-    def_plain("%math-gamma",    "gamma-fn", 1, [](const double* x) { return special::tgamma(x[0]); });
-    def_plain("%math-digamma",  "digamma",  1, [](const double* x) { return special::digamma(x[0]); });
+    /// With a tape rule as well, but exported by std.math under the second name.
+    const auto non_pole = [](double x) { return x > 0.0 || x != std::floor(x); };
+    def_tape_unary_as("%math-erf-inv", "erf-inv", types::TapeOp::ErfInv, special::erf_inv,
+                      [](double x) { return x > -1.0 && x < 1.0; }, "requires -1 < x < 1");
+    def_tape_unary_as("%math-norm-inv", "norm-inv", types::TapeOp::NormInv, special::norm_inv,
+                      [](double p) { return p > 0.0 && p < 1.0; }, "requires 0 < p < 1");
+    def_tape_unary_as("%math-gamma", "gamma-fn", types::TapeOp::Gamma, special::tgamma,
+                      non_pole, "requires x not a non-positive integer");
+    def_tape_unary_as("%math-digamma", "digamma", types::TapeOp::Digamma, special::digamma,
+                      non_pole, "requires x not a non-positive integer");
     def_plain("%math-beta",     "beta-fn",  2, [](const double* x) { return special::beta(x[0], x[1]); });
     def_plain("%math-gamma-p",  "gamma-p",  2, [](const double* x) { return special::gamma_p(x[0], x[1]); });
     def_plain("%math-gamma-q",  "gamma-q",  2, [](const double* x) { return special::gamma_q(x[0], x[1]); });

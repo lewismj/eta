@@ -39,6 +39,10 @@ namespace eta::runtime::types {
         Expm1,
         Tanh,
         Lgamma,
+        NormInv,
+        ErfInv,
+        Gamma,
+        Digamma,
     };
 
     /// One node in the Wengert list.  ~32 bytes per entry.
@@ -306,6 +310,30 @@ namespace eta::runtime::types {
                         /// z = log|gamma(a)|; dz/da = digamma(a)
                         if (!in_range(e.left)) break;
                         entries[e.left].adjoint += adj * special::digamma(entries[e.left].primal);
+                        break;
+
+                    case TapeOp::NormInv:
+                        /// z = N^-1(a); dz/da = 1 / (standard normal density at z)
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj / special::norm_pdf(e.primal);
+                        break;
+
+                    case TapeOp::ErfInv:
+                        /// z = erf^-1(a); dz/da = sqrt(pi)/2 exp(z^2)
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj * 0.5 * std::sqrt(std::numbers::pi) * std::exp(e.primal * e.primal);
+                        break;
+
+                    case TapeOp::Gamma:
+                        /// z = gamma(a); dz/da = gamma(a) digamma(a) = z digamma(a)
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj * e.primal * special::digamma(entries[e.left].primal);
+                        break;
+
+                    case TapeOp::Digamma:
+                        /// z = digamma(a); dz/da = trigamma(a)
+                        if (!in_range(e.left)) break;
+                        entries[e.left].adjoint += adj * special::trigamma(entries[e.left].primal);
                         break;
                 }
             }

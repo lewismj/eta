@@ -98,7 +98,8 @@
   `erfc`, `norm-cdf`, `log1p`, `expm1`, `tanh` and `lgamma`. New in
   `std.math`: `norm-pdf`, `norm-inv`, `erf-inv`, `sinh`, `cosh`, `gamma-fn`,
   `digamma`, `beta-fn`, and the regularised incomplete gamma and beta
-  functions `gamma-p`, `gamma-q` and `beta-inc`. They use Boost.Math, so
+  functions `gamma-p`, `gamma-q` and `beta-inc`; `grad` differentiates
+  `norm-inv`, `erf-inv`, `gamma-fn` and `digamma` as well. They use Boost.Math, so
   building Eta from source now needs Boost.Math (the vcpkg port
   `boost-math`) as well.
 - `std.random` is native, with three generators: `'philox` (Philox4x32-10,

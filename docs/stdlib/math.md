@@ -52,9 +52,11 @@ tape differentiate:
 | `(tanh x)` | Hyperbolic tangent. |
 | `(lgamma x)` | Log of the absolute value of `gamma(x)`; `+inf` at 0 and the negative integers. |
 
-From `std.math`. `norm-pdf`, `sinh` and `cosh` are built from the builtins,
-so they differentiate too; the others have no derivative rule and raise an
-error when given a value being differentiated.
+From `std.math`. `norm-inv`, `erf-inv`, `gamma-fn` and `digamma` have tape
+rules as well, and `norm-pdf`, `sinh` and `cosh` are built from the builtins,
+so all of these differentiate; `beta-fn`, `gamma-p`, `gamma-q` and
+`beta-inc` have no derivative rule and raise an error when given a value
+being differentiated.
 
 | Symbol | Description |
 | --- | --- |

@@ -40,6 +40,7 @@ inline double tanh(double x) { return std::tanh(x); }
 double lgamma(double x);
 double tgamma(double x);
 double digamma(double x);
+double trigamma(double x);
 double beta(double a, double b);
 
 /// Regularised lower and upper incomplete gamma, P(a, x) and Q(a, x).

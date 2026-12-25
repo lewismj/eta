@@ -1520,7 +1520,7 @@ BOOST_AUTO_TEST_CASE(aad_unary_domain_sensitive_ops_match_primal_op_type_and_bac
     constexpr double kInvSqrt2Pi = 0.3989422804014327;  ///< 1/sqrt(2 pi)
     constexpr double kDigamma2p5 = 0.7031566406452432;  ///< digamma(2.5)
 
-    const std::array<UnaryCase, 14> cases{{
+    const std::array<UnaryCase, 18> cases{{
         {"tan", 0.25, TapeOp::Tan, std::tan(0.25), 1.0 / (std::cos(0.25) * std::cos(0.25))},
         {"atan", 0.25, TapeOp::Atan, std::atan(0.25), 1.0 / (1.0 + 0.25 * 0.25)},
         {"log", 2.0, TapeOp::Log, std::log(2.0), 1.0 / 2.0},
@@ -1535,6 +1535,11 @@ BOOST_AUTO_TEST_CASE(aad_unary_domain_sensitive_ops_match_primal_op_type_and_bac
         {"norm-cdf", 0.25, TapeOp::NormCdf, 0.5 * std::erfc(-0.25 / std::sqrt(2.0)), kInvSqrt2Pi * std::exp(-0.03125)},
         {"lgamma", 2.5, TapeOp::Lgamma, std::lgamma(2.5), kDigamma2p5},
         {"lgamma", -0.5, TapeOp::Lgamma, std::lgamma(-0.5), 0.03648997397857652},  ///< digamma(-0.5)
+        /// std.math exports these four under the names after %math-
+        {"%math-norm-inv", 0.3, TapeOp::NormInv, -0.5244005127080407, 2.876103659264292},
+        {"%math-erf-inv", 0.5, TapeOp::ErfInv, 0.4769362762044699, 1.1125848189719496},
+        {"%math-gamma", 2.5, TapeOp::Gamma, 1.3293403881791372, 0.9347345216260857},  ///< gamma(2.5) digamma(2.5)
+        {"%math-digamma", 2.5, TapeOp::Digamma, kDigamma2p5, 0.4903577561002346},     ///< trigamma(2.5) = pi^2/2 - 4 - 4/9
     }};
 
     constexpr double kTol = 1e-12;

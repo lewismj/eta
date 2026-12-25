@@ -6,6 +6,7 @@
 #include <boost/math/policies/policy.hpp>
 #include <boost/math/special_functions/beta.hpp>
 #include <boost/math/special_functions/digamma.hpp>
+#include <boost/math/special_functions/trigamma.hpp>
 #include <boost/math/special_functions/erf.hpp>
 #include <boost/math/special_functions/expm1.hpp>
 #include <boost/math/special_functions/gamma.hpp>
@@ -103,6 +104,7 @@ double tgamma(double x) {
 }
 
 double digamma(double x) { return boost::math::digamma(x, Policy()); }
+double trigamma(double x) { return boost::math::trigamma(x, Policy()); }
 double beta(double a, double b) { return boost::math::beta(a, b, Policy()); }
 
 double gamma_p(double a, double x) { return boost::math::gamma_p(a, x, Policy()); }

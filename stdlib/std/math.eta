@@ -135,9 +135,10 @@
     ;;  Special functions
     ;;
     ;; Builtins, which grad differentiates: erf erfc norm-cdf log1p expm1 tanh
-    ;; lgamma. The functions below without a derivative rule raise an error
-    ;; when given a value being differentiated; norm-pdf, sinh and cosh are
-    ;; built from builtins, so they differentiate.
+    ;; lgamma. norm-inv, erf-inv, gamma-fn and digamma have tape rules too;
+    ;; norm-pdf, sinh and cosh are built from builtins, so they differentiate.
+    ;; beta-fn, gamma-p, gamma-q and beta-inc have no derivative rule and raise
+    ;; an error when given a value being differentiated.
 
     ;;@doc (norm-pdf x)
     ;;@category Math
