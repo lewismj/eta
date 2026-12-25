@@ -131,7 +131,7 @@ Indexing and shape:
 
 ## 5. Fact tables as data in std.stats
 
-Written 2026-12-24, awaiting build and tests; the copy is not yet measured (`eta/qa/bench/eta/stats-column.eta`). As planned, with these choices:
+Done 2026-12-25, all tests pass. Still to do: record the copy cost from `eta/qa/bench/eta/stats-column.eta`. As planned, with these choices:
 
 - **Calls.** A table comes first, then one column per data argument; a function over several series takes a list of columns (or a list of sequences). Numeric parameters follow the data, then `'missing`. `'pairwise` is accepted only by `stats:covariance`, `stats:correlation`, `stats:cov-matrix` and `stats:cor-matrix`.
 - **Missing values.** One-series functions and the t-test handle each series on its own; covariance, correlation, `stats:ols`, `stats:spearman` and `stats:ols-multi` drop the whole row (listwise); the matrices with `'pairwise` use the rows each pair has. NaN is now missing, so it is an error by default (it used to give NaN).
@@ -154,6 +154,15 @@ Fact tables already work as input in part: the multivariate functions take a tab
 
 ## 6. Distributions in std.stats
 
+Written 2026-12-25 with steps 7 and 8, awaiting build and tests. As planned, with these choices:
+
+- **Representation.** `stats:dist` gives a record of the family and its parameters, checked once by `%stats-dist-check`. Evaluation is `runtime/distributions.cpp` (Boost.Math, kept out of headers as in `special_functions.cpp`); a discrete quantile is the smallest k with cdf(k) >= p.
+- **Tape.** Normal and lognormal pdf, cdf, quantile, moments and `stats:sample` are Eta over `norm-cdf`, `exp` and `log`, so they differentiate in x and in the parameters (the plan asked only for the cdf). The native families take numbers.
+- **Sampling** does not use Boost.Random: it is exact and takes its uniforms and normals from `random_engines.h`, so draws repeat across platforms like the rest of std.random. Marsaglia–Tsang for gamma (and so chi-squared, t, F, beta), PTRS for Poisson with mean >= 10 (inversion below), inversion from the mode for binomial (O(sqrt(npq)) a draw), Poisson mixture for non-central chi-squared, the standard transformations elsewhere. Poisson and binomial draws and quantiles are integers.
+- **Fitting:** maximum likelihood for normal (sigma divides by n), lognormal, exponential, gamma (Newton on log k - digamma(k)), Poisson; method of moments for beta. Others are an error.
+- **Multivariate normal** is Eta: mean vector and the Cholesky factor from `%linalg-cholesky`; pdf, mean, covariance and sampling, no cdf.
+- `stats:t-cdf`, `stats:t-quantile` and the p-values of the t-test, OLS and CI now use Boost (`stats_math.h` lost its own incomplete beta and Acklam quantile); `stats:normal-quantile` is AS241 and gives infinities at 0 and 1.
+
 - Fitting from data: `(stats:fit 'normal ft 'ret)` (maximum likelihood, or method of moments where that is the standard), taking any data form from step 5.
 - One generic API: `(stats:dist 'normal mu sigma)`, then `stats:pdf`, `stats:cdf`, `stats:quantile`, `stats:dist-mean`, `stats:dist-variance`, and `stats:sample` / `stats:sample-vector!` with a `std.random` generator.
 - Families: normal, lognormal, Student-t, chi-squared, F, gamma, beta, exponential, Poisson, binomial, non-central t and chi-squared, skew-normal; multivariate normal through a Cholesky factor from `std.linalg`.
@@ -163,11 +172,22 @@ Fact tables already work as input in part: the multivariate functions take a tab
 
 ## 7. Solvers in std.math
 
+Written 2026-12-25, awaiting build and tests. Choices:
+
+- **In Eta**, not over Boost.Math's tools: the solvers call Eta closures, and in Eta that needs no C++ callback into the VM. `find-root` is Brent's zeroin, or Newton kept inside the bracket when `derivative` is given (TOMS748 not done: Brent is enough); `minimize-1d` is Brent's localmin; `integrate` is adaptive Gauss–Kronrod 15 (split the worst interval) or tanh-sinh, with `+inf.0` / `-inf.0` bounds by substitution. Options are an alist.
+- **Implicit adjoint.** Two builtins, `%tape-active` and `%tape-truncate!`: the iterations run on numbers and their tape entries are dropped. `find-root` then records f once at the root and returns x - (f - f0)/c, c = df/dx from one reverse sweep on a scratch variable (or the `derivative` option), so the value is the root and the derivative -(df/dtheta)/c. `minimize-1d` uses central differences for d2f/dx dtheta and d2f/dx2 (about 1e-7); at an end of the interval the derivative is 0. `integrate` keeps its evaluations on the tape, so the integral's derivative is the integral of the derivative.
+
 - `find-root` (Brent, TOMS748; Newton when a derivative is given), `integrate` (Gauss–Kronrod, tanh-sinh for end-point singularities), `minimize-1d` (Brent). Each takes an Eta closure and an options alist (tolerance, maximum iterations) and raises a clear error when it does not converge.
 - Implicit-function adjoint for `find-root`: on a tape, the root's derivative is `-(∂f/∂θ)/(∂f/∂x)` at the solution, so the iterations are not taped. Same for `minimize-1d` at an interior minimum.
 - Test: implied volatility from `find-root`, and its derivative with respect to the price, against the closed form 1/vega.
 
 ## 8. Data statistics in std.stats
+
+Written 2026-12-25, awaiting build and tests. Choices:
+
+- Skewness and kurtosis are the adjusted G1 and G2 (Excel, pandas); Jarque–Bera uses the unadjusted ones, p = exp(-JB/2). Tests return `((statistic . s) (p-value . p) ...)`.
+- Kolmogorov–Smirnov: one sample against a continuous `stats:dist`, or two samples; p from Kolmogorov's limiting distribution with Stephens' correction (not exact for small n). Chi-squared goodness of fit scales the expected values to the observed total, so probabilities work.
+- Rolling: a window of rows ending at the row, sample (n - 1) moments, running sums updated as rows join and leave. Exponentially weighted: the recursive form, from the first value (mean) or second (the rest). Both give a vector with `#f` until there is a value; with `'missing 'skip` a missing row is left out but keeps its place.
 
 - Skewness, kurtosis, Jarque–Bera, Kolmogorov–Smirnov (one and two sample), chi-squared goodness of fit.
 - Rolling and exponentially weighted mean, variance, covariance and correlation for time series, returning vectors (step 5), e.g. `(stats:rolling-stddev ft 'ret 20)`.

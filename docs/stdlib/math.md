@@ -1,6 +1,6 @@
 # std.math
 
-Mathematical constants and common numeric helpers.
+Mathematical constants, numeric helpers, special functions and solvers (roots, minima, integrals).
 
 ```scheme
 (import std.math)
@@ -71,4 +71,39 @@ error when given a value being differentiated.
 They are computed with Boost.Math, the same on every platform. Out of their
 domain they give NaN, and on overflow an infinity, rather than raising an
 error.
+
+## Solvers
+
+Each takes an Eta function and, last, an optional alist of options, such as
+`'((tolerance . 1e-8) (max-iterations . 50))`. A solver that does not
+converge raises an error saying so.
+
+| Symbol | Description |
+| --- | --- |
+| `(find-root f lo hi [options])` | A root of `f` in `[lo, hi]`, where `f(lo)` and `f(hi)` differ in sign, by Brent's method. With the option `derivative`, a function giving `f'`, by Newton's method kept inside the bracket. Options: `tolerance` (in `x`, default 1e-12), `max-iterations` (200), `derivative`. |
+| `(minimize-1d f lo hi [options])` | The `x` in `[lo, hi]` where `f` is least, by Brent's method; `f` should have one minimum there. Options: `tolerance` (default 1e-10; a minimum can be located to about 1e-8 relative), `max-iterations` (500). |
+| `(integrate f a b [options])` | The integral of `f` from `a` to `b`; either may be `+inf.0` or `-inf.0`. Options: `method`, `'gauss-kronrod` (the default: adaptive 15-point Gauss–Kronrod) or `'tanh-sinh` (for a singularity at an end, such as `1/sqrt(x)` at 0); `tolerance` (absolute or relative, default 1e-10); `max-intervals` (Gauss–Kronrod, default 200). |
+
+```scheme
+(find-root (lambda (x) (- (* x x) 2.0)) 0.0 2.0)            ; => 1.4142135623730951
+(minimize-1d (lambda (x) (square (- x 1.5))) 0.0 4.0)       ; => 1.5
+(integrate (lambda (x) (exp (- 0.0 (* x x)))) 0.0 +inf.0)   ; => 0.886226925452758
+(integrate (lambda (x) (/ 1.0 (sqrt x))) 0.0 1.0 '((method . tanh-sinh)))  ; => 2.0
+```
+
+**Inside `grad`.** The solvers do not record their iterations on the tape.
+`find-root` records one evaluation at the root, arranged so the root's
+derivative is the implicit-function one, `-(∂f/∂θ)/(∂f/∂x)`, with `∂f/∂x`
+from the tape (or the `derivative` option). `minimize-1d` does the same for an
+interior minimum, `-(∂²f/∂x∂θ)/(∂²f/∂x²)`, with the second derivatives by
+central differences (accurate to about 1e-7); at an end of the interval the
+derivative is 0. `integrate` records the evaluations it keeps, so the integral
+differentiates in what `f` depends on. Implied volatility, for example:
+
+```scheme
+(grad (lambda (price) (find-root (lambda (v) (- (black-scholes v) price)) 0.01 2.0))
+      (list market-price))
+;; => (sigma #(1/vega))
+```
+
 

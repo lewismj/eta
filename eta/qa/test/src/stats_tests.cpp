@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 #include <eta/runtime/memory/heap.h>
 #include <eta/runtime/memory/intern_table.h>
@@ -13,6 +14,9 @@
 #include <eta/runtime/types/fact_table.h>
 #include <eta/runtime/stats_math.h>
 #include <eta/runtime/stats_extract.h>
+#include <eta/runtime/distributions.h>
+#include <eta/runtime/special_functions.h>
+#include <eta/runtime/random_engines.h>
 
 #include <eta/stats/stats_primitives.h>
 
@@ -826,6 +830,88 @@ BOOST_AUTO_TEST_CASE(with_columns_adds_columns_to_the_live_rows) {
     BOOST_TEST(e.message(e.call("%stats-with-columns", {t, short_col})).find("has 1 values; the table has 2 rows") != std::string::npos);
     auto clash = e.list({expect_ok(make_cons(e.heap, e.sym("x"), rank))});
     BOOST_TEST(!e.call("%stats-with-columns", {t, clash}).has_value());
+}
+
+
+/// Distributions (numerics_torch_plan step 6)
+
+BOOST_AUTO_TEST_CASE(distributions_against_closed_forms) {
+    using dist::Family;
+    const double n01[] = {0.0, 1.0};
+    BOOST_TEST(std::abs(dist::cdf(Family::Normal, n01, 1.959963984540054) - 0.975) < 1e-12);
+    BOOST_TEST(std::isinf(dist::quantile(Family::Normal, n01, 1.0)));
+    BOOST_TEST(std::isnan(dist::quantile(Family::Normal, n01, 1.5)));
+    const double chi2[] = {2.0};
+    BOOST_TEST(std::abs(dist::cdf(Family::ChiSquared, chi2, 3.0) - (1.0 - std::exp(-1.5))) < 1e-14);
+    BOOST_TEST(std::abs(dist::survival(Family::ChiSquared, chi2, 40.0) / std::exp(-20.0) - 1.0) < 1e-12);
+    BOOST_TEST(dist::cdf(Family::ChiSquared, chi2, -1.0) == 0.0);
+    const double pois[] = {3.0};
+    BOOST_TEST(dist::quantile(Family::Poisson, pois, 0.5) == 3.0);
+    BOOST_TEST(dist::pdf(Family::Poisson, pois, 2.5) == 0.0);
+    BOOST_TEST(std::abs(dist::cdf(Family::Poisson, pois, 2.5) - dist::cdf(Family::Poisson, pois, 2.0)) == 0.0);
+    BOOST_TEST(std::abs(stats::t_quantile(0.975, 1.0) - std::tan(std::numbers::pi * 0.475)) < 1e-9);
+    BOOST_TEST(std::abs(stats::t_pvalue_two_tailed(0.0, 5.0) - 1.0) < 1e-15);
+    BOOST_TEST(std::isinf(stats::normal_quantile(0.0)));
+    BOOST_TEST(dist::kolmogorov_survival(0.0) == 1.0);
+    BOOST_TEST(std::abs(dist::kolmogorov_survival(1.3581) - 0.05) < 1e-3);  ///< the 5% critical value
+}
+
+BOOST_AUTO_TEST_CASE(distribution_parameters_are_checked) {
+    using dist::Family;
+    BOOST_TEST(dist::check(Family::Normal, std::vector<double>{0.0, -1.0}).has_value());
+    BOOST_TEST(dist::check(Family::Normal, std::vector<double>{0.0}).has_value());
+    BOOST_TEST(dist::check(Family::Binomial, std::vector<double>{2.5, 0.5}).has_value());
+    BOOST_TEST(dist::check(Family::Gamma, std::vector<double>{1.0, std::numeric_limits<double>::infinity()}).has_value());
+    BOOST_TEST(!dist::check(Family::Binomial, std::vector<double>{10.0, 0.5}).has_value());
+    BOOST_TEST(!dist::check(Family::SkewNormal, std::vector<double>{0.0, 1.0, -3.0}).has_value());
+    BOOST_TEST((dist::family_from_name("noncentral-chi-squared") == std::optional(Family::NoncentralChiSquared)));
+    BOOST_TEST(!dist::family_from_name("cauchy").has_value());
+}
+
+BOOST_AUTO_TEST_CASE(distribution_samples_have_the_right_mean) {
+    using dist::Family;
+    auto g = eta::runtime::random::make_philox(42, 0);
+    struct Case { Family family; std::vector<double> params; };
+    const Case cases[] = {
+        {Family::Gamma, {0.3, 2.0}}, {Family::Gamma, {5.0, 1.0}}, {Family::Poisson, {2.5}},
+        {Family::Poisson, {250.0}}, {Family::Binomial, {50.0, 0.2}}, {Family::Binomial, {100000.0, 0.7}},
+        {Family::Beta, {0.5, 0.5}}, {Family::NoncentralChiSquared, {2.0, 5.0}},
+    };
+    constexpr int n = 100000;
+    for (const auto& c : cases) {
+        double sum = 0.0;
+        for (int i = 0; i < n; ++i) {
+            auto x = dist::sample(c.family, c.params, g);
+            BOOST_REQUIRE(x.has_value());
+            sum += *x;
+        }
+        const double se = std::sqrt(dist::variance(c.family, c.params) / n);
+        BOOST_TEST_CONTEXT(dist::family_name(c.family) << " " << c.params[0]) {
+            BOOST_TEST(std::abs(sum / n - dist::mean(c.family, c.params)) < 5.0 * se);
+        }
+    }
+    auto sobol = eta::runtime::random::make_sobol(1, eta::runtime::random::Scramble::None, 0, false);
+    BOOST_REQUIRE(sobol.has_value());
+    const double n01[] = {0.0, 1.0};
+    BOOST_TEST(!dist::sample(Family::Normal, n01, *sobol).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(distribution_fits) {
+    using dist::Family;
+    BOOST_TEST(!dist::fit(Family::StudentT, std::vector<double>{1.0, 2.0}).has_value());
+    BOOST_TEST(!dist::fit(Family::Lognormal, std::vector<double>{1.0, -2.0}).has_value());
+    auto e = dist::fit(Family::Exponential, std::vector<double>{1.0, 2.0, 3.0});
+    BOOST_REQUIRE(e.has_value());
+    BOOST_TEST(std::abs((*e)[0] - 0.5) < 1e-15);
+    /// gamma MLE satisfies log(k) - digamma(k) = log(mean) - mean(log x)
+    const std::vector<double> xs = {0.5, 1.2, 2.0, 3.1, 0.8, 1.7};
+    auto gm = dist::fit(Family::Gamma, xs);
+    BOOST_REQUIRE(gm.has_value());
+    double mean = 0.0, mean_log = 0.0;
+    for (double x : xs) { mean += x / 6.0; mean_log += std::log(x) / 6.0; }
+    BOOST_TEST(std::abs((*gm)[0] * (*gm)[1] - mean) < 1e-12);
+    const double k = (*gm)[0];
+    BOOST_TEST(std::abs(std::log(k) - special::digamma(k) - (std::log(mean) - mean_log)) < 1e-12);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

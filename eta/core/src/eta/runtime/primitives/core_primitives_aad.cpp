@@ -185,6 +185,31 @@ void PrimReg::register_aad() {
             if (!idx) return std::unexpected(idx.error());
             return make_flonum((*tape)->entries[*idx].primal);
         });
+
+    /**
+     * For code that differentiates implicitly, such as the solvers in
+     * std.math: the tape being recorded (or #f), and dropping the entries
+     * after the first `size`, so iterations whose values are kept only as
+     * numbers leave nothing on the tape. A tape-ref made after that point
+     * must not be used again.
+     */
+    env.register_builtin("%tape-active", 0, false, [rt](Args /*args*/) -> std::expected<LispVal, RuntimeError> {
+        auto* vm = rt.vm();
+        if (!vm || vm->active_tape_count() == 0) return False;
+        return vm->active_tape();
+    });
+
+    env.register_builtin("%tape-truncate!", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto tape = expect_tape_arg(rt.heap(), args[0], "%tape-truncate!", "first argument");
+        if (!tape) return std::unexpected(tape.error());
+        const auto n = classify_numeric(args[1], rt.heap());
+        if (!n.is_fixnum() || n.int_val < 0)
+            return std::unexpected(RuntimeError{VMError{RuntimeErrorCode::TypeError,
+                "%tape-truncate!: the size must be a whole number >= 0"}});
+        auto& entries = (*tape)->entries;
+        if (static_cast<std::size_t>(n.int_val) < entries.size()) entries.resize(static_cast<std::size_t>(n.int_val));
+        return True;
+    });
 }
 
 } // namespace eta::runtime

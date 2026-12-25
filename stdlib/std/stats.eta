@@ -74,6 +74,35 @@
     ;; Learner-spec constructors used by causal CATE modules.
     stats:make-ols-regressor
     stats:make-logistic
+    ;; Shape, tests, rolling and exponentially weighted statistics
+    stats:skewness
+    stats:kurtosis
+    stats:jarque-bera
+    stats:ks-test
+    stats:chi-squared-test
+    stats:rolling-mean
+    stats:rolling-variance
+    stats:rolling-stddev
+    stats:rolling-covariance
+    stats:rolling-correlation
+    stats:ewm-mean
+    stats:ewm-variance
+    stats:ewm-stddev
+    stats:ewm-covariance
+    stats:ewm-correlation
+    ;; Distributions
+    stats:dist
+    stats:dist?
+    stats:dist-family
+    stats:dist-params
+    stats:pdf
+    stats:cdf
+    stats:quantile
+    stats:dist-mean
+    stats:dist-variance
+    stats:sample
+    stats:sample-vector!
+    stats:fit
     ;; Fact tables
     stats:aggregate
     stats:with-columns)
@@ -647,6 +676,387 @@
           (list 'min (apply stats:percentile (%stats:with-param args 0.0)))
           (list 'max (apply stats:percentile (%stats:with-param args 1.0)))
           (list 'ci-95 (apply stats:ci (%stats:with-param args 0.95))))))
+
+    ;;  Shape and tests on data
+
+    ;;@doc (stats:skewness data . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The sample skewness, adjusted (Fisher-Pearson G1, as Excel's SKEW and
+    ;; pandas); at least 3 values.
+    ;;@example
+    ;; (stats:skewness returns 'spx)
+    (define stats:skewness %stats-skewness)
+
+    ;;@doc (stats:kurtosis data . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The sample excess kurtosis, adjusted (G2, as Excel's KURT and pandas):
+    ;; 0 for a normal sample on average; at least 4 values.
+    ;;@example
+    ;; (stats:kurtosis returns 'spx)
+    (define stats:kurtosis %stats-kurtosis)
+
+    ;;@doc (stats:jarque-bera data . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The Jarque-Bera test of normality: ((statistic . jb) (p-value . p)),
+    ;; jb = n/6 (S^2 + K^2/4) from the unadjusted skewness S and excess
+    ;; kurtosis K, p from chi-squared with 2 degrees of freedom.
+    ;;@example
+    ;; (cdr (assq 'p-value (stats:jarque-bera returns 'spx)))
+    (define stats:jarque-bera %stats-jarque-bera)
+
+    ;;@doc (stats:ks-test data dist-or-data . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The Kolmogorov-Smirnov test: the sample against a continuous
+    ;; distribution, (stats:ks-test xs d) or (stats:ks-test ft 'ret d), or two
+    ;; samples, (stats:ks-test xs ys) or (stats:ks-test ft 'a 'b). Gives
+    ;; ((statistic . D) (p-value . p)), p from Kolmogorov's limiting
+    ;; distribution with Stephens' correction for the sample size.
+    ;;@example
+    ;; (stats:ks-test returns 'spx (stats:dist 'normal 0.0 0.01))
+    (defun stats:ks-test (data . rest)
+      (let ((d (%stats:find-dist rest)))
+        (if d
+          (apply %stats-ks-test-1
+                 (cons (stats:dist-family d)
+                       (cons (%stats:dist-numbers d "stats:ks-test")
+                             (cons data (%stats:remove-dist rest)))))
+          (apply %stats-ks-test-2 (cons data rest)))))
+
+    (defun %stats:find-dist (xs)
+      (cond ((null? xs) #f) ((stats:dist? (car xs)) (car xs)) (else (%stats:find-dist (cdr xs)))))
+
+    (defun %stats:remove-dist (xs)
+      (cond ((null? xs) '())
+            ((stats:dist? (car xs)) (cdr xs))
+            (else (cons (car xs) (%stats:remove-dist (cdr xs))))))
+
+    ;;@doc (stats:chi-squared-test observed expected . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; Pearson's chi-squared goodness of fit: observed counts against expected
+    ;; counts or probabilities (scaled to the observed total), each a
+    ;; sequence or a column. Gives ((statistic . x) (p-value . p) (df . k-1)).
+    ;;@example
+    ;; (stats:chi-squared-test '(18 22 20 40) '(0.25 0.25 0.25 0.25))
+    (define stats:chi-squared-test %stats-chi-squared-test)
+
+    ;;  Rolling and exponentially weighted statistics
+    ;;
+    ;; One value per row, in a vector, #f until there is one; with
+    ;; stats:with-columns they become columns. 'missing 'skip leaves missing
+    ;; rows out of the statistic (for two series, a row missing in either).
+
+    ;;@doc (stats:rolling-mean data window . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The mean of each window of `window` rows, ending at the row.
+    ;;@example
+    ;; (stats:rolling-mean '(1.0 2.0 3.0 4.0) 2)  ; => #(#f 1.5 2.5 3.5)
+    (define stats:rolling-mean %stats-rolling-mean)
+    ;;@doc (stats:rolling-variance data window . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The sample variance (dividing by n - 1) of each window.
+    ;;@example
+    ;; (stats:rolling-variance prices 'close 20)
+    (define stats:rolling-variance %stats-rolling-variance)
+    ;;@doc (stats:rolling-stddev data window . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The sample standard deviation of each window.
+    ;;@example
+    ;; (stats:rolling-stddev returns 'spx 20)
+    (define stats:rolling-stddev %stats-rolling-stddev)
+    ;;@doc (stats:rolling-covariance xs ys window . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The sample covariance of each window of two series.
+    ;;@example
+    ;; (stats:rolling-covariance returns 'spx 'ndx 60)
+    (define stats:rolling-covariance %stats-rolling-covariance)
+    ;;@doc (stats:rolling-correlation xs ys window . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The Pearson correlation of each window; #f where a series does not vary.
+    ;;@example
+    ;; (stats:rolling-correlation returns 'spx 'ndx 60)
+    (define stats:rolling-correlation %stats-rolling-correlation)
+
+    ;;@doc (stats:ewm-mean data alpha . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The exponentially weighted mean, m = m + alpha (x - m), from the first
+    ;; value; alpha in (0, 1].
+    ;;@example
+    ;; (stats:ewm-mean '(1.0 2.0 3.0) 0.5)  ; => #(1.0 1.5 2.25)
+    (define stats:ewm-mean %stats-ewm-mean)
+    ;;@doc (stats:ewm-variance data alpha . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The exponentially weighted variance in the recursive (RiskMetrics)
+    ;; form, v = (1 - alpha) (v + alpha (x - m)^2) with m the mean before x;
+    ;; from the second value.
+    ;;@example
+    ;; (stats:ewm-variance returns 'spx 0.06)
+    (define stats:ewm-variance %stats-ewm-variance)
+    ;;@doc (stats:ewm-stddev data alpha . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The square root of `stats:ewm-variance`.
+    ;;@example
+    ;; (stats:ewm-stddev returns 'spx 0.06)
+    (define stats:ewm-stddev %stats-ewm-stddev)
+    ;;@doc (stats:ewm-covariance xs ys alpha . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The exponentially weighted covariance, as `stats:ewm-variance`.
+    ;;@example
+    ;; (stats:ewm-covariance returns 'spx 'ndx 0.06)
+    (define stats:ewm-covariance %stats-ewm-covariance)
+    ;;@doc (stats:ewm-correlation xs ys alpha . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The exponentially weighted correlation; #f where a variance is 0.
+    ;;@example
+    ;; (stats:ewm-correlation returns 'spx 'ndx 0.06)
+    (define stats:ewm-correlation %stats-ewm-correlation)
+
+    ;;  Distributions
+    ;;
+    ;; (stats:dist family param ...) makes a distribution; stats:pdf,
+    ;; stats:cdf, stats:quantile, stats:dist-mean, stats:dist-variance,
+    ;; stats:sample and stats:sample-vector! use it. Families and parameters:
+    ;;   normal mu sigma, lognormal mu sigma (of the log), t df,
+    ;;   chi-squared df, f df1 df2, gamma shape scale, beta a b,
+    ;;   exponential rate, poisson mean, binomial n p, noncentral-t df delta,
+    ;;   noncentral-chi-squared df lambda, skew-normal location scale shape,
+    ;;   mvnormal mean covariance (a vector and a matrix).
+    ;; Normal and lognormal are written here over norm-cdf, so on a tape
+    ;; their pdf, cdf, quantile and moments differentiate in x and in the
+    ;; parameters. The others are native (Boost.Math) and take numbers.
+
+    (define-record-type %dist
+      (%make-dist family params)
+      stats:dist?
+      (family stats:dist-family)
+      (params stats:dist-params))
+
+    (defun %stats:primal (x) (if (tape-ref? x) (tape-ref-value x) x))
+
+    ;;@doc (stats:dist family . params)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; A distribution: (stats:dist 'normal 0.0 1.0), (stats:dist 'gamma 2.0 1.5),
+    ;; (stats:dist 'mvnormal mu cov). The parameters are checked here.
+    ;;@example
+    ;; (stats:quantile (stats:dist 't 5) 0.975)  ; => 2.570581835636314
+    (defun stats:dist (family . params)
+      (cond
+        ((eq? family 'mvnormal) (%stats:mvnormal params))
+        ((or (eq? family 'normal) (eq? family 'lognormal))
+          ;; kept as given, so parameters on a tape stay there
+          (begin
+            (%stats-dist-check family (map %stats:primal params))
+            (%make-dist family params)))
+        (else (%make-dist family (%stats-dist-check family params)))))
+
+    (defun %stats:dist-arg (d who)
+      (if (stats:dist? d) d (error (string-append who ": expected a distribution from stats:dist") d)))
+
+    ;; The parameters as numbers, for the native functions.
+    (defun %stats:dist-numbers (d who)
+      (if (eq? (stats:dist-family d) 'mvnormal)
+        (error (string-append who ": not for mvnormal"))
+        (map %stats:primal (stats:dist-params d))))
+
+    (defun %stats:normal-pdf (mu sigma x)
+      (let ((z (/ (- x mu) sigma)))
+        (/ (exp (* -0.5 (* z z))) (* sigma 2.5066282746310002))))
+
+    ;;@doc (stats:pdf d x)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The density at x (for poisson and binomial, the probability of x).
+    ;; For mvnormal, x is a vector.
+    ;;@example
+    ;; (stats:pdf (stats:dist 'normal 0.0 1.0) 0.0)  ; => 0.3989422804014327
+    (defun stats:pdf (d x)
+      (let* ((d (%stats:dist-arg d "stats:pdf")) (family (stats:dist-family d)) (p (stats:dist-params d)))
+        (cond
+          ((eq? family 'normal) (%stats:normal-pdf (car p) (cadr p) x))
+          ((eq? family 'lognormal)
+            (if (<= (%stats:primal x) 0.0) 0.0 (/ (%stats:normal-pdf (car p) (cadr p) (log x)) x)))
+          ((eq? family 'mvnormal) (%stats:mvnormal-pdf (car p) (cadr p) x))
+          (else (%stats-dist-pdf family p x)))))
+
+    ;;@doc (stats:cdf d x)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; P(X <= x).
+    ;;@example
+    ;; (stats:cdf (stats:dist 'normal 0.0 1.0) 1.959963984540054)  ; => 0.975
+    (defun stats:cdf (d x)
+      (let* ((d (%stats:dist-arg d "stats:cdf")) (family (stats:dist-family d)) (p (stats:dist-params d)))
+        (cond
+          ((eq? family 'normal) (norm-cdf (/ (- x (car p)) (cadr p))))
+          ((eq? family 'lognormal)
+            (if (<= (%stats:primal x) 0.0) 0.0 (norm-cdf (/ (- (log x) (car p)) (cadr p)))))
+          (else (%stats-dist-cdf family (%stats:dist-numbers d "stats:cdf") x)))))
+
+    ;;@doc (stats:quantile d p)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The smallest x with P(X <= x) >= p; -inf.0 and +inf.0 at the ends of
+    ;; an unbounded range.
+    ;;@example
+    ;; (stats:quantile (stats:dist 'poisson 3.0) 0.5)  ; => 3
+    (defun stats:quantile (d prob)
+      (let* ((d (%stats:dist-arg d "stats:quantile")) (family (stats:dist-family d)) (p (stats:dist-params d)))
+        (cond
+          ((eq? family 'normal) (+ (car p) (* (cadr p) (%math-norm-inv prob))))
+          ((eq? family 'lognormal) (exp (+ (car p) (* (cadr p) (%math-norm-inv prob)))))
+          (else (%stats-dist-quantile family (%stats:dist-numbers d "stats:quantile") prob)))))
+
+    ;;@doc (stats:dist-mean d)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The mean (NaN where it does not exist); for mvnormal, the mean vector.
+    ;;@example
+    ;; (stats:dist-mean (stats:dist 'gamma 2.0 3.0))  ; => 6.0
+    (defun stats:dist-mean (d)
+      (let* ((d (%stats:dist-arg d "stats:dist-mean")) (family (stats:dist-family d)) (p (stats:dist-params d)))
+        (cond
+          ((eq? family 'normal) (car p))
+          ((eq? family 'lognormal) (exp (+ (car p) (* 0.5 (cadr p) (cadr p)))))
+          ((eq? family 'mvnormal) (car p))
+          (else (%stats-dist-mean family p)))))
+
+    ;;@doc (stats:dist-variance d)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; The variance (NaN where it does not exist); for mvnormal, the
+    ;; covariance matrix.
+    ;;@example
+    ;; (stats:dist-variance (stats:dist 'binomial 10 0.5))  ; => 2.5
+    (defun stats:dist-variance (d)
+      (let* ((d (%stats:dist-arg d "stats:dist-variance")) (family (stats:dist-family d)) (p (stats:dist-params d)))
+        (cond
+          ((eq? family 'normal) (* (cadr p) (cadr p)))
+          ((eq? family 'lognormal)
+            (let ((s2 (* (cadr p) (cadr p))))
+              (* (- (exp s2) 1.0) (exp (+ (* 2.0 (car p)) s2)))))
+          ((eq? family 'mvnormal) (%stats:mvnormal-covariance (cadr p)))
+          (else (%stats-dist-variance family p)))))
+
+    ;;@doc (stats:sample d g)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; One draw from d with the std.random generator g. Normal draws are
+    ;; mu + sigma (random:normal! g), so on a tape they differentiate in the
+    ;; parameters.
+    ;;@example
+    ;; (stats:sample (stats:dist 'gamma 2.0 1.0) (random:new 42))
+    (defun stats:sample (d g)
+      (let* ((d (%stats:dist-arg d "stats:sample")) (family (stats:dist-family d)) (p (stats:dist-params d)))
+        (cond
+          ((eq? family 'normal) (+ (car p) (* (cadr p) (%random-normal! g))))
+          ((eq? family 'lognormal) (exp (+ (car p) (* (cadr p) (%random-normal! g)))))
+          ((eq? family 'mvnormal) (%stats:mvnormal-sample (car p) (cadr p) g))
+          (else (%stats-dist-sample! family p g)))))
+
+    ;;@doc (stats:sample-vector! d g n-or-vector)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; n draws in a new vector, or draws filling the vector given; the same
+    ;; draws as n calls of stats:sample. For mvnormal, a vector of n vectors.
+    ;;@example
+    ;; (stats:sample-vector! (stats:dist 'poisson 4.0) (random:new 7) 1000)
+    (defun stats:sample-vector! (d g target)
+      (let ((d (%stats:dist-arg d "stats:sample-vector!")))
+        (if (eq? (stats:dist-family d) 'mvnormal)
+          (let* ((n (if (vector? target) (vector-length target) target))
+                 (out (if (vector? target) target (make-vector n #f))))
+            (let loop ((i 0))
+              (if (= i n)
+                out
+                (begin
+                  (vector-set! out i (stats:sample d g))
+                  (loop (+ i 1))))))
+          (%stats-dist-sample! (stats:dist-family d) (%stats:dist-numbers d "stats:sample-vector!") g target))))
+
+    ;;@doc (stats:fit family data . options)
+    ;;@category Stats
+    ;;@module std.stats
+    ;; A distribution fitted to data (any data form, with 'missing): maximum
+    ;; likelihood for normal, lognormal, exponential, gamma and poisson,
+    ;; method of moments for beta. The normal sigma divides by n.
+    ;;@example
+    ;; (stats:fit 'lognormal prices 'close)
+    (defun stats:fit (family data . rest)
+      (apply stats:dist (cons family (apply %stats-fit (cons family (cons data rest))))))
+
+    ;;  Multivariate normal: the mean vector and the lower Cholesky factor L
+    ;;  of the covariance (covariance = L L').
+
+    (defun %stats:as-vector (xs) (if (vector? xs) xs (list->vector xs)))
+
+    (defun %stats:mvnormal (params)
+      (if (not (= (length params) 2))
+        (error "stats:dist: mvnormal takes 2 parameters: mean covariance")
+        (let ((mu (%stats:as-vector (car params))) (l (%linalg-cholesky (cadr params))))
+          (cond
+            ((not l) (error "stats:dist: the mvnormal covariance must be symmetric positive definite"))
+            ((not (= (vector-length l) (vector-length mu)))
+              (error "stats:dist: the mvnormal mean and covariance differ in size"))
+            (else (%make-dist 'mvnormal (list mu l)))))))
+
+    ;; mu + L z, z standard normal.
+    (defun %stats:mvnormal-sample (mu l g)
+      (let* ((k (vector-length mu)) (z (%random-normal-vector! g k)) (x (make-vector k 0.0)))
+        (let rows ((i 0))
+          (if (= i k)
+            x
+            (let ((row (vector-ref l i)))
+              (let cols ((j 0) (s (vector-ref mu i)))
+                (if (> j i)
+                  (begin (vector-set! x i s) (rows (+ i 1)))
+                  (cols (+ j 1) (+ s (* (vector-ref row j) (vector-ref z j)))))))))))
+
+    ;; exp(-(y.y)/2) / ((2 pi)^(k/2) prod L_ii), solving L y = x - mu.
+    (defun %stats:mvnormal-pdf (mu l x)
+      (let* ((k (vector-length mu)) (x (%stats:as-vector x)) (y (make-vector k 0.0)))
+        (if (not (= (vector-length x) k))
+          (error "stats:pdf: the point and the mvnormal mean differ in size")
+          (let rows ((i 0) (quad 0.0) (log-det 0.0))
+            (if (= i k)
+              (exp (- (* -0.5 (+ quad (* k 1.8378770664093453))) log-det))
+              (let ((row (vector-ref l i)))
+                (let cols ((j 0) (s (- (vector-ref x i) (vector-ref mu i))))
+                  (if (= j i)
+                    (let ((yi (/ s (vector-ref row i))))
+                      (vector-set! y i yi)
+                      (rows (+ i 1) (+ quad (* yi yi)) (+ log-det (log (vector-ref row i)))))
+                    (cols (+ j 1) (- s (* (vector-ref row j) (vector-ref y j))))))))))))
+
+    ;; L L', as a vector of rows.
+    (defun %stats:mvnormal-covariance (l)
+      (let* ((k (vector-length l)) (out (make-vector k #f)))
+        (let rows ((i 0))
+          (if (= i k)
+            out
+            (let ((row (make-vector k 0.0)))
+              (let cols ((j 0))
+                (if (= j k)
+                  (begin (vector-set! out i row) (rows (+ i 1)))
+                  (let sum ((m 0) (s 0.0))
+                    (if (> m (min i j))
+                      (begin (vector-set! row j s) (cols (+ j 1)))
+                      (sum (+ m 1) (+ s (* (vector-ref (vector-ref l i) m) (vector-ref (vector-ref l j) m)))))))))))))
+
 
     ;;@doc (stats:aggregate table keys specs . options)
     ;;@category Stats

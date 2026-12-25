@@ -32,6 +32,9 @@ The package covers:
 | Matrices | `stats:cov-matrix`, `stats:cor-matrix` |
 | Multivariate OLS | `stats:ols-multi` + accessors |
 | Fact tables | `stats:aggregate`, `stats:with-columns` |
+| Shape and tests | `stats:skewness`, `stats:kurtosis`, `stats:jarque-bera`, `stats:ks-test`, `stats:chi-squared-test` |
+| Rolling and exponentially weighted | `stats:rolling-mean`, `-variance`, `-stddev`, `-covariance`, `-correlation`; `stats:ewm-*` likewise |
+| Distributions | `stats:dist`, `stats:pdf`, `stats:cdf`, `stats:quantile`, `stats:dist-mean`, `stats:dist-variance`, `stats:sample`, `stats:sample-vector!`, `stats:fit` |
 
 > [!NOTE]
 > Eigen is a header-only C++ template library for linear algebra.  It is
@@ -326,6 +329,30 @@ Statistics with one value per row are lists or vectors (`stats:ranks`).
 ```scheme
 (stats:with-columns trades (list (cons 'pnl-rank (stats:ranks trades 'pnl))))
 ```
+
+---
+
+## Distributions
+
+`(stats:dist family param ...)` makes a distribution: normal, lognormal, t,
+chi-squared, F, gamma, beta, exponential, Poisson, binomial, non-central t and
+chi-squared, skew-normal, and a multivariate normal held as its mean and the
+Cholesky factor of its covariance. Evaluation is Boost.Math
+(`runtime/distributions.cpp`), except normal and lognormal, written in Eta
+over `norm-cdf` so that, inside `grad`, prices built on them differentiate in
+the parameters as well as in `x`:
+
+```scheme
+;; d/d sigma of P(X <= 1), X ~ N(0, sigma): -phi(0.5) / 4
+(grad (lambda (sigma) (stats:cdf (stats:dist 'normal 0.0 sigma) 1.0)) '(2.0))
+```
+
+Draws are exact and repeat for a seed (any `std.random` generator but a Sobol
+sequence). `stats:fit` fits by maximum likelihood (normal, lognormal,
+exponential, gamma, Poisson) or the method of moments (beta) from any data
+form. The full tables are in the [stdlib page](../stdlib/stats.md#distributions);
+tests (Jarque–Bera, Kolmogorov–Smirnov, chi-squared) and rolling and
+exponentially weighted statistics are listed there too.
 
 ---
 

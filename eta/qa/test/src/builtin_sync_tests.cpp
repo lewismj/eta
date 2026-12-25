@@ -724,7 +724,7 @@ BOOST_AUTO_TEST_CASE(core_clp_windows_match_seeded_slots) {
 }
 
 BOOST_AUTO_TEST_CASE(core_aad_window_matches_seeded_slots) {
-    constexpr std::array<std::string_view, 13> aad_window = {{
+    constexpr std::array<std::string_view, 15> aad_window = {{
         "tape-new",
         "tape-start!",
         "tape-stop!",
@@ -737,7 +737,9 @@ BOOST_AUTO_TEST_CASE(core_aad_window_matches_seeded_slots) {
         "tape-ref-index",
         "tape-size",
         "tape-ref-value-of",
-        "tape-ref-value"
+        "tape-ref-value",
+        "%tape-active",
+        "%tape-truncate!"
     }};
 
     BuiltinEnvironment seeded_env;
@@ -793,21 +795,45 @@ BOOST_AUTO_TEST_CASE(core_stats_windows_match_seeded_slots) {
         "term-variant-hash"
     }};
 
-    constexpr std::array<std::string_view, 16> stats_window = {{
+    constexpr std::array<std::string_view, 40> stats_window = {{
         "%stats-mean",
         "%stats-variance",
         "%stats-stddev",
         "%stats-sem",
         "%stats-count",
+        "%stats-skewness",
+        "%stats-kurtosis",
         "%stats-percentile",
         "%stats-covariance",
         "%stats-correlation",
         "%stats-t-cdf",
         "%stats-t-quantile",
         "%stats-normal-quantile",
+        "%stats-dist-check",
+        "%stats-dist-pdf",
+        "%stats-dist-cdf",
+        "%stats-dist-quantile",
+        "%stats-dist-mean",
+        "%stats-dist-variance",
+        "%stats-dist-sample!",
+        "%stats-fit",
         "%stats-ci",
         "%stats-t-test-2",
         "%stats-ols",
+        "%stats-jarque-bera",
+        "%stats-ks-test-1",
+        "%stats-ks-test-2",
+        "%stats-chi-squared-test",
+        "%stats-rolling-mean",
+        "%stats-rolling-variance",
+        "%stats-rolling-stddev",
+        "%stats-rolling-covariance",
+        "%stats-rolling-correlation",
+        "%stats-ewm-mean",
+        "%stats-ewm-variance",
+        "%stats-ewm-stddev",
+        "%stats-ewm-covariance",
+        "%stats-ewm-correlation",
         "%stats-aggregate",
         "%stats-with-columns"
     }};

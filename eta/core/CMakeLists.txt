@@ -91,6 +91,7 @@ target_sources(${PROJECT_NAME}
         src/eta/runtime/primitives/core_primitives_arithmetic.cpp
         src/eta/runtime/primitives/core_primitives_math.cpp
         src/eta/runtime/special_functions.cpp
+        src/eta/runtime/distributions.cpp
         src/eta/runtime/primitives/core_primitives_sequences.cpp
         src/eta/runtime/primitives/core_primitives_strings.cpp
         src/eta/runtime/primitives/core_primitives_misc.cpp

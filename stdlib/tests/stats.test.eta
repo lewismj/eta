@@ -2,7 +2,7 @@
 
 ;; eta-lint:disable-file=ETA501
 (module stats.tests
-  (import std.test std.stats std.core std.fact_table std.collections)
+  (import std.test std.stats std.core std.fact_table std.collections std.random std.aad)
   (begin
 
     ;;@doc (xs)
@@ -267,6 +267,183 @@
                 (lambda ()
                   (let ((w (stats:with-columns ft5 (list (cons 'x-rank (stats:ranks ft5 'x))))))
                     (assert-equal '(11.0 10.0 4.0) (fact-table-row w 4))
-                    (assert-equal 5 (fact-table-row-count w))))))))))
+                    (assert-equal 5 (fact-table-row-count w)))))))
+
+          ;; ── shape, tests, rolling ─────────────────────────────────
+          (make-group
+            "shape and tests"
+            (list
+              (make-test
+                "skewness and kurtosis match pandas"
+                (lambda ()
+                  (assert-approx-equal (sqrt 5.0) (stats:skewness '(1.0 1.0 1.0 1.0 5.0)) 1e-12)
+                  (assert-approx-equal 0.0 (stats:skewness '(1.0 2.0 3.0 4.0 5.0)) 1e-12)
+                  (assert-approx-equal -1.2 (stats:kurtosis '(1.0 2.0 3.0 4.0 5.0)) 1e-12)
+                  (assert-equal (stats:kurtosis ft5 'x) (stats:kurtosis xs5))))
+              (make-test
+                "jarque-bera"
+                (lambda ()
+                  ;; S = 1.5, K = 0.25: jb = 5/6 (2.25 + 0.0625/4)
+                  (let ((r (stats:jarque-bera '(1.0 1.0 1.0 1.0 5.0)))
+                        (jb (* (/ 5.0 6.0) 2.265625)))
+                    (assert-approx-equal jb (cdr (assq 'statistic r)) 1e-12)
+                    (assert-approx-equal (exp (* -0.5 jb)) (cdr (assq 'p-value r)) 1e-12))))
+              (make-test
+                "chi-squared goodness of fit, with probabilities or counts"
+                (lambda ()
+                  (let ((r (stats:chi-squared-test '(18 22 20 40) '(0.25 0.25 0.25 0.25))))
+                    (assert-approx-equal 12.32 (cdr (assq 'statistic r)) 1e-12)
+                    (assert-equal 3.0 (cdr (assq 'df r)))
+                    (assert-approx-equal (- 1.0 (stats:cdf (stats:dist 'chi-squared 3) 12.32))
+                                         (cdr (assq 'p-value r)) 1e-12)
+                    (assert-equal r (stats:chi-squared-test '(18 22 20 40) '(25 25 25 25))))))
+              (make-test
+                "kolmogorov-smirnov statistics"
+                (lambda ()
+                  (assert-equal 1.0 (cdr (assq 'statistic (stats:ks-test '(1.0 2.0 3.0) '(4.0 5.0 6.0)))))
+                  (assert-equal 0.5 (cdr (assq 'statistic (stats:ks-test '(0.0) (stats:dist 'normal 0.0 1.0)))))
+                  (let* ((g (random:new 11))
+                         (zs (random:normal-vector! g 2000))
+                         (same (stats:ks-test zs (stats:dist 'normal 0.0 1.0)))
+                         (shifted (stats:ks-test zs (stats:dist 'normal 0.3 1.0))))
+                    (assert-true (> (cdr (assq 'p-value same)) 0.01))
+                    (assert-true (< (cdr (assq 'p-value shifted)) 1e-6)))))
+              (make-test
+                "rolling moments"
+                (lambda ()
+                  (assert-equal '(#f 1.5 2.5 3.5) (vector->list (stats:rolling-mean '(1.0 2.0 3.0 4.0) 2)))
+                  (let ((v (stats:rolling-variance '(1.0 2.0 4.0 7.0) 3)))
+                    (assert-equal #f (vector-ref v 1))
+                    (assert-approx-equal (/ 7.0 3.0) (vector-ref v 2) 1e-12)
+                    (assert-approx-equal (/ 57.0 9.0) (vector-ref v 3) 1e-12))
+                  (assert-equal '(#f 1.0 3.0 4.0)
+                                (vector->list (stats:rolling-mean '(1.0 #f 3.0 5.0) 2 'missing 'skip)))
+                  (assert-approx-equal 1.0 (vector-ref (stats:rolling-correlation '(1.0 2.0 3.0 5.0) '(2.0 4.0 6.0 10.0) 3) 3) 1e-12)
+                  (assert-equal (vector->list (stats:rolling-stddev ft5 'x 3))
+                                (vector->list (stats:rolling-stddev xs5 3)))))
+              (make-test
+                "exponentially weighted moments"
+                (lambda ()
+                  (assert-equal '(1.0 1.5 2.25) (vector->list (stats:ewm-mean '(1.0 2.0 3.0) 0.5)))
+                  (assert-equal '(#f 0.25 0.6875) (vector->list (stats:ewm-variance '(1.0 2.0 3.0) 0.5)))
+                  (assert-equal 'runtime-error (car (catch 'runtime.error (stats:ewm-mean '(1.0 2.0) 1.5))))
+                  (let ((w (stats:with-columns ft5 (list (cons 'x-ewm (stats:ewm-mean ft5 'x 0.5))))))
+                    (assert-equal 1.0 (car (cdr (cdr (fact-table-row w 0))))))))))
+
+          ;; ── distributions ─────────────────────────────────────────
+          (make-group
+            "distributions"
+            (list
+              (make-test
+                "values in closed form"
+                (lambda ()
+                  (let ((n (stats:dist 'normal 0.0 1.0)))
+                    (assert-approx-equal 0.3989422804014327 (stats:pdf n 0.0) 1e-15)
+                    (assert-approx-equal 0.975 (stats:cdf n 1.959963984540054) 1e-12)
+                    (assert-approx-equal 1.959963984540054 (stats:quantile n 0.975) 1e-12))
+                  ;; t with 1 degree of freedom is Cauchy
+                  (assert-approx-equal (tan (* 3.141592653589793 0.475)) (stats:quantile (stats:dist 't 1) 0.975) 1e-9)
+                  (assert-approx-equal (- 1.0 (exp -1.5)) (stats:cdf (stats:dist 'chi-squared 2) 3.0) 1e-14)
+                  (assert-approx-equal (- 1.0 (exp -2.0)) (stats:cdf (stats:dist 'exponential 2.0) 1.0) 1e-14)
+                  (assert-approx-equal (* 4.5 (exp -3.0)) (stats:pdf (stats:dist 'poisson 3.0) 2) 1e-15)
+                  (assert-equal 0.0 (stats:pdf (stats:dist 'poisson 3.0) 2.5))
+                  (assert-equal 3 (stats:quantile (stats:dist 'poisson 3.0) 0.5))
+                  (assert-approx-equal (/ 252.0 1024.0) (stats:pdf (stats:dist 'binomial 10 0.5) 5) 1e-15)
+                  (assert-approx-equal 0.6875 (stats:cdf (stats:dist 'beta 2.0 3.0) 0.5) 1e-14)
+                  (assert-approx-equal 0.5 (stats:cdf (stats:dist 'lognormal 0.0 1.0) 1.0) 1e-15)
+                  (assert-equal 0.0 (stats:cdf (stats:dist 'lognormal 0.0 1.0) -1.0))
+                  (assert-approx-equal (stats:pdf (stats:dist 'normal 1.0 2.0) 0.3)
+                                       (stats:pdf (stats:dist 'skew-normal 1.0 2.0 0.0) 0.3) 1e-14)
+                  (assert-approx-equal (stats:cdf (stats:dist 'chi-squared 3) 2.0)
+                                       (stats:cdf (stats:dist 'noncentral-chi-squared 3 0.0) 2.0) 1e-12)))
+              (make-test
+                "moments"
+                (lambda ()
+                  (assert-equal 6.0 (stats:dist-mean (stats:dist 'gamma 2.0 3.0)))
+                  (assert-approx-equal 18.0 (stats:dist-variance (stats:dist 'gamma 2.0 3.0)) 1e-12)
+                  (assert-approx-equal 2.5 (stats:dist-variance (stats:dist 'binomial 10 0.5)) 1e-12)
+                  (assert-approx-equal 1.25 (stats:dist-mean (stats:dist 'f 4 10)) 1e-12)
+                  (assert-approx-equal (exp 0.5) (stats:dist-mean (stats:dist 'lognormal 0.0 1.0)) 1e-15)
+                  (let ((m (stats:dist-mean (stats:dist 't 1))))
+                    (assert-true (not (= m m))))))
+              (make-test
+                "quantile inverts cdf for every continuous family"
+                (lambda ()
+                  (for-each
+                    (lambda (d)
+                      (for-each (lambda (p) (assert-approx-equal p (stats:cdf d (stats:quantile d p)) 1e-9))
+                                '(0.01 0.3 0.5 0.9 0.999)))
+                    (list (stats:dist 'normal 1.0 2.0) (stats:dist 'lognormal 0.5 0.4) (stats:dist 't 3.5)
+                          (stats:dist 'chi-squared 4) (stats:dist 'f 3 12) (stats:dist 'gamma 0.7 2.0)
+                          (stats:dist 'beta 0.5 2.5) (stats:dist 'exponential 3.0)
+                          (stats:dist 'noncentral-t 6 1.5) (stats:dist 'noncentral-chi-squared 4 2.5)
+                          (stats:dist 'skew-normal 0.0 1.5 3.0)))))
+              (make-test
+                "bad parameters and families are errors"
+                (lambda ()
+                  (for-each
+                    (lambda (thunk) (assert-equal 'runtime-error (car (catch 'runtime.error (thunk)))))
+                    (list (lambda () (stats:dist 'normal 0.0 -1.0))
+                          (lambda () (stats:dist 'binomial 2.5 0.5))
+                          (lambda () (stats:dist 'gamma 1.0))
+                          (lambda () (stats:dist 'cauchy 0.0 1.0))
+                          (lambda () (stats:pdf 'normal 0.0))
+                          (lambda () (stats:dist 'mvnormal '(0.0 0.0) '((1.0 2.0) (2.0 1.0))))))))
+              (make-test
+                "sample means agree with the distributions' means"
+                (lambda ()
+                  (let ((g (random:new 2026)) (n 20000))
+                    (for-each
+                      (lambda (d)
+                        (let ((v (stats:sample-vector! d g n)))
+                          (assert-approx-equal (stats:dist-mean d) (stats:mean v)
+                                               (* 5.0 (sqrt (/ (stats:dist-variance d) n))))))
+                      (list (stats:dist 'normal 1.0 2.0) (stats:dist 'lognormal 0.0 0.5) (stats:dist 't 5)
+                            (stats:dist 'chi-squared 3) (stats:dist 'f 5 20) (stats:dist 'gamma 0.4 2.0)
+                            (stats:dist 'gamma 2.0 1.5) (stats:dist 'beta 2.0 5.0) (stats:dist 'exponential 2.0)
+                            (stats:dist 'poisson 4.0) (stats:dist 'poisson 40.0) (stats:dist 'binomial 1000 0.3)
+                            (stats:dist 'binomial 20 0.9) (stats:dist 'noncentral-t 8 1.0)
+                            (stats:dist 'noncentral-chi-squared 3 2.0) (stats:dist 'skew-normal 0.0 1.0 4.0))))))
+              (make-test
+                "draws are integers for poisson and binomial, and repeat for a seed"
+                (lambda ()
+                  (let ((d (stats:dist 'poisson 30.0)))
+                    (assert-equal (vector->list (stats:sample-vector! d (random:new 9) 5))
+                                  (let ((g (random:new 9))) (map (lambda (i) (stats:sample d g)) '(1 2 3 4 5))))
+                    (assert-true (integer? (stats:sample d (random:new 1)))))
+                  (let ((d (stats:dist 'normal 1.0 2.0)))
+                    (assert-equal (vector->list (stats:sample-vector! d (random:new 9) 3))
+                                  (let ((g (random:new 9))) (map (lambda (i) (stats:sample d g)) '(1 2 3)))))))
+              (make-test
+                "fit recovers the parameters"
+                (lambda ()
+                  (let* ((g (random:new 5))
+                         (normal (stats:fit 'normal (stats:sample-vector! (stats:dist 'normal 1.0 2.0) g 20000)))
+                         (gamma (stats:fit 'gamma (stats:sample-vector! (stats:dist 'gamma 2.0 1.5) g 20000))))
+                    (assert-approx-equal 1.0 (car (stats:dist-params normal)) 0.05)
+                    (assert-approx-equal 2.0 (cadr (stats:dist-params normal)) 0.05)
+                    (assert-approx-equal 2.0 (car (stats:dist-params gamma)) 0.1)
+                    (assert-equal 'gamma (stats:dist-family gamma))
+                    (assert-equal 'runtime-error (car (catch 'runtime.error (stats:fit 't '(1.0 2.0 3.0))))))))
+              (make-test
+                "multivariate normal"
+                (lambda ()
+                  (let* ((cov (vector (vector 2.0 0.6) (vector 0.6 1.0)))
+                         (d (stats:dist 'mvnormal (vector 1.0 -1.0) cov))
+                         (draws (stats:sample-vector! d (random:new 3) 20000))
+                         (firsts (map (lambda (v) (vector-ref v 0)) (vector->list draws)))
+                         (seconds (map (lambda (v) (vector-ref v 1)) (vector->list draws))))
+                    (assert-approx-equal (/ 1.0 (* 2.0 3.141592653589793 (sqrt 1.64)))
+                                         (stats:pdf d (vector 1.0 -1.0)) 1e-14)
+                    (assert-approx-equal 0.6 (vector-ref (vector-ref (stats:dist-variance d) 0) 1) 1e-14)
+                    (assert-approx-equal 1.0 (stats:mean firsts) 0.05)
+                    (assert-approx-equal 0.6 (stats:covariance firsts seconds) 0.05))))
+              (make-test
+                "normal cdf differentiates in its parameters"
+                (lambda ()
+                  ;; d/ds N((x - mu) / s) = -phi(z) z / s, z = 0.5
+                  (let ((g (car (cdr (grad (lambda (s) (stats:cdf (stats:dist 'normal 0.0 s) 1.0)) '(2.0))))))
+                    (assert-approx-equal (* -0.25 0.3520653267642995) (vector-ref g 0) 1e-14)))))))))
+
 
     (print-tap (run suite))))

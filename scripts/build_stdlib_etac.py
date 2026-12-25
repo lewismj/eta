@@ -50,47 +50,28 @@ def compile_source(etac_exe: Path, src_root: Path, source: Path, out_root: Path)
     out_file = (out_root / rel).with_suffix(".etac")
     out_file.parent.mkdir(parents=True, exist_ok=True)
 
-    def run(no_prelude: bool) -> tuple[int, list[str], str, str]:
-        command = [
-            str(etac_exe),
-            "--path",
-            str(src_root),
-            "-O",
-            "--no-debug",
-            str(source),
-            "-o",
-            str(out_file),
-        ]
-        if no_prelude:
-            command.insert(1, "--no-prelude")
-        completed = subprocess.run(command, capture_output=True, text=True)
-        return completed.returncode, command, completed.stdout, completed.stderr
-
-    first_rc, first_cmd, first_out, first_err = run(no_prelude=True)
-    if first_rc == 0:
-        return
-
-    second_rc, second_cmd, second_out, second_err = run(no_prelude=False)
-    if second_rc == 0:
+    command = [
+        str(etac_exe),
+        "--path",
+        str(src_root),
+        "-O",
+        "--no-debug",
+        str(source),
+        "-o",
+        str(out_file),
+    ]
+    completed = subprocess.run(command, capture_output=True, text=True)
+    if completed.returncode == 0:
         return
 
     message = [
         f"error: etac failed for {source}",
-        f"command 1: {' '.join(first_cmd)}",
-        f"command 2: {' '.join(second_cmd)}",
+        f"command: {' '.join(command)}",
     ]
-    if first_out:
-        message.append("stdout (attempt 1):")
-        message.append(first_out.rstrip())
-    if first_err:
-        message.append("stderr (attempt 1):")
-        message.append(first_err.rstrip())
-    if second_out:
-        message.append("stdout (attempt 2):")
-        message.append(second_out.rstrip())
-    if second_err:
-        message.append("stderr (attempt 2):")
-        message.append(second_err.rstrip())
+    if completed.stdout:
+        message.append(completed.stdout.rstrip())
+    if completed.stderr:
+        message.append(completed.stderr.rstrip())
     raise RuntimeError("\n".join(message))
 
 

@@ -219,6 +219,85 @@
                 (lambda ()
                   (let ((p (catch 'runtime.error (grad (lambda (x) (norm-inv x)) '(0.3)))))
                     (tape-stop!)
-                    (assert-equal 'runtime-error (car p))))))))))
+                    (assert-equal 'runtime-error (car p)))))))
+
+          ;; ── Solvers ───────────────────────────────────────────────
+          (make-group
+            "solvers"
+            (list
+              (make-test
+                "find-root by Brent's method and by Newton's"
+                (lambda ()
+                  (let ((f (lambda (x) (- (* x x) 2.0))))
+                    (assert-approx-equal (sqrt 2.0) (find-root f 0.0 2.0) 1e-12)
+                    (assert-approx-equal (sqrt 2.0)
+                                         (find-root f 0.0 2.0 (list (cons 'derivative (lambda (x) (* 2.0 x)))))
+                                         1e-12)
+                    (assert-approx-equal 1.0 (find-root (lambda (x) (- (exp x) e)) -5.0 5.0) 1e-12)
+                    (assert-equal 0.0 (find-root (lambda (x) x) 0.0 1.0)))))
+              (make-test
+                "find-root says when the bracket holds no sign change"
+                (lambda ()
+                  (assert-equal 'runtime-error
+                                (car (catch 'runtime.error (find-root (lambda (x) (+ 1.0 (* x x))) -1.0 1.0))))))
+              (make-test
+                "minimize-1d"
+                (lambda ()
+                  (assert-approx-equal 1.5 (minimize-1d (lambda (x) (square (- x 1.5))) 0.0 4.0) 1e-7)
+                  (assert-approx-equal (/ pi 2.0) (minimize-1d (lambda (x) (- 0.0 (sin x))) 0.0 3.0) 1e-7)))
+              (make-test
+                "integrate: finite, infinite and reversed bounds"
+                (lambda ()
+                  (assert-approx-equal (/ 1.0 3.0) (integrate (lambda (x) (* x x)) 0.0 1.0) 1e-13)
+                  (assert-approx-equal (/ -1.0 3.0) (integrate (lambda (x) (* x x)) 1.0 0.0) 1e-13)
+                  (assert-approx-equal 2.0 (integrate sin 0.0 pi) 1e-12)
+                  (assert-approx-equal (* 0.5 (sqrt pi))
+                                       (integrate (lambda (x) (exp (- 0.0 (* x x)))) 0.0 +inf.0) 1e-9)
+                  (assert-approx-equal (sqrt pi)
+                                       (integrate (lambda (x) (exp (- 0.0 (* x x)))) -inf.0 +inf.0) 1e-9)
+                  (assert-approx-equal 1.0 (integrate (lambda (x) (exp x)) -inf.0 0.0) 1e-9)))
+              (make-test
+                "integrate: tanh-sinh at an end-point singularity"
+                (lambda ()
+                  (assert-approx-equal 2.0 (integrate (lambda (x) (/ 1.0 (sqrt x))) 0.0 1.0
+                                                      '((method . tanh-sinh)))
+                                       1e-9)
+                  (assert-approx-equal -2.0 (integrate (lambda (x) (log (* x x))) 0.0 1.0
+                                                       '((method . tanh-sinh) (tolerance . 1e-12)))
+                                       1e-9)))
+              (make-test
+                "implied volatility: d sigma / d price is 1 / vega"
+                (lambda ()
+                  (let* ((s 100.0) (k 105.0) (r 0.01) (t 0.75)
+                         (bs (lambda (sigma)
+                               (let* ((sd (* sigma (sqrt t)))
+                                      (d1 (/ (+ (log (/ s k)) (* (+ r (* 0.5 sigma sigma)) t)) sd)))
+                                 (- (* s (norm-cdf d1)) (* k (exp (* -1.0 r t)) (norm-cdf (- d1 sd)))))))
+                         (sigma 0.23)
+                         (price (bs sigma))
+                         (out (grad (lambda (p) (find-root (lambda (v) (- (bs v) p)) 0.01 2.0)) (list price)))
+                         (d1 (/ (+ (log (/ s k)) (* (+ r (* 0.5 sigma sigma)) t)) (* sigma (sqrt t))))
+                         (vega (* s (norm-pdf d1) (sqrt t))))
+                    (assert-approx-equal sigma (car out) 1e-10)
+                    (assert-approx-equal (/ 1.0 vega) (vector-ref (car (cdr out)) 0) 1e-9))))
+              (make-test
+                "the iterations leave nothing on the tape"
+                (lambda ()
+                  (let ((tape (tape-new)))
+                    (let ((theta (tape-var tape 2.0)))
+                      (tape-start! tape)
+                      (find-root (lambda (x) (- (* x x) theta)) 0.0 3.0)
+                      (let ((size (tape-size tape)))
+                        (tape-stop!)
+                        ;; one evaluation of f (two entries) and the result (two)
+                        (assert-true (< size 10)))))))
+              (make-test
+                "minimize-1d and integrate differentiate in their parameters"
+                (lambda ()
+                  (let ((g (car (cdr (grad (lambda (theta) (minimize-1d (lambda (x) (square (- x theta))) -5.0 5.0))
+                                           '(1.25))))))
+                    (assert-approx-equal 1.0 (vector-ref g 0) 1e-6))
+                  (let ((g (car (cdr (grad (lambda (theta) (integrate (lambda (x) (* theta x x)) 0.0 1.0)) '(2.0))))))
+                    (assert-approx-equal (/ 1.0 3.0) (vector-ref g 0) 1e-12)))))))))
 
     (print-tap (run suite))))

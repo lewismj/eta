@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -12,12 +13,16 @@
 #include <vector>
 
 #include "eta/runtime/core_primitives_internal.h"
+#include "eta/runtime/distributions.h"
+#include "eta/runtime/random_engines.h"
 #include "eta/runtime/primitives/core_primitives_stats_helpers.h"
 #include "eta/runtime/factory.h"
 #include "eta/runtime/numeric_value.h"
 #include "eta/runtime/overflow.h"
 #include "eta/runtime/stats_extract.h"
 #include "eta/runtime/stats_math.h"
+#include "eta/runtime/string_view.h"
+#include "eta/runtime/types/tape_ref.h"
 #include "eta/runtime/types/logic_var.h"
 #include "eta/runtime/types/regex.h"
 
@@ -80,6 +85,184 @@ std::optional<double> group_statistic(const std::string& op, std::vector<double>
     if (op == "stddev") return stats::stddev(v);
     if (op == "sem") return stats::sem(v);
     return std::nullopt;
+}
+
+std::expected<LispVal, RuntimeError> flonums(Heap& heap, const std::vector<double>& xs) {
+    auto roots = heap.make_external_root_frame();
+    LispVal result = Nil;
+    for (auto it = xs.rbegin(); it != xs.rend(); ++it) {
+        auto cell = make_cons(heap, *make_flonum(*it), result);
+        if (!cell) return std::unexpected(cell.error());
+        result = *cell;
+        roots.push(result);
+    }
+    return result;
+}
+
+/// A test result: ((statistic . s) (p-value . p) ...).
+std::expected<LispVal, RuntimeError> test_result(const PrimitiveRuntime& rt, std::vector<std::string> names,
+                                                 const std::vector<double>& values) {
+    std::vector<LispVal> boxed;
+    for (double v : values) boxed.push_back(*make_flonum(v));
+    return stats::keyed_list(rt.heap(), rt.intern_table(), names, boxed);
+}
+
+/// Central moments m2, m3, m4 of xs, dividing by n.
+std::array<double, 3> central_moments(const Eigen::VectorXd& xs) {
+    const double m = xs.mean();
+    std::array<double, 3> out{};
+    for (double x : xs) {
+        const double d = x - m;
+        out[0] += d * d;
+        out[1] += d * d * d;
+        out[2] += d * d * d * d;
+    }
+    for (double& o : out) o /= static_cast<double>(xs.size());
+    return out;
+}
+
+/// A family and its parameters, checked.
+struct Dist {
+    dist::Family family;
+    std::vector<double> params;
+};
+
+std::expected<Dist, RuntimeError> dist_args(const PrimitiveRuntime& rt, LispVal family, LispVal params,
+                                            const std::string& who) {
+    auto name = get_symbol_name(family, rt.intern_table());
+    auto f = name ? dist::family_from_name(*name) : std::nullopt;
+    if (!f) return std::unexpected(stats::data_error(who + ": the families are " + dist::family_names()));
+    auto items = stats::list_elements(rt.heap(), params);
+    if (!items) return std::unexpected(stats::data_error(who + ": the parameters must be a list"));
+    Dist d{*f, {}};
+    for (LispVal v : *items) {
+        if (types::tape_ref::is_tape_ref(v)) {
+            return std::unexpected(stats::data_error(who + ": a " + std::string(dist::family_name(*f))
+                + " parameter cannot be a value being differentiated"));
+        }
+        auto n = classify_numeric(v, rt.heap());
+        if (!n.is_valid()) return std::unexpected(stats::data_error(who + ": the parameters must be numbers"));
+        d.params.push_back(n.as_double());
+    }
+    if (auto why = dist::check(*f, d.params)) return std::unexpected(stats::data_error(who + ": " + *why));
+    return d;
+}
+
+/// A whole number from a discrete family as a fixnum, else a flonum.
+std::expected<LispVal, RuntimeError> dist_value(Heap& heap, dist::Family f, double x) {
+    if (dist::is_discrete(f) && std::isfinite(x)) return make_fixnum(heap, static_cast<int64_t>(x));
+    return make_flonum(x);
+}
+
+random::Bytes* generator_bytes(LispVal v, Heap& heap) {
+    if (!ops::is_boxed(v) || ops::tag(v) != Tag::HeapObject) return nullptr;
+    auto* bv = heap.try_get_as<ObjectKind::ByteVector, types::ByteVector>(ops::payload(v));
+    return bv && random::kind_of(bv->data) ? &bv->data : nullptr;
+}
+
+/// Running moments of (x, y) pairs that values can leave as well as join
+/// (Welford's update and its inverse); one series passes x for y.
+struct Window {
+    double n = 0, mx = 0, my = 0, sxx = 0, syy = 0, sxy = 0;
+    void add(double x, double y) {
+        const double mx0 = mx, my0 = my;
+        n += 1;
+        mx += (x - mx0) / n;
+        my += (y - my0) / n;
+        sxx += (x - mx0) * (x - mx);
+        syy += (y - my0) * (y - my);
+        sxy += (x - mx0) * (y - my);
+    }
+    void remove(double x, double y) {
+        if (n <= 1) { *this = {}; return; }
+        const double mx0 = mx, my0 = my;
+        n -= 1;
+        mx = mx0 - (x - mx0) / n;
+        my = my0 - (y - my0) / n;
+        sxx = std::max(0.0, sxx - (x - mx) * (x - mx0));
+        syy = std::max(0.0, syy - (y - my) * (y - my0));
+        sxy -= (x - mx) * (y - my0);
+    }
+};
+
+enum class Moment { Mean, Variance, Stddev, Covariance, Correlation };
+
+/// A moment from sums of squares over n values (rolling: n - 1 in the
+/// denominator; exponentially weighted: the sums are already the moments).
+std::optional<double> moment(Moment m, double n, double mean, double sxx, double syy, double sxy, double denom) {
+    switch (m) {
+        case Moment::Mean: return n >= 1 ? std::optional(mean) : std::nullopt;
+        case Moment::Variance: return n >= 2 ? std::optional(sxx / denom) : std::nullopt;
+        case Moment::Stddev: return n >= 2 ? std::optional(std::sqrt(sxx / denom)) : std::nullopt;
+        case Moment::Covariance: return n >= 2 ? std::optional(sxy / denom) : std::nullopt;
+        case Moment::Correlation:
+            if (n < 2 || sxx <= 0.0 || syy <= 0.0) return std::nullopt;
+            return std::clamp(sxy / std::sqrt(sxx * syy), -1.0, 1.0);
+    }
+    return std::nullopt;
+}
+
+/**
+ * A rolling or exponentially weighted moment, one value per row: a vector
+ * of numbers, #f where there is no value yet. `param` is the window (rows)
+ * or the weight alpha. A missing value is an error, or with 'skip the row is
+ * left out of the moments (for two series, a row missing in either).
+ */
+std::expected<LispVal, RuntimeError> running(const PrimitiveRuntime& rt, std::span<const LispVal> args,
+                                             Moment m, bool two, bool weighted, const std::string& who) {
+    auto& heap = rt.heap();
+    const auto slots = two ? std::span<const stats::Slot>(two_slots) : std::span<const stats::Slot>(one_slot);
+    auto in = stats::read_inputs(heap, rt.intern_table(), args, slots, 1, who);
+    if (!in) return std::unexpected(in.error());
+    const auto& xs = in->one(0);
+    const auto& ys = two ? in->one(1) : in->one(0);
+    const std::size_t rows = xs.values.size();
+    if (ys.values.size() != rows) return std::unexpected(stats::data_error(who + ": the series have different lengths"));
+    for (const auto* s : {&xs, &ys}) {
+        if (in->missing != stats::Missing::Error) break;
+        for (std::size_t r = 0; r < rows; ++r)
+            if (!s->present[r]) return std::unexpected(stats::missing_error(who, *s, r));
+    }
+    auto p = number_param(in->params[0], heap, who, weighted ? "alpha" : "the window");
+    if (!p) return std::unexpected(p.error());
+    if (weighted && !(*p > 0.0 && *p <= 1.0)) return std::unexpected(stats::data_error(who + ": alpha must be in (0, 1]"));
+    if (!weighted && !(*p >= 1.0 && *p == std::floor(*p)))
+        return std::unexpected(stats::data_error(who + ": the window must be a whole number of rows >= 1"));
+
+    std::vector<LispVal> out(rows, False);
+    const auto used = [&](std::size_t r) { return xs.present[r] && ys.present[r]; };
+    if (weighted) {
+        const double a = *p;
+        double n = 0, mx = 0, my = 0, vx = 0, vy = 0, cxy = 0;
+        for (std::size_t r = 0; r < rows; ++r) {
+            if (used(r)) {
+                const double x = xs.values[r], y = ys.values[r];
+                if (n == 0) {
+                    mx = x;
+                    my = y;
+                } else {
+                    const double dx = x - mx, dy = y - my;
+                    vx = (1 - a) * (vx + a * dx * dx);
+                    vy = (1 - a) * (vy + a * dy * dy);
+                    cxy = (1 - a) * (cxy + a * dx * dy);
+                    mx += a * dx;
+                    my += a * dy;
+                }
+                n += 1;
+            }
+            if (auto v = moment(m, n, mx, vx, vy, cxy, 1.0)) out[r] = *make_flonum(*v);
+        }
+    } else {
+        const auto w = static_cast<std::size_t>(*p);
+        Window win;
+        for (std::size_t r = 0; r < rows; ++r) {
+            if (used(r)) win.add(xs.values[r], ys.values[r]);
+            if (r >= w && used(r - w)) win.remove(xs.values[r - w], ys.values[r - w]);
+            if (r + 1 < w) continue;
+            if (auto v = moment(m, win.n, win.mx, win.sxx, win.syy, win.sxy, win.n - 1)) out[r] = *make_flonum(*v);
+        }
+    }
+    return make_vector(heap, std::move(out));
 }
 
 } // namespace
@@ -746,6 +929,29 @@ void PrimReg::register_stats() {
         return make_fixnum(rt.heap(), static_cast<int64_t>(xs->first.size()));
     });
 
+    /// (%stats-skewness data . options): the adjusted Fisher-Pearson skewness G1.
+    env.register_builtin("%stats-skewness", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto xs = one_series(rt, args, 0, "stats:skewness");
+        if (!xs) return std::unexpected(xs.error());
+        const auto n = static_cast<double>(xs->first.size());
+        if (n < 3) return std::unexpected(stats::data_error("stats:skewness: need at least 3 values"));
+        const auto m = central_moments(xs->first);
+        if (m[0] <= 0.0) return std::unexpected(stats::data_error("stats:skewness: the values do not vary"));
+        return make_flonum(std::sqrt(n * (n - 1)) / (n - 2) * m[1] / std::pow(m[0], 1.5));
+    });
+
+    /// (%stats-kurtosis data . options): the adjusted excess kurtosis G2 (0 for a normal).
+    env.register_builtin("%stats-kurtosis", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto xs = one_series(rt, args, 0, "stats:kurtosis");
+        if (!xs) return std::unexpected(xs.error());
+        const auto n = static_cast<double>(xs->first.size());
+        if (n < 4) return std::unexpected(stats::data_error("stats:kurtosis: need at least 4 values"));
+        const auto m = central_moments(xs->first);
+        if (m[0] <= 0.0) return std::unexpected(stats::data_error("stats:kurtosis: the values do not vary"));
+        const double g2 = m[2] / (m[0] * m[0]) - 3.0;
+        return make_flonum((n - 1) / ((n - 2) * (n - 3)) * ((n + 1) * g2 + 6.0));
+    });
+
     env.register_builtin("%stats-percentile", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         auto xs = one_series(rt, args, 1, "stats:percentile");
         if (!xs) return std::unexpected(xs.error());
@@ -797,6 +1003,98 @@ void PrimReg::register_stats() {
         return make_flonum(stats::normal_quantile(pv.as_double()));
     });
 
+    /**
+     * Distributions (distributions.h). A distribution is a family symbol and
+     * a list of parameters; std.stats keeps them in a record made by
+     * stats:dist, which calls %stats-dist-check once.
+     */
+
+    /// (%stats-dist-check family params): the parameters as numbers, checked.
+    env.register_builtin("%stats-dist-check", 2, false, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto d = dist_args(rt, args[0], args[1], "stats:dist");
+        if (!d) return std::unexpected(d.error());
+        return flonums(rt.heap(), d->params);
+    });
+
+    /// (%stats-dist-<fn> family params x) for pdf, cdf and quantile.
+    auto def_dist_at = [&env, rt](const char* name, const char* who, bool integer_result,
+                                  double (*fn)(dist::Family, std::span<const double>, double)) {
+        env.register_builtin(name, 3, false, [rt, who, integer_result, fn](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto d = dist_args(rt, args[0], args[1], who);
+            if (!d) return std::unexpected(d.error());
+            auto x = number_param(args[2], rt.heap(), who, "the argument");
+            if (!x) return std::unexpected(x.error());
+            const double y = fn(d->family, d->params, *x);
+            return integer_result ? dist_value(rt.heap(), d->family, y) : make_flonum(y);
+        });
+    };
+    def_dist_at("%stats-dist-pdf", "stats:pdf", false, dist::pdf);
+    def_dist_at("%stats-dist-cdf", "stats:cdf", false, dist::cdf);
+    def_dist_at("%stats-dist-quantile", "stats:quantile", true, dist::quantile);
+
+    /// (%stats-dist-mean family params) and (%stats-dist-variance family params).
+    auto def_dist_moment = [&env, rt](const char* name, const char* who,
+                                      double (*fn)(dist::Family, std::span<const double>)) {
+        env.register_builtin(name, 2, false, [rt, who, fn](Args args) -> std::expected<LispVal, RuntimeError> {
+            auto d = dist_args(rt, args[0], args[1], who);
+            if (!d) return std::unexpected(d.error());
+            return make_flonum(fn(d->family, d->params));
+        });
+    };
+    def_dist_moment("%stats-dist-mean", "stats:dist-mean", dist::mean);
+    def_dist_moment("%stats-dist-variance", "stats:dist-variance", dist::variance);
+
+    /// (%stats-dist-sample! family params g [n-or-vector]): one draw, or a vector of them.
+    env.register_builtin("%stats-dist-sample!", 3, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto& heap = rt.heap();
+        const bool many = args.size() == 4;
+        const std::string who = many ? "stats:sample-vector!" : "stats:sample";
+        if (args.size() > 4) return std::unexpected(stats::data_error(who + ": too many arguments"));
+        auto d = dist_args(rt, args[0], args[1], who);
+        if (!d) return std::unexpected(d.error());
+        if (!generator_bytes(args[2], heap)) return std::unexpected(stats::data_error(who + ": not a random generator"));
+        if (!many) {
+            auto x = dist::sample(d->family, d->params, *generator_bytes(args[2], heap));
+            if (!x) return std::unexpected(stats::data_error(who + ": " + x.error()));
+            return dist_value(heap, d->family, *x);
+        }
+        LispVal target = args[3];
+        const bool in_place = ops::is_boxed(target) && ops::tag(target) == Tag::HeapObject
+            && heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(target));
+        if (!in_place) {
+            auto n = classify_numeric(target, heap);
+            if (!n.is_fixnum() || n.int_val < 0)
+                return std::unexpected(stats::data_error(who + ": the target must be a vector or a length"));
+            auto v = make_vector(heap, std::vector<LispVal>(static_cast<std::size_t>(n.int_val), *make_flonum(0.0)));
+            if (!v) return std::unexpected(v.error());
+            target = *v;
+        }
+        /// Taken after the allocation above.
+        auto& g = *generator_bytes(args[2], heap);
+        auto& elements = heap.try_get_as<ObjectKind::Vector, types::Vector>(ops::payload(target))->elements;
+        for (auto& e : elements) {
+            auto x = dist::sample(d->family, d->params, g);
+            if (!x) return std::unexpected(stats::data_error(who + ": " + x.error()));
+            auto boxed = dist_value(heap, d->family, *x);  ///< a fixnum or flonum: never allocates
+            if (!boxed) return std::unexpected(boxed.error());
+            e = *boxed;
+        }
+        return target;
+    });
+
+    /// (%stats-fit family data . options): parameters fitted to the data.
+    env.register_builtin("%stats-fit", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        const std::string who = "stats:fit";
+        auto name = get_symbol_name(args[0], rt.intern_table());
+        auto f = name ? dist::family_from_name(*name) : std::nullopt;
+        if (!f) return std::unexpected(stats::data_error(who + ": the families it fits are " + dist::fit_family_names()));
+        auto xs = one_series(rt, args.subspan(1), 0, who);
+        if (!xs) return std::unexpected(xs.error());
+        auto params = dist::fit(*f, std::span<const double>(xs->first.data(), static_cast<std::size_t>(xs->first.size())));
+        if (!params) return std::unexpected(stats::data_error(who + ": " + params.error()));
+        return flonums(rt.heap(), *params);
+    });
+
     env.register_builtin("%stats-ci", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
         auto& heap = rt.heap();
         auto xs = one_series(rt, args, 1, "stats:ci");
@@ -831,6 +1129,117 @@ void PrimReg::register_stats() {
         return flonum_list(rt.heap(), {r->slope, r->intercept, r->r_squared, r->se_slope, r->se_intercept,
                                        r->t_slope, r->t_intercept, r->p_slope, r->p_intercept});
     });
+
+    /**
+     * Tests on data. Each returns ((statistic . s) (p-value . p) ...).
+     */
+
+    /// (%stats-jarque-bera data . options): normality from skewness and kurtosis; p from chi-squared(2).
+    env.register_builtin("%stats-jarque-bera", 1, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        auto xs = one_series(rt, args, 0, "stats:jarque-bera");
+        if (!xs) return std::unexpected(xs.error());
+        const auto n = static_cast<double>(xs->first.size());
+        if (n < 3) return std::unexpected(stats::data_error("stats:jarque-bera: need at least 3 values"));
+        const auto m = central_moments(xs->first);
+        if (m[0] <= 0.0) return std::unexpected(stats::data_error("stats:jarque-bera: the values do not vary"));
+        const double skew = m[1] / std::pow(m[0], 1.5);
+        const double excess = m[2] / (m[0] * m[0]) - 3.0;
+        const double jb = n / 6.0 * (skew * skew + excess * excess / 4.0);
+        return test_result(rt, {"statistic", "p-value"}, {jb, std::exp(-0.5 * jb)});
+    });
+
+    /// (%stats-ks-test-1 family params data . options): Kolmogorov-Smirnov against a continuous distribution.
+    env.register_builtin("%stats-ks-test-1", 3, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        const std::string who = "stats:ks-test";
+        auto d = dist_args(rt, args[0], args[1], who);
+        if (!d) return std::unexpected(d.error());
+        if (dist::is_discrete(d->family))
+            return std::unexpected(stats::data_error(who + ": needs a continuous distribution"));
+        auto xs = one_series(rt, args.subspan(2), 0, who);
+        if (!xs) return std::unexpected(xs.error());
+        std::vector<double> v(xs->first.data(), xs->first.data() + xs->first.size());
+        if (v.empty()) return std::unexpected(stats::data_error(who + ": need at least 1 value"));
+        std::sort(v.begin(), v.end());
+        const auto n = static_cast<double>(v.size());
+        double stat = 0.0;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const double F = dist::cdf(d->family, d->params, v[i]);
+            stat = std::max({stat, (static_cast<double>(i) + 1) / n - F, F - static_cast<double>(i) / n});
+        }
+        const double rn = std::sqrt(n);
+        return test_result(rt, {"statistic", "p-value"},
+                           {stat, dist::kolmogorov_survival((rn + 0.12 + 0.11 / rn) * stat)});
+    });
+
+    /// (%stats-ks-test-2 x y . options): Kolmogorov-Smirnov, two independent samples.
+    env.register_builtin("%stats-ks-test-2", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        const std::string who = "stats:ks-test";
+        auto in = stats::read_inputs(rt.heap(), rt.intern_table(), args, two_slots, 0, who);
+        if (!in) return std::unexpected(in.error());
+        std::vector<double> s[2];
+        for (int k = 0; k < 2; ++k) {
+            auto c = stats::clean(in->one(k), in->missing, who);
+            if (!c) return std::unexpected(c.error());
+            s[k].assign(c->data(), c->data() + c->size());
+            if (s[k].empty()) return std::unexpected(stats::data_error(who + ": each sample needs at least 1 value"));
+            std::sort(s[k].begin(), s[k].end());
+        }
+        const double n1 = static_cast<double>(s[0].size()), n2 = static_cast<double>(s[1].size());
+        std::size_t i = 0, j = 0;
+        double stat = 0.0;
+        while (i < s[0].size() && j < s[1].size()) {
+            const double x = std::min(s[0][i], s[1][j]);
+            while (i < s[0].size() && s[0][i] == x) ++i;
+            while (j < s[1].size() && s[1][j] == x) ++j;
+            stat = std::max(stat, std::fabs(static_cast<double>(i) / n1 - static_cast<double>(j) / n2));
+        }
+        const double rn = std::sqrt(n1 * n2 / (n1 + n2));
+        return test_result(rt, {"statistic", "p-value"},
+                           {stat, dist::kolmogorov_survival((rn + 0.12 + 0.11 / rn) * stat)});
+    });
+
+    /// (%stats-chi-squared-test observed expected . options): goodness of fit;
+    /// expected counts (or probabilities) are scaled to the observed total.
+    env.register_builtin("%stats-chi-squared-test", 2, true, [rt](Args args) -> std::expected<LispVal, RuntimeError> {
+        const std::string who = "stats:chi-squared-test";
+        auto oe = aligned_pair(rt, args, who, /*allow_pairwise=*/false);
+        if (!oe) return std::unexpected(oe.error());
+        const auto& o = (*oe)[0];
+        const auto& e = (*oe)[1];
+        if (o.size() < 2) return std::unexpected(stats::data_error(who + ": need at least 2 categories"));
+        if ((o.array() < 0.0).any()) return std::unexpected(stats::data_error(who + ": the observed counts must be >= 0"));
+        if ((e.array() <= 0.0).any()) return std::unexpected(stats::data_error(who + ": the expected values must be > 0"));
+        const Eigen::VectorXd expected = e * (o.sum() / e.sum());
+        const double stat = ((o - expected).array().square() / expected.array()).sum();
+        const double df = static_cast<double>(o.size() - 1);
+        const double params[] = {df};
+        return test_result(rt, {"statistic", "p-value", "df"},
+                           {stat, dist::survival(dist::Family::ChiSquared, params, stat), df});
+    });
+
+    /**
+     * Rolling and exponentially weighted moments, one value per row (#f
+     * until there is one): (%stats-rolling-<m> data window . options) and
+     * (%stats-ewm-<m> data alpha . options); covariance and correlation take
+     * two series. Rolling moments divide by n - 1 over the window; the
+     * exponentially weighted ones are the recursive (RiskMetrics) form:
+     * m += alpha (x - m), v = (1 - alpha) (v + alpha (x - m_previous)^2).
+     */
+    auto def_running = [&env, rt](const char* name, const char* who, Moment m, bool two, bool weighted) {
+        env.register_builtin(name, two ? 3 : 2, true, [rt, who, m, two, weighted](Args args) -> std::expected<LispVal, RuntimeError> {
+            return running(rt, args, m, two, weighted, who);
+        });
+    };
+    def_running("%stats-rolling-mean", "stats:rolling-mean", Moment::Mean, false, false);
+    def_running("%stats-rolling-variance", "stats:rolling-variance", Moment::Variance, false, false);
+    def_running("%stats-rolling-stddev", "stats:rolling-stddev", Moment::Stddev, false, false);
+    def_running("%stats-rolling-covariance", "stats:rolling-covariance", Moment::Covariance, true, false);
+    def_running("%stats-rolling-correlation", "stats:rolling-correlation", Moment::Correlation, true, false);
+    def_running("%stats-ewm-mean", "stats:ewm-mean", Moment::Mean, false, true);
+    def_running("%stats-ewm-variance", "stats:ewm-variance", Moment::Variance, false, true);
+    def_running("%stats-ewm-stddev", "stats:ewm-stddev", Moment::Stddev, false, true);
+    def_running("%stats-ewm-covariance", "stats:ewm-covariance", Moment::Covariance, true, true);
+    def_running("%stats-ewm-correlation", "stats:ewm-correlation", Moment::Correlation, true, true);
 
     /**
      * (%stats-aggregate table keys specs . options)

@@ -350,6 +350,8 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("tape-size",       1, false);
     r("tape-ref-value-of", 2, false);
     r("tape-ref-value",  1, false);
+    r("%tape-active",    0, false);
+    r("%tape-truncate!", 2, false);
 
     /// Fact-table builtins (must match core_primitives.h registration order)
     r("%fact-table?",            1, false);
@@ -380,15 +382,39 @@ inline void register_builtin_specs_seed(BuiltinEnvironment& env) {
     r("%stats-stddev",           1, true);
     r("%stats-sem",              1, true);
     r("%stats-count",            1, true);
+    r("%stats-skewness",         1, true);
+    r("%stats-kurtosis",         1, true);
     r("%stats-percentile",       2, true);
     r("%stats-covariance",       2, true);
     r("%stats-correlation",      2, true);
     r("%stats-t-cdf",            2, false);
     r("%stats-t-quantile",       2, false);
     r("%stats-normal-quantile",  1, false);
+    r("%stats-dist-check",       2, false);
+    r("%stats-dist-pdf",         3, false);
+    r("%stats-dist-cdf",         3, false);
+    r("%stats-dist-quantile",    3, false);
+    r("%stats-dist-mean",        2, false);
+    r("%stats-dist-variance",    2, false);
+    r("%stats-dist-sample!",     3, true);
+    r("%stats-fit",              2, true);
     r("%stats-ci",               2, true);
     r("%stats-t-test-2",         2, true);
     r("%stats-ols",              2, true);
+    r("%stats-jarque-bera",      1, true);
+    r("%stats-ks-test-1",        3, true);
+    r("%stats-ks-test-2",        2, true);
+    r("%stats-chi-squared-test", 2, true);
+    r("%stats-rolling-mean",        2, true);
+    r("%stats-rolling-variance",    2, true);
+    r("%stats-rolling-stddev",      2, true);
+    r("%stats-rolling-covariance",  3, true);
+    r("%stats-rolling-correlation", 3, true);
+    r("%stats-ewm-mean",            2, true);
+    r("%stats-ewm-variance",        2, true);
+    r("%stats-ewm-stddev",          2, true);
+    r("%stats-ewm-covariance",      3, true);
+    r("%stats-ewm-correlation",     3, true);
     r("%stats-aggregate",        3, true);
     r("%stats-with-columns",     2, false);
 

@@ -9,7 +9,8 @@
 
 (module std.math
   (export pi e square cube even? odd? sign clamp quotient gcd lcm expt sum product
-    norm-pdf norm-inv erf-inv sinh cosh gamma-fn digamma beta-fn gamma-p gamma-q beta-inc)
+    norm-pdf norm-inv erf-inv sinh cosh gamma-fn digamma beta-fn gamma-p gamma-q beta-inc
+    find-root minimize-1d integrate)
   (begin
 
     ;;  Constants 
@@ -224,5 +225,347 @@
     ;; Regularised incomplete beta I_x(a, b), for a, b > 0 and x in [0, 1].
     ;;@example
     ;; (beta-inc 2.0 3.0 0.5)
-    (define beta-inc %math-beta-inc)))
+    (define beta-inc %math-beta-inc)
+
+    ;;  Solvers
+    ;;
+    ;; Each takes an Eta function and, last, an optional alist of options:
+    ;; tolerance, max-iterations (or max-intervals), and per solver the
+    ;; options below. They raise an error when they do not converge.
+    ;;
+    ;; On a tape (inside grad), the iterations are not recorded: find-root
+    ;; and minimize-1d record one evaluation at the answer, arranged so the
+    ;; answer's derivative is the implicit-function one. integrate records
+    ;; every evaluation it keeps, as a sum of them is the integral.
+
+    (defun %option (opts key default)
+      (let ((p (assq key opts))) (if p (cdr p) default)))
+
+    (defun %options (rest) (if (null? rest) '() (car rest)))
+
+    ;; A value's number, whether or not it is on a tape.
+    (defun %primal (x) (if (tape-ref? x) (tape-ref-value x) x))
+
+    (defun %infinite? (x) (= (abs x) +inf.0))
+
+    ;; Brent's zeroin (1973): a root in [a, b], where fa and fb differ in sign.
+    (defun %zeroin (f a fa b fb tol max-iter)
+      (let loop ((a a) (fa fa) (b b) (fb fb) (c a) (fc fa) (d (- b a)) (e (- b a)) (k 0))
+        (if (>= k max-iter)
+          (error "find-root: no convergence after max-iterations; the last point is" b)
+          (let* ((reset (or (and (> fb 0.0) (> fc 0.0)) (and (< fb 0.0) (< fc 0.0))))
+                 (c (if reset a c))
+                 (fc (if reset fa fc))
+                 (d (if reset (- b a) d))
+                 (e (if reset (- b a) e))
+                 ;; keep b the best point
+                 (swap (< (abs fc) (abs fb)))
+                 (a (if swap b a))
+                 (fa (if swap fb fa))
+                 (b1 (if swap c b))
+                 (fb1 (if swap fc fb))
+                 (c (if swap b c))
+                 (fc (if swap fb fc))
+                 (tol1 (+ (* 4.440892098500626e-16 (abs b1)) (* 0.5 tol)))
+                 (xm (* 0.5 (- c b1))))
+            (if (or (<= (abs xm) tol1) (= fb1 0.0))
+              b1
+              (let* ((pq (if (and (>= (abs e) tol1) (> (abs fa) (abs fb1)))
+                           (%zeroin-step a fa b1 fb1 c fc xm)
+                           #f))
+                     (take (and pq
+                                (< (* 2.0 (car pq))
+                                   (min (- (* 3.0 xm (cdr pq)) (abs (* tol1 (cdr pq))))
+                                        (abs (* e (cdr pq)))))))
+                     (e (if take d xm))
+                     (d (if take (/ (car pq) (cdr pq)) xm))
+                     (b2 (+ b1 (if (> (abs d) tol1) d (if (> xm 0.0) tol1 (- 0.0 tol1))))))
+                (loop b1 fb1 b2 (f b2) c fc d e (+ k 1))))))))
+
+    ;; zeroin's interpolation, (p . q) with p >= 0: secant when a = c, else
+    ;; inverse quadratic.
+    (defun %zeroin-step (a fa b fb c fc xm)
+      (let* ((s (/ fb fa))
+             (pq (if (= a c)
+                   (cons (* 2.0 xm s) (- 1.0 s))
+                   (let ((q (/ fa fc)) (r (/ fb fc)))
+                     (cons (* s (- (* 2.0 xm q (- q r)) (* (- b a) (- r 1.0))))
+                           (* (- q 1.0) (- r 1.0) (- s 1.0)))))))
+        (if (> (car pq) 0.0)
+          (cons (car pq) (- 0.0 (cdr pq)))
+          (cons (- 0.0 (car pq)) (cdr pq)))))
+
+    ;; Newton's method kept inside the bracket: a step that would leave it
+    ;; bisects instead.
+    (defun %safe-newton (f df lo flo hi tol max-iter)
+      (let loop ((xl (if (< flo 0.0) lo hi)) (xh (if (< flo 0.0) hi lo)) (x (* 0.5 (+ lo hi))) (k 0))
+        (if (>= k max-iter)
+          (error "find-root: no convergence after max-iterations; the last point is" x)
+          (let ((fx (f x)))
+            (if (= fx 0.0)
+              x
+              (let* ((xl (if (< fx 0.0) x xl))
+                     (xh (if (< fx 0.0) xh x))
+                     (dfx (df x))
+                     (newton (if (= dfx 0.0) #f (- x (/ fx dfx))))
+                     (next (if (and newton (< (* (- newton xl) (- newton xh)) 0.0))
+                             newton
+                             (* 0.5 (+ xl xh)))))
+                (if (<= (abs (- next x)) tol)
+                  next
+                  (loop xl xh next (+ k 1)))))))))
+
+    ;; d f / d x at x, a number, from one reverse sweep; the entries it
+    ;; records are dropped.
+    (defun %tape-slope (tape f x who)
+      (let* ((mark (tape-size tape))
+             (v (tape-var tape x))
+             (y (f v))
+             (slope (if (tape-ref? y)
+                      (begin (tape-backward! tape y) (tape-adjoint tape v))
+                      0.0)))
+        (%tape-truncate! tape mark)
+        (if (= slope 0.0)
+          (error (string-append who ": the function is flat at the answer, so its derivative is undefined"))
+          slope)))
+
+    ;;@doc (find-root f lo hi . options)
+    ;;@category Math
+    ;;@module std.math
+    ;; A root of f in [lo, hi], where f(lo) and f(hi) differ in sign, by
+    ;; Brent's method; with the option `derivative`, a function giving f',
+    ;; by Newton's method kept inside the bracket. Options: `tolerance`
+    ;; (in x, default 1e-12), `max-iterations` (default 200), `derivative`.
+    ;; Inside grad, the root's derivative with respect to what f depends on
+    ;; is -(df/dtheta)/(df/dx), and the iterations are not recorded.
+    ;;@example
+    ;; (find-root (lambda (x) (- (* x x) 2.0)) 0.0 2.0)  ; => 1.4142135623730951
+    (defun find-root (f lo hi . rest)
+      (let* ((opts (%options rest))
+             (tol (%option opts 'tolerance 1e-12))
+             (max-iter (%option opts 'max-iterations 200))
+             (df (%option opts 'derivative #f))
+             (tape (%tape-active))
+             (mark (if tape (tape-size tape) #f))
+             (g (lambda (x) (%primal (f x))))
+             (lo (%primal lo))
+             (hi (%primal hi))
+             (flo (g lo))
+             (fhi (g hi))
+             (x (cond ((= flo 0.0) lo)
+                      ((= fhi 0.0) hi)
+                      ((> (* flo fhi) 0.0)
+                        (error "find-root: f(lo) and f(hi) have the same sign" (list flo fhi)))
+                      (df (%safe-newton g (lambda (x) (%primal (df x))) lo flo hi tol max-iter))
+                      (else (%zeroin g lo flo hi fhi tol max-iter))))
+             (slope (if df (%primal (df x)) #f)))
+        (if mark (%tape-truncate! tape mark) #f)
+        (if (not tape)
+          x
+          (let ((y (f x)))
+            (if (not (tape-ref? y))
+              x
+              (let ((slope (or slope (%tape-slope tape f x "find-root"))))
+                (- x (/ (- y (tape-ref-value y)) slope))))))))
+
+    ;;@doc (minimize-1d f lo hi . options)
+    ;;@category Math
+    ;;@module std.math
+    ;; The x in [lo, hi] where f is least, by Brent's method (golden section
+    ;; and parabolic steps); f should have one minimum there. Options:
+    ;; `tolerance` (in x, default 1e-10; about 1e-8 |x| is the best a minimum
+    ;; can be located), `max-iterations` (default 500). Inside grad, an
+    ;; interior minimum's derivative is -(d2f/dx dtheta)/(d2f/dx2), the
+    ;; second derivatives by central differences; at an end it is 0.
+    ;;@example
+    ;; (minimize-1d (lambda (x) (square (- x 1.5))) 0.0 4.0)  ; => 1.5
+    (defun minimize-1d (f lo hi . rest)
+      (let* ((opts (%options rest))
+             (tol (%option opts 'tolerance 1e-10))
+             (max-iter (%option opts 'max-iterations 500))
+             (tape (%tape-active))
+             (mark (if tape (tape-size tape) #f))
+             (g (lambda (x) (%primal (f x))))
+             (best (%brent-min g (%primal lo) (%primal hi) tol max-iter)))
+        (if mark (%tape-truncate! tape mark) #f)
+        (let ((x (car best)) (fx (cdr best)))
+          (if (not tape)
+            x
+            (let* ((h (* 1.2e-4 (max 1.0 (abs x))))
+                   (up (f (+ x h)))
+                   (down (f (- x h))))
+              (if (not (or (tape-ref? up) (tape-ref? down)))
+                x
+                (let ((curvature (/ (+ (- (%primal up) (* 2.0 fx)) (%primal down)) (* h h))))
+                  (if (or (<= curvature 0.0)
+                          (<= (- x (%primal lo)) (* 2.0 h))
+                          (<= (- (%primal hi) x) (* 2.0 h)))
+                    x
+                    (let ((slope (/ (- up down) (* 2.0 h))))
+                      (- x (/ (- slope (%primal slope)) curvature)))))))))))
+
+    ;; Brent's localmin (1973): (x . f(x)) at the least point found.
+    (defun %brent-min (f a b tol max-iter)
+      (let* ((golden 0.3819660112501051)
+             (x (+ a (* golden (- b a))))
+             (fx (f x)))
+        (let loop ((a a) (b b) (v x) (w x) (x x) (fv fx) (fw fx) (fx fx) (d 0.0) (e 0.0) (k 0))
+          (let* ((m (* 0.5 (+ a b)))
+                 (tol1 (+ (* 1.4901161193847656e-08 (abs x)) (/ tol 3.0)))
+                 (t2 (* 2.0 tol1)))
+            (cond
+              ((<= (abs (- x m)) (- t2 (* 0.5 (- b a)))) (cons x fx))
+              ((>= k max-iter) (error "minimize-1d: no convergence after max-iterations; the last point is" x))
+              (else
+                (let* ((fit (> (abs e) tol1))
+                       (r0 (if fit (* (- x w) (- fx fv)) 0.0))
+                       (q0 (if fit (* (- x v) (- fx fw)) 0.0))
+                       (p0 (if fit (- (* (- x v) q0) (* (- x w) r0)) 0.0))
+                       (q1 (if fit (* 2.0 (- q0 r0)) 0.0))
+                       (p (if (> q1 0.0) (- 0.0 p0) p0))
+                       (q (abs q1))
+                       (r (if fit e 0.0))
+                       (e (if fit d e))
+                       (parabolic (and (< (abs p) (abs (* 0.5 q r))) (> p (* q (- a x))) (< p (* q (- b x)))))
+                       (e (if parabolic e (if (< x m) (- b x) (- a x))))
+                       (d (if parabolic
+                            (let ((u (+ x (/ p q))))
+                              (if (or (< (- u a) t2) (< (- b u) t2))
+                                (if (< x m) tol1 (- 0.0 tol1))
+                                (/ p q)))
+                            (* golden e)))
+                       (u (+ x (if (>= (abs d) tol1) d (if (> d 0.0) tol1 (- 0.0 tol1)))))
+                       (fu (f u)))
+                  (if (<= fu fx)
+                    (loop (if (< u x) a x) (if (< u x) x b) w x u fw fx fu d e (+ k 1))
+                    (let ((a (if (< u x) u a)) (b (if (< u x) b u)))
+                      (cond
+                        ((or (<= fu fw) (= w x)) (loop a b w u x fw fu fx d e (+ k 1)))
+                        ((or (<= fu fv) (= v x) (= v w)) (loop a b u w x fu fw fx d e (+ k 1)))
+                        (else (loop a b v w x fv fw fx d e (+ k 1)))))))))))))
+
+    ;; Gauss-Kronrod 15-point nodes and weights (QUADPACK's qk15); the
+    ;; 7-point Gauss rule uses nodes 1, 3, 5 and the centre.
+    (define %gk-nodes
+      (vector 0.991455371120812639206854697526329 0.949107912342758524526189684047851
+              0.864864423359769072789712788640926 0.741531185599394439863864773280788
+              0.586087235467691130294144845693013 0.405845151377397166906606412076961
+              0.207784955007898467600689403773245))
+    (define %gk-weights
+      (vector 0.022935322010529224963732008058970 0.063092092629978553290700663189204
+              0.104790010322250183839876322541518 0.140653259715525918745189590510238
+              0.169004726639267902826583426598550 0.190350578064785409913256402421014
+              0.204432940075298892414161999234649))
+    (define %gk-centre 0.209482141084727828012999174891714)
+    (define %gauss-weights (vector 0.0 0.129484966168869693270611432679082 0.0 0.279705391489276667901467771423780
+                                   0.0 0.381830050505118944950369775488975 0.0))
+    (define %gauss-centre 0.417959183673469387755102040816327)
+
+    ;; (estimate error a b) on [a, b]: the Kronrod sum and |Kronrod - Gauss|.
+    (defun %gk15 (f a b)
+      (let* ((c (* 0.5 (+ a b))) (h (* 0.5 (- b a))) (fc (f c)))
+        (let loop ((i 0) (k (* %gk-centre fc)) (g (* %gauss-centre fc)))
+          (if (= i 7)
+            (list (* h k) (abs (* h (- (%primal k) (%primal g)))) a b)
+            (let* ((dx (* h (vector-ref %gk-nodes i)))
+                   (pair (+ (f (- c dx)) (f (+ c dx)))))
+              (loop (+ i 1)
+                    (+ k (* (vector-ref %gk-weights i) pair))
+                    (if (= (vector-ref %gauss-weights i) 0.0) g (+ g (* (vector-ref %gauss-weights i) pair)))))))))
+
+    (defun %sum-estimates (parts) (let loop ((ps parts) (s 0.0)) (if (null? ps) s (loop (cdr ps) (+ s (car (car ps)))))))
+    (defun %sum-errors (parts) (let loop ((ps parts) (s 0.0)) (if (null? ps) s (loop (cdr ps) (+ s (car (cdr (car ps))))))))
+
+    ;; The part with the largest error first.
+    (defun %worst-first (parts)
+      (let loop ((ps (cdr parts)) (worst (car parts)) (rest '()))
+        (cond ((null? ps) (cons worst rest))
+              ((> (car (cdr (car ps))) (car (cdr worst))) (loop (cdr ps) (car ps) (cons worst rest)))
+              (else (loop (cdr ps) worst (cons (car ps) rest))))))
+
+    ;; Adaptive Gauss-Kronrod: split the part with the largest error until
+    ;; the total error is within tolerance.
+    (defun %gauss-kronrod (f a b tol max-intervals)
+      (let loop ((parts (list (%gk15 f a b))))
+        (let ((total (%sum-estimates parts)) (err (%sum-errors parts)))
+          (cond
+            ((<= err (max tol (* tol (abs (%primal total))))) total)
+            ((>= (length parts) max-intervals)
+              (error "integrate: no convergence within max-intervals; the error estimate is" err))
+            (else
+              (let* ((sorted (%worst-first parts))
+                     (worst (car sorted))
+                     (lo (list-ref worst 2)) (hi (list-ref worst 3)) (mid (* 0.5 (+ lo hi))))
+                (loop (cons (%gk15 f lo mid) (cons (%gk15 f mid hi) (cdr sorted))))))))))
+
+    ;; Tanh-sinh (double exponential) quadrature on [a, b], halving the step
+    ;; until two levels agree. Points closer to an end than a double can
+    ;; resolve are left out, so f is never called at a or b.
+    (defun %tanh-sinh (f a b tol max-level)
+      (let* ((h (* 0.5 (- b a)))
+             (c (* 0.5 (+ a b)))
+             (pair (lambda (t)
+                     (let* ((u (* 1.5707963267948966 (sinh t)))
+                            (d (* h (/ 2.0 (+ (exp (* 2.0 u)) 1.0))))
+                            (w (/ (* h 1.5707963267948966 (cosh t)) (square (cosh u))))
+                            (xl (+ a d))
+                            (xr (- b d)))
+                       ;; each end on its own: near 1, b - d rounds to b long
+                       ;; before a + d reaches a near 0
+                       (if (= w 0.0)
+                         0.0
+                         (* w (+ (if (= xl a) 0.0 (f xl)) (if (= xr b) 0.0 (f xr))))))))
+             (points (lambda (start step)
+                       (let loop ((t start) (s 0.0))
+                         (if (> t 4.0) s (loop (+ t step) (+ s (pair t))))))))
+        (let loop ((level 1)
+                   (step 0.5)
+                   (sum (+ (* h 1.5707963267948966 (f c)) (points 1.0 1.0) (points 0.5 1.0)))
+                   (previous (+ (* h 1.5707963267948966 (f c)) (points 1.0 1.0))))
+          (let ((estimate (* step sum)))
+            (cond
+              ((<= (abs (- (%primal estimate) (%primal previous))) (max tol (* tol (abs (%primal estimate)))))
+                estimate)
+              ((>= level max-level)
+                (error "integrate: tanh-sinh did not converge; the last two estimates are"
+                       (list (%primal previous) (%primal estimate))))
+              (else
+                (let ((half (* 0.5 step)))
+                  (loop (+ level 1) half (+ sum (points half step)) estimate))))))))
+
+    ;;@doc (integrate f a b . options)
+    ;;@category Math
+    ;;@module std.math
+    ;; The integral of f from a to b; either may be +inf.0 or -inf.0. Options: `method`,
+    ;; 'gauss-kronrod (the default: adaptive 15-point Gauss-Kronrod) or
+    ;; 'tanh-sinh (for a singularity at an end, such as 1/sqrt(x) at 0);
+    ;; `tolerance` (absolute or relative, default 1e-10); `max-intervals`
+    ;; (Gauss-Kronrod, default 200). Inside grad, the integral of a function
+    ;; of parameters on the tape has their derivatives.
+    ;;@example
+    ;; (integrate (lambda (x) (exp (- 0.0 (* x x)))) 0.0 +inf.0)  ; => 0.886226925452758
+    (defun integrate (f a b . rest)
+      (let* ((opts (%options rest))
+             (tol (%option opts 'tolerance 1e-10))
+             (method (%option opts 'method 'gauss-kronrod))
+             (a (%primal a))
+             (b (%primal b))
+             (rule (cond ((eq? method 'gauss-kronrod)
+                           (lambda (g lo hi) (%gauss-kronrod g lo hi tol (%option opts 'max-intervals 200))))
+                         ((eq? method 'tanh-sinh)
+                           (lambda (g lo hi) (%tanh-sinh g lo hi tol 12)))
+                         (else (error "integrate: the methods are 'gauss-kronrod and 'tanh-sinh" method)))))
+        (cond
+          ((= a b) 0.0)
+          ((> a b) (- 0.0 (integrate f b a opts)))
+          ((and (%infinite? a) (%infinite? b))
+            (rule (lambda (t) (let ((s (- 1.0 (* t t))))
+                                (* (f (/ t s)) (/ (+ 1.0 (* t t)) (* s s)))))
+                  -1.0 1.0))
+          ((%infinite? b)
+            (rule (lambda (t) (let ((s (- 1.0 t))) (* (f (+ a (/ t s))) (/ 1.0 (* s s))))) 0.0 1.0))
+          ((%infinite? a)
+            (rule (lambda (t) (* (f (- b (/ (- 1.0 t) t))) (/ 1.0 (* t t)))) 0.0 1.0))
+          (else (rule f a b)))))))
+
 

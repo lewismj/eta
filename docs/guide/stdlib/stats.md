@@ -2,8 +2,9 @@
 
 [← Stdlib Reference](./README.md) · [Language Guide](../../language_guide.md) · [Detailed reference](../reference/stats.md)
 
-Descriptive statistics, t-tests, ordinary least squares (univariate and
-multivariate), grouped statistics over fact tables, and learner specs used by
+Descriptive statistics, tests, ordinary least squares (univariate and
+multivariate), rolling and exponentially weighted statistics, probability
+distributions, grouped statistics over fact tables, and learner specs used by
 `std.causal.*`.
 
 ```scheme
@@ -34,6 +35,9 @@ After the data and any parameters comes the option `'missing`:
 | `'skip` | Leave it out. Where series are aligned row by row (covariance, correlation, regression), the whole row is left out. |
 | `'pairwise` | `stats:covariance`, `stats:correlation`, `stats:cov-matrix`, `stats:cor-matrix`: each pair of series uses the rows both have. |
 
+Rolling and exponentially weighted statistics keep one value per row: with
+`'skip`, a missing row is left out of the statistic but keeps its place.
+
 ```scheme
 (stats:mean '(1.0 #f 3.0) 'missing 'skip)              ; => 2.0
 (stats:cor-matrix returns '(spx ndx) 'missing 'pairwise)
@@ -54,6 +58,8 @@ After the data and any parameters comes the option `'missing`:
 | `(stats:correlation xs ys)` | Pearson correlation. |
 | `(stats:spearman xs ys)` | Rank correlation; ties share their mean rank. |
 | `(stats:ranks data)` | Ranks from 0, as a vector; ties share their mean rank. |
+| `(stats:skewness data)` | Adjusted sample skewness G1 (as Excel's SKEW and pandas); at least 3 values. |
+| `(stats:kurtosis data)` | Adjusted sample excess kurtosis G2 (as Excel's KURT and pandas); at least 4 values. |
 | `(stats:summary data)` | List of `(n …)`, `(mean …)`, `(stddev …)`, `(sem …)`, `(median …)`, `(min …)`, `(max …)`, `(ci-95 …)`. |
 
 With a table, `xs ys` is `table column column`: `(stats:spearman trades 'pnl 'size)`.
@@ -72,7 +78,9 @@ With a table, `xs ys` is `table column column`: `(stats:spearman trades 'pnl 'si
 | --- | --- |
 | `(stats:t-cdf t df)` | Student-t CDF. |
 | `(stats:t-quantile p df)` | Student-t quantile. |
-| `(stats:normal-quantile p)` | Standard normal quantile. |
+| `(stats:normal-quantile p)` | Standard normal quantile; `-inf.0` at 0 and `+inf.0` at 1. |
+
+For other distributions, see [Distributions](#distributions).
 
 ## t-test (two independent samples, Welch)
 
@@ -85,6 +93,17 @@ With a table, `xs ys` is `table column column`: `(stats:spearman trades 'pnl 'si
 | `(stats:t-test-mean-diff r)` | Mean of `xs` minus mean of `ys`. |
 
 With `'missing 'skip` each sample loses its own missing values.
+
+## Other tests
+
+Each returns an alist such as `((statistic . 0.21) (p-value . 0.03))`.
+
+| Symbol | Description |
+| --- | --- |
+| `(stats:jarque-bera data)` | Normality from skewness and kurtosis: `n/6 (S² + K²/4)`, p from chi-squared with 2 degrees of freedom. |
+| `(stats:ks-test data d)` | Kolmogorov–Smirnov against a continuous distribution `d` from `stats:dist`: `(stats:ks-test returns 'spx d)`. |
+| `(stats:ks-test xs ys)` | Two-sample Kolmogorov–Smirnov. p-values come from Kolmogorov's limiting distribution with Stephens' correction for the sample size. |
+| `(stats:chi-squared-test observed expected)` | Pearson's goodness of fit; `expected` is counts or probabilities, scaled to the observed total. Adds `(df . k-1)`. |
 
 ## Simple OLS (`y = a + b*x`)
 
@@ -125,6 +144,73 @@ With `'missing 'skip` each sample loses its own missing values.
 | `(stats:ols-multi-r-squared fit)` | R-squared. |
 | `(stats:ols-multi-adj-r-squared fit)` | Adjusted R-squared. |
 | `(stats:ols-multi-residual-se fit)` | Residual standard error. |
+
+## Rolling and exponentially weighted statistics
+
+One value per row, in a vector, `#f` until there is one. With
+`stats:with-columns` they become columns.
+
+| Symbol | Description |
+| --- | --- |
+| `(stats:rolling-mean data window)` | Mean of each window of `window` rows ending at the row. |
+| `(stats:rolling-variance data window)`, `(stats:rolling-stddev data window)` | Sample variance and standard deviation (dividing by n − 1) of each window. |
+| `(stats:rolling-covariance xs ys window)`, `(stats:rolling-correlation xs ys window)` | The same for two series; correlation is `#f` where a series does not vary. |
+| `(stats:ewm-mean data alpha)` | `m ← m + α (x − m)`, from the first value; `α` in (0, 1]. |
+| `(stats:ewm-variance data alpha)`, `(stats:ewm-stddev data alpha)` | The recursive (RiskMetrics) form `v ← (1 − α)(v + α (x − m)²)`, `m` the mean before `x`; from the second value. |
+| `(stats:ewm-covariance xs ys alpha)`, `(stats:ewm-correlation xs ys alpha)` | The same for two series. |
+
+```scheme
+(stats:with-columns prices
+  (list (cons 'ma-20 (stats:rolling-mean prices 'close 20))
+        (cons 'vol (stats:ewm-stddev prices 'ret 0.06))))
+```
+
+## Distributions
+
+`(stats:dist family param ...)` makes a distribution, checking its parameters.
+
+| Family | Parameters |
+| --- | --- |
+| `'normal` | `mu sigma` |
+| `'lognormal` | `mu sigma` of the logarithm |
+| `'t` | `df` |
+| `'chi-squared` | `df` |
+| `'f` | `df1 df2` |
+| `'gamma` | `shape scale` |
+| `'beta` | `a b` |
+| `'exponential` | `rate` |
+| `'poisson` | `mean` |
+| `'binomial` | `n p` |
+| `'noncentral-t` | `df delta` |
+| `'noncentral-chi-squared` | `df lambda` |
+| `'skew-normal` | `location scale shape` |
+| `'mvnormal` | `mean covariance`: a vector and a matrix (see `std.linalg`) |
+
+| Symbol | Description |
+| --- | --- |
+| `(stats:pdf d x)` | Density; for Poisson and binomial the probability of `x` (0 off the integers). |
+| `(stats:cdf d x)` | `P(X ≤ x)`. Not for mvnormal. |
+| `(stats:quantile d p)` | The smallest `x` with `P(X ≤ x) ≥ p`; `-inf.0`/`+inf.0` at the ends of an unbounded range; an integer for Poisson and binomial. |
+| `(stats:dist-mean d)`, `(stats:dist-variance d)` | Moments, NaN where they do not exist; for mvnormal the mean vector and covariance matrix. |
+| `(stats:sample d g)` | One draw with a `std.random` generator `g`. |
+| `(stats:sample-vector! d g n-or-vector)` | `n` draws in a new vector, or filling the vector given; the same draws as `n` calls of `stats:sample`. |
+| `(stats:fit family data)` | A distribution fitted to data, in any data form: maximum likelihood for normal (sigma divides by n), lognormal, exponential, gamma and Poisson; method of moments for beta. |
+| `(stats:dist? x)`, `(stats:dist-family d)`, `(stats:dist-params d)` | The record. |
+
+Normal and lognormal are written in Eta over `norm-cdf`, so inside `grad`
+their pdf, cdf, quantile, moments and samples differentiate in `x` and in
+the parameters. The other families are Boost.Math and take numbers.
+Sampling is exact and repeats for a seed: inverse CDF or a transformation for
+most families, Marsaglia–Tsang for gamma (and so chi-squared, t, F and beta),
+PTRS for a Poisson mean of 10 or more, and inversion from the mode for the
+binomial.
+
+```scheme
+(define d (stats:fit 'gamma claims 'amount))
+(stats:quantile d 0.995)
+(stats:sample-vector! (stats:dist 'poisson 4.0) (random:new 7) 10000)
+(stats:ks-test returns 'spx (stats:fit 'normal returns 'spx))
+```
 
 ## Fact tables
 

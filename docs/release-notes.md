@@ -129,6 +129,24 @@
   anything not a number.
 - `stats:count`, `stats:aggregate` (grouped statistics, one row per group)
   and `stats:with-columns` (a table with columns added).
+- `std.stats` distributions: `(stats:dist 'gamma 2.0 1.5)` and `stats:pdf`,
+  `stats:cdf`, `stats:quantile`, `stats:dist-mean`, `stats:dist-variance`,
+  `stats:sample` and `stats:sample-vector!` (with a `std.random`
+  generator), for normal, lognormal, t, chi-squared, F, gamma, beta,
+  exponential, Poisson, binomial, non-central t and chi-squared, skew-normal
+  and multivariate normal. `stats:fit` fits one to data. Normal and lognormal
+  differentiate inside `grad`, in their parameters too.
+- `std.stats`: `stats:skewness`, `stats:kurtosis`, `stats:jarque-bera`,
+  `stats:ks-test` (one and two samples), `stats:chi-squared-test`, and
+  rolling and exponentially weighted mean, variance, standard deviation,
+  covariance and correlation (`stats:rolling-*`, `stats:ewm-*`), one value
+  per row.
+- `std.math` solvers: `find-root` (Brent, or Newton with a derivative),
+  `minimize-1d` (Brent) and `integrate` (adaptive Gauss–Kronrod, or
+  tanh-sinh for end-point singularities; infinite bounds allowed). Inside
+  `grad` their iterations are not recorded, and a root or minimum has the
+  implicit-function derivative, so an implied volatility differentiates with
+  respect to the price.
 
 ### Changed
 
@@ -141,6 +159,10 @@
   `stats:ols-multi` and the rest) also read deleted ones.
 - `stats:median` and `stats:summary` take a table and column as well as a
   sequence, so they take more than one argument.
+- `stats:t-cdf`, `stats:t-quantile` and the t-test, regression and
+  confidence-interval p-values use Boost.Math; `stats:t-quantile` was a
+  bisection limited to ±1000. `stats:normal-quantile` is AS241 and gives
+  `-inf.0` and `+inf.0` at 0 and 1 (was ±1e30).
 
 - `random:new` makes a Philox generator, so a seed gives other numbers than
   in 0.4.7. `(random:new seed 'minstd)` gives the old stream exactly, normals
