@@ -213,30 +213,38 @@ private:
     std::string acc_;
 };
 
-inline std::optional<std::string> http_get(int port, const std::string& path, int* status) {
+/// One GET's status and body; no body if the request failed.
+struct HttpReply {
+    int status = 0;
+    std::optional<std::string> body;
+};
+
+/// GET each path in turn over one connection, as a browser does.
+inline std::vector<HttpReply> http_get_each(int port, const std::vector<std::string>& paths) {
+    std::vector<HttpReply> replies(paths.size());
     const std::string url = "http://127.0.0.1:" + std::to_string(port);
     nng_url* u = nullptr;
-    if (nng_url_parse(&u, url.c_str()) != 0) return std::nullopt;
+    if (nng_url_parse(&u, url.c_str()) != 0) return replies;
     nng_http_client* client = nullptr;
     nng_aio* aio = nullptr;
     nng_http* conn = nullptr;
-    std::optional<std::string> body;
     if (nng_http_client_alloc(&client, u) == 0 && nng_aio_alloc(&aio, nullptr, nullptr) == 0) {
         nng_aio_set_timeout(aio, 3000);
         nng_http_client_connect(client, aio);
         nng_aio_wait(aio);
         if (nng_aio_result(aio) == 0) {
             conn = static_cast<nng_http*>(nng_aio_get_output(aio, 0));
-            if (nng_http_set_uri(conn, path.c_str(), nullptr) == 0) {
+            for (std::size_t i = 0; i < paths.size(); ++i) {
+                nng_http_reset(conn);
+                if (nng_http_set_uri(conn, paths[i].c_str(), nullptr) != 0) break;
                 nng_http_transact(conn, aio);
                 nng_aio_wait(aio);
-                if (nng_aio_result(aio) == 0) {
-                    *status = nng_http_get_status(conn);
-                    void* data = nullptr;
-                    std::size_t size = 0;
-                    nng_http_get_body(conn, &data, &size);
-                    body = std::string(static_cast<const char*>(data), size);
-                }
+                if (nng_aio_result(aio) != 0) break;
+                replies[i].status = nng_http_get_status(conn);
+                void* data = nullptr;
+                std::size_t size = 0;
+                nng_http_get_body(conn, &data, &size);
+                replies[i].body = std::string(static_cast<const char*>(data), size);
             }
         }
     }
@@ -244,7 +252,13 @@ inline std::optional<std::string> http_get(int port, const std::string& path, in
     if (aio) nng_aio_free(aio);
     if (client) nng_http_client_free(client);
     nng_url_free(u);
-    return body;
+    return replies;
+}
+
+inline std::optional<std::string> http_get(int port, const std::string& path, int* status) {
+    auto reply = std::move(http_get_each(port, {path}).front());
+    if (reply.body) *status = reply.status;
+    return std::move(reply.body);
 }
 
 /// Drain server inbox messages until one contains `needle`.

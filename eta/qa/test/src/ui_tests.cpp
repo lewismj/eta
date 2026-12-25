@@ -500,6 +500,34 @@ BOOST_AUTO_TEST_CASE(a_registered_widget_is_served_with_its_assets_only) {
     server.stop();
 }
 
+// A browser asks for /favicon.ico, which is not there, and then for the
+// page's scripts over the same connection. With nng 2.1.0's error page, every
+// response after the 404 was a status page instead of the file
+// (https://github.com/nanomsg/nng/issues/2463).
+BOOST_AUTO_TEST_CASE(a_missing_file_does_not_spoil_the_files_after_it) {
+    TempUiHome home;
+    auto& server = ui::UiServer::instance();
+    server.stop();
+    const auto folder = home.root / "board";
+    fs::create_directories(folder);
+    std::ofstream(folder / "board.js") << "export default () => {};";
+    BOOST_REQUIRE(server.add_widget("demo/board", folder / "board.js").has_value());
+
+    auto url = server.start("eta.tests.missing", home.web);
+    BOOST_REQUIRE(url.has_value());
+    const auto replies = http_get_each(parse_url(*url).port,
+        {"/favicon.ico", "/widgets/demo/board/", "/assets/missing.js", "/assets/app.js"});
+    BOOST_TEST(replies[0].status == 404);
+    BOOST_TEST(replies[1].status == 200);
+    BOOST_REQUIRE(replies[1].body.has_value());
+    BOOST_TEST(replies[1].body->find("export default") != std::string::npos);
+    BOOST_TEST(replies[2].status == 404);
+    BOOST_TEST(replies[3].status == 200);
+    BOOST_REQUIRE(replies[3].body.has_value());
+    BOOST_TEST(replies[3].body->find("<h1>") == std::string::npos);
+    server.stop();
+}
+
 BOOST_AUTO_TEST_CASE(rerun_reuses_port_and_token) {
     TempUiHome home;
     auto& server = ui::UiServer::instance();

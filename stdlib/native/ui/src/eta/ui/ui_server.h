@@ -1293,14 +1293,24 @@ private:
 
         const auto body = self->load_file(path);
         if (!body) {
-            nng_http_set_status(conn, NNG_HTTP_STATUS_NOT_FOUND, nullptr);
-            nng_aio_finish(aio, nng_http_server_error(self->http_, conn));
+            // Not nng_http_server_error: in nng 2.1.0 an error page marks the
+            // connection, and every later response on it is replaced by a
+            // status page, so one missing file (a browser's /favicon.ico)
+            // breaks the scripts fetched after it.
+            // https://github.com/nanomsg/nng/issues/2463
+            static constexpr std::string_view kNotFound = "Not found\n";
+            respond(conn, aio, NNG_HTTP_STATUS_NOT_FOUND, "text/plain; charset=utf-8", kNotFound);
             return;
         }
-        nng_err rv = nng_http_set_header(conn, "Content-Type", std::string(body->second).c_str());
+        respond(conn, aio, NNG_HTTP_STATUS_OK, body->second, body->first);
+    }
+
+    static void respond(nng_http* conn, nng_aio* aio, nng_http_status status,
+                        std::string_view content_type, std::string_view content) {
+        nng_err rv = nng_http_set_header(conn, "Content-Type", std::string(content_type).c_str());
         if (rv == 0) rv = nng_http_set_header(conn, "Cache-Control", "no-cache");
-        if (rv == 0) rv = nng_http_copy_body(conn, body->first.data(), body->first.size());
-        if (rv == 0) nng_http_set_status(conn, NNG_HTTP_STATUS_OK, nullptr);
+        if (rv == 0) rv = nng_http_copy_body(conn, content.data(), content.size());
+        if (rv == 0) nng_http_set_status(conn, status, nullptr);
         nng_aio_finish(aio, rv);
     }
 

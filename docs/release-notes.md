@@ -4,6 +4,18 @@
 
 ---
 
+## 0.5.1 (2026-12-25)
+
+### Fixed
+
+- In 0.5.0, a UI page could not show a package's own elements: Maui's buttons,
+  for example, said "could not be shown: Failed to fetch dynamically imported
+  module". A file the page did not have (the browser's own request for
+  `/favicon.ico`) got a "not found" page from nng 2.1.0, which then sent the
+  same kind of page in place of every later file over that connection
+  ([nng#2463](https://github.com/nanomsg/nng/issues/2463)). Eta now answers a
+  missing file itself, and the files after it arrive.
+
 ## 0.5.0 (2026-12-25)
 
 ### Added
