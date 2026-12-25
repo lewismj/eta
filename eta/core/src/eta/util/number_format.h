@@ -50,10 +50,21 @@ inline std::string format_flonum(const double d) {
  * std::stod throws on a subnormal such as 1e-310 under glibc (strtod sets
  * ERANGE on underflow) but not under MSVC; std::from_chars gives the nearest
  * double, subnormals included, and fails only on overflow and bad text.
- * Takes the leading + that Scheme numbers may have and from_chars does not.
+ * Takes the leading + that Scheme numbers may have and from_chars does not,
+ * and the R7RS spellings of the special values, +inf.0, -inf.0 and +nan.0 in
+ * any case (what format_flonum prints): from_chars reads them without ".0".
  */
 inline std::optional<double> parse_double(std::string_view s) {
     if (s.size() > 1 && s.front() == '+' && s[1] != '-') s.remove_prefix(1);
+    const auto body = s.substr(!s.empty() && s.front() == '-' ? 1 : 0);
+    if (body.size() == 5 && body.ends_with(".0")) {
+        const auto is = [&](std::string_view word) {
+            for (std::size_t i = 0; i < 3; ++i)
+                if ((body[i] | 0x20) != word[i]) return false;
+            return true;
+        };
+        if (is("inf") || is("nan")) s.remove_suffix(2);
+    }
     double value = 0.0;
     const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
     if (ec != std::errc{} || ptr != s.data() + s.size()) return std::nullopt;

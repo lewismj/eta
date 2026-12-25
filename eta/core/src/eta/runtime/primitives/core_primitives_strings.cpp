@@ -109,10 +109,6 @@ void PrimReg::register_strings() {
         }
 
         std::string text(sv->view());
-        /// R7RS spellings of the special values (what number->string prints).
-        if (text == "+inf.0") return make_flonum(std::numeric_limits<double>::infinity());
-        if (text == "-inf.0") return make_flonum(-std::numeric_limits<double>::infinity());
-        if (text == "+nan.0" || text == "-nan.0") return make_flonum(std::numeric_limits<double>::quiet_NaN());
         try {
             std::size_t pos = 0;
             const auto integer_value = std::stoll(text, &pos);
